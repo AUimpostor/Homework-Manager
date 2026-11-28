@@ -1,4 +1,4 @@
-# Homework Manager v1.6 Beta 3
+# Homework Manager v1.6 Beta 4
 适用于信息化教学的简单作业显示工具 / 
 A simple homework display tool for digital teaching
 
@@ -9,6 +9,8 @@ A simple homework display tool for digital teaching
 在仪表盘中可启动推送管理器，推送管理器可以通过电子邮箱将作业推送到订阅账户。
 
 完成首次启动配置后，程序会在 `./data/` 下保存多项数据。若在首次启动配置时直接退出，则不会创建这些数据文件。
+
+在作业编辑器中新建或编辑作业时，可以为作业设置每周计划或时间区间计划。区间按 `[开始时间, 结束时间]` 判定；开始或结束留空时分别表示无下界或无上界。计划作业在应用运行期间根据本机时间自动显示或隐藏，编辑器中的手动显示/隐藏由计划控制。
 
 保存首次启动配置后，程序会注册当前用户的开始菜单快捷方式和 Windows 通知应用标识，用于通知中心显示应用标徽。
 
@@ -32,6 +34,8 @@ Opening `Homework Manager.exe` (`main.py`) starts this program and adds it to th
 The Subscription Manager can be started from the dashboard. The Subscription Manager can send homework to subscribed accounts by email.
 
 After first-launch setup is completed, the program saves multiple data items under `./data/`. If you quit directly during first-launch setup, these data files will not be created.
+
+When adding or editing an assignment in the assignment editor, you can set a weekly schedule or a date-time interval. The interval is inclusive (`[start, end]`); leaving either boundary blank means no lower or upper bound, respectively. Scheduled assignments are automatically shown or hidden according to the local system time while the app is running; their manual visibility is controlled by the schedule.
 
 After saving first-launch setup, the program registers a Start menu shortcut and Windows notification app identity for the current user, for displaying the app badge in the notification center.
 
