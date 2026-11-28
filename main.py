@@ -51,17 +51,19 @@ from runtime import (
     create_main_control_events,
     enable_high_dpi,
     enable_touch_keyboard,
+    request_main_action,
     request_shutdown,
     SHUTDOWN_EVENTS,
     set_window_icon,
     set_window_size_percent,
     place_window_bottom_right,
+    notify_display_refresh,
     wait_for_main_action,
     show_windows_notification,
 )
 from subscriptionService import maybe_send_scheduled
 from appIdentity import register_app
-from editor import refresh_scheduled_assignments
+from assignment_schedule import schedule_is_active
 
 
 APPLICATION_DIR = (
@@ -72,6 +74,7 @@ APPLICATION_DIR = (
 RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
+ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 TRAY_ICON_FILE = (
     Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "icon.ico"
     if getattr(sys, "frozen", False)
@@ -126,15 +129,44 @@ def reset_assignment_if_new_day():
                         elif isinstance(entry, str):
                             assignments[index] = {"assignment": entry, "hide": True}
         save_assignment_data(assignment_file, assignment)
-        normalized = {}
-        for subject in assignment:
-            if isinstance(subject, dict):
-                for name, assignments in subject.items():
-                    normalized[name] = assignments
-        refresh_scheduled_assignments(normalized)
-        save_assignment_data(assignment_file, [{subject: assignments} for subject, assignments in normalized.items()])
         if not assignment_missing:
             show_windows_notification("已重置所有科目的所有作业", "重置完成")
+
+
+def update_scheduled_visibility(now=None):
+    now = now or datetime.now()
+    assignments = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
+    changed = False
+
+    for subject_work in assignments:
+        if not isinstance(subject_work, dict):
+            raise ValueError("每个科目必须是 JSON 对象")
+        for subject_entries in subject_work.values():
+            if not isinstance(subject_entries, list):
+                raise ValueError("科目作业必须是 JSON 数组")
+            for entry in subject_entries:
+                if not isinstance(entry, dict) or entry.get("schedule") is None:
+                    continue
+                should_hide = not schedule_is_active(entry["schedule"], now)
+                if entry.get("hide") is not should_hide:
+                    entry["hide"] = should_hide
+                    changed = True
+
+    if changed:
+        save_assignment_data(ASSIGNMENT_FILE, assignments)
+        notify_display_refresh()
+    return changed
+
+
+def log_schedule_failure(error):
+    message = "{} scheduled visibility update failed: {}\n".format(
+        datetime.now().isoformat(timespec="seconds"), error
+    )
+    try:
+        with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
+            log.write(message)
+    except OSError:
+        print(message, end="")
 
 
 def write_storage_timestamp():
@@ -369,10 +401,14 @@ def shutdown_components():
 
 def main():
     enable_high_dpi()
-    pystray = importlib.import_module("pystray")
     main_mutex = acquire_mutex(MAIN_MUTEX_NAME)
     if main_mutex is False:
+        # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
+        request_main_action("open")
         return
+    pystray = importlib.import_module("pystray")
+    # 尽早创建控制事件，避免重复启动时发出的“打开”请求丢失。
+    main_control_events = create_main_control_events()
 
     prompt_succeeded, first_run_completed = show_school_class_prompt()
     if not prompt_succeeded:
@@ -381,13 +417,20 @@ def main():
     if not first_run_completed:
         register_app()
     reset_assignment_if_new_day()
+    try:
+        update_scheduled_visibility()
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+        log_schedule_failure(error)
+        show_windows_notification(
+            "计划作业状态更新失败，请查看 push.log", "计划作业错误"
+        )
     write_storage_timestamp()
     ensure_display_running()
     tray_click_action = load_tray_click_action()
-    main_control_events = create_main_control_events()
 
     def schedule_loop():
         last_storage_write = time.monotonic()
+        last_schedule_error = None
         while True:
             try:
                 maybe_send_scheduled(RESOURCE_DIR)
@@ -399,6 +442,14 @@ def main():
                         ))
                 except OSError:
                     pass
+            try:
+                update_scheduled_visibility()
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+                if str(error) != last_schedule_error:
+                    log_schedule_failure(error)
+                    last_schedule_error = str(error)
+            else:
+                last_schedule_error = None
             current = datetime.now()
             if time.monotonic() - last_storage_write >= STORAGE_WRITE_INTERVAL_SECONDS:
                 try:
@@ -419,6 +470,12 @@ def main():
     def open_assignment_preview(_icon=None, _item=None):
         launch_component("assignment_preview")
 
+    def open_default_window():
+        if load_open_action() == "assignment_editor":
+            open_assignment_editor()
+        else:
+            open_dashboard()
+
     def stop_hwm(icon, restart=False):
         if restart:
             start_restart_helper()
@@ -436,11 +493,16 @@ def main():
         stop_hwm(icon, restart=True)
 
     def wait_for_control_action():
-        action = wait_for_main_action(main_control_events)
-        if action == "exit":
-            exit_hwm(icon)
-        elif action == "restart":
-            restart_hwm(icon)
+        while True:
+            action = wait_for_main_action(main_control_events)
+            if action == "exit":
+                exit_hwm(icon)
+                return
+            if action == "restart":
+                restart_hwm(icon)
+                return
+            if action == "open":
+                open_default_window()
 
     def on_icon_stop(_icon):
         close_main_control_events(main_control_events)
@@ -454,7 +516,7 @@ def main():
             open_assignment_editor,
             default=default_editor,
         ),
-        pystray.MenuItem("预览作业", open_assignment_preview),
+        pystray.MenuItem("预览作业...", open_assignment_preview),
         pystray.MenuItem("重启程序", restart_hwm),
         pystray.MenuItem("退出", exit_hwm),
     )
@@ -476,11 +538,7 @@ def main():
 
     threading.Thread(target=wait_for_control_action, daemon=True).start()
     if "--autostart" not in sys.argv:
-        open_action = load_open_action()
-        if open_action == "dashboard":
-            open_dashboard()
-        elif open_action == "assignment_editor":
-            open_assignment_editor()
+        open_default_window()
     icon.run()
     on_icon_stop(icon)
 

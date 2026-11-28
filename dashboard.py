@@ -94,7 +94,7 @@ INTEGER_FIELDS = (
     "title_width_permill", "title_length_permill", "title_font_size", "assignment_font_size", "secondary_assignment_font_size",
     "editor_width_percent", "editor_height_percent",
     "display_range_left_percent", "display_range_right_percent", "display_range_top_percent",
-    "display_range_bottom_percent", "content_padding_x_permill", "content_padding_y_permill",
+    "display_range_bottom_percent",
     "section_spacing_permill",
 )
 FLOAT_FIELDS = ("window_alpha",)
@@ -152,8 +152,6 @@ FIELD_LABELS = {
     "display_range_top_percent": "显示区域：上（%）",
     "display_range_bottom_percent": "显示区域：下（%）",
     "window_alpha": "窗口透明度（0.1~1）",
-    "content_padding_x_permill": "内容水平边距（‰）",
-    "content_padding_y_permill": "内容垂直边距（‰）",
     "section_spacing_permill": "科目间距（‰）",
     "display_animation": "显示动画",
 }
@@ -240,8 +238,6 @@ CONFIG_GROUPS = (
                     "display_range_top_percent",
                     "display_range_bottom_percent",
                     "window_alpha",
-                    "content_padding_x_permill",
-                    "content_padding_y_permill",
                     "section_spacing_permill",
                 ),
             ),
@@ -703,7 +699,7 @@ class configeditor:
             "<Button-1>",
             lambda _event: webbrowser.open("https://github.com/AUimpostor/Homework-Manager"),
         )
-        ttk.Label(about_title, text=" v1.6 Beta 3").pack(side="left")
+        ttk.Label(about_title, text=" v1.6 Beta 4").pack(side="left")
         row += 1
         ttk.Label(
             main,
@@ -1111,8 +1107,7 @@ class configeditor:
             if not 0 <= config[key] <= 100:
                 raise ValueError("{} 必须在 0 到 100 之间".format(FIELD_LABELS[key]))
         for key in (
-            "title_width_permill", "title_length_permill",
-            "content_padding_x_permill", "content_padding_y_permill", "section_spacing_permill",
+            "title_width_permill", "title_length_permill", "section_spacing_permill",
         ):
             if not 1 <= config[key] <= 1000:
                 raise ValueError("{} 必须在 1 到 1000 之间".format(FIELD_LABELS[key]))
@@ -1487,8 +1482,9 @@ class configeditor:
 
 def main(initial_backup_type=None):
     enable_high_dpi()
-    from runtime import acquire_single_instance
+    from runtime import acquire_single_instance, activate_window
     if not acquire_single_instance("dashboard"):
+        activate_window("Homework Manager 仪表盘")
         return
     if initial_backup_type is None and "--backup-type" in sys.argv:
         index = sys.argv.index("--backup-type")

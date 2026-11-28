@@ -147,8 +147,6 @@ DEFAULT_CONFIG = {
     "display_range_top_percent": 2,
     "display_range_bottom_percent": 45,
     "window_alpha": 0.9,
-    "content_padding_x_permill": 18,
-    "content_padding_y_permill": 12,
     "section_spacing_permill": 12,
     "display_animation": "fade-out",
 }
@@ -184,7 +182,7 @@ DISPLAY_ANIMATION_REGISTRY = {
         "parameters": (
             ("scroll_start_delay", "首次滚动前停顿（ms）", "int"),
             ("scroll_step_interval", "滚动间隔（ms）", "int"),
-            ("scroll_step_size", "每次滚动幅度（‰）", "permill"),
+            ("scroll_step_size", "每次滚动幅度（px）", "positive_int"),
             ("scroll_end_pause", "滚动到末尾停留（ms）", "int"),
             ("restart_pause", "回到顶部后停留（ms）", "int"),
             ("fade_interval", "淡入淡出间隔（ms）", "int"),
@@ -382,8 +380,6 @@ def load_config_document(config_file):
                 for old_key, new_key in (
                     ("title_width", "title_width_permill"),
                     ("title_length", "title_length_permill"),
-                    ("content_padding_x", "content_padding_x_permill"),
-                    ("content_padding_y", "content_padding_y_permill"),
                     ("section_spacing", "section_spacing_permill"),
                     ("display_range_left", "display_range_left_percent"),
                     ("display_range_right", "display_range_right_percent"),
@@ -397,6 +393,7 @@ def load_config_document(config_file):
                     "dashboard_width", "dashboard_height", "editor_width",
                     "editor_height", "editor_subject_width",
                     "subject_list_width_percent",
+                    "content_padding_x_permill", "content_padding_y_permill",
                     "scroll_start_delay", "scroll_step_interval", "scroll_step_size",
                     "scroll_end_pause", "restart_pause", "fade_interval", "fade_step",
                     "title_font_color", "title_primary_color", "title_secondary_color",
@@ -493,5 +490,3 @@ def save_assignment_data(assignment_file, data):
         json.dump(normalized, target, ensure_ascii=False, indent=4)
         target.write("\n")
     temporary.replace(path)
-
-

@@ -66,6 +66,7 @@ def acquire_single_instance(component):
 MAIN_CONTROL_EVENTS = {
     "exit": "Local\\HomeworkManagerExit",
     "restart": "Local\\HomeworkManagerRestart",
+    "open": "Local\\HomeworkManagerOpen",
 }
 
 WINDOW_GROUP_MUTEX = "Local\\HomeworkManagerExclusiveWindow"
@@ -86,6 +87,64 @@ def acquire_window_group_mutex():
         kernel32.CloseHandle(handle)
         return False
     return handle
+
+
+def activate_window(title, timeout=2.0):
+    """把标题为 title 的既有窗口恢复到前台；找不到窗口时返回 False。"""
+    if sys.platform != "win32":
+        return False
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.IsIconic.argtypes = [ctypes.c_void_p]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowThreadProcessId.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    # 另一个实例可能仍在创建窗口，短暂等待它出现。
+    deadline = time.monotonic() + timeout
+    hwnd = None
+    while not hwnd:
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if not hwnd:
+        return False
+
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    else:
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW
+    user32.BringWindowToTop(hwnd)
+    if user32.SetForegroundWindow(hwnd):
+        return True
+
+    # 后台进程可能被禁止直接切换前台窗口，临时附加到前台线程后重试。
+    foreground = user32.GetForegroundWindow()
+    foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
+    current_thread = kernel32.GetCurrentThreadId()
+    if foreground_thread and foreground_thread != current_thread:
+        user32.AttachThreadInput(current_thread, foreground_thread, True)
+        try:
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            user32.AttachThreadInput(current_thread, foreground_thread, False)
+    return True
 
 
 def enable_high_dpi():
@@ -271,6 +330,17 @@ def notify_config_saved():
         if event:
             kernel32.SetEvent(event)
             kernel32.CloseHandle(event)
+
+
+def notify_display_refresh():
+    if sys.platform != "win32":
+        return
+
+    kernel32 = ctypes.windll.kernel32
+    event = kernel32.OpenEventW(0x0002, False, CONFIG_RELOAD_EVENTS["display"])
+    if event:
+        kernel32.SetEvent(event)
+        kernel32.CloseHandle(event)
 
 
 def show_windows_notification(message, title="提醒"):

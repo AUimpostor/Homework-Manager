@@ -100,6 +100,7 @@ $PyInstallerArguments = @(
     "--hidden-import", "appIdentity",
     "--hidden-import", "preview",
     "--hidden-import", "subscriptionService",
+    "--hidden-import", "assignment_schedule",
     "--hidden-import", "config",
     "--hidden-import", "runtime",
     "--hidden-import", "pystray",

@@ -128,5 +128,3 @@ def register_app():
         winreg.SetValueEx(key, "displayName", 0, winreg.REG_SZ, APP_NAME)
         winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon))
     Registry(APP_ID, executable=P(str(target), str(target)), script_path=args, force_override=True)
-
-

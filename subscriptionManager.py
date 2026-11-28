@@ -100,7 +100,8 @@ class subscriptionManager:
             col = i % 3
             row = (i // 3) * 2
             ttk.Label(smtp, text=label).grid(row=row, column=col, sticky="w", padx=(0, 10), pady=(0, 2))
-            var = tk.StringVar(); self.vars[key] = var
+            var = tk.StringVar()
+            self.vars[key] = var
             ttk.Entry(smtp, textvariable=var, show="•" if key == "password" else "").grid(row=row+1, column=col, sticky="ew", padx=(0, 10), pady=(0, 7))
         self.security = tk.StringVar(value="SSL")
         ttk.Label(smtp, text="加密方式").grid(row=2, column=2, sticky="w", padx=(0, 10), pady=(0, 2))
@@ -112,13 +113,15 @@ class subscriptionManager:
 
         accounts = ttk.LabelFrame(frame, text="订阅账户", padding=10)
         accounts.grid(row=1, column=0, rowspan=2, sticky="nsew", padx=(0, 10))
-        accounts.columnconfigure(0, weight=1); accounts.rowconfigure(0, weight=1)
+        accounts.columnconfigure(0, weight=1)
+        accounts.rowconfigure(0, weight=1)
         self.listbox = tk.Listbox(accounts, height=10, exportselection=False)
         self.listbox.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
         scrollbar = ttk.Scrollbar(accounts, orient="vertical", command=self.listbox.yview)
         scrollbar.grid(row=0, column=1, sticky="ns", pady=(0, 8))
         self.listbox.configure(yscrollcommand=scrollbar.set)
-        actions = ttk.Frame(accounts); actions.grid(row=1, column=0, sticky="ew")
+        actions = ttk.Frame(accounts)
+        actions.grid(row=1, column=0, sticky="ew")
         ttk.Button(actions, text="添加...", command=self._add_account).pack(side="left", padx=(0,6))
         self.edit_account_button = ttk.Button(actions, text="编辑...", command=self._edit_account, state="disabled")
         self.edit_account_button.pack(side="left", padx=(0,6))
@@ -132,7 +135,8 @@ class subscriptionManager:
         self.toggle_button.pack(side="right")
         self.listbox.bind("<<ListboxSelect>>", self._update_buttons_state)
 
-        right = ttk.Frame(frame); right.grid(row=1, column=1, rowspan=2, sticky="nsew")
+        right = ttk.Frame(frame)
+        right.grid(row=1, column=1, rowspan=2, sticky="nsew")
         right.columnconfigure(0, weight=1)
         ttk.Button(right, text="预览...", command=self._open_push_preview).grid(
             row=2, column=0, sticky="e", pady=(0, 10)
@@ -158,7 +162,8 @@ class subscriptionManager:
 
     def _populate(self):
         s = self.settings["source"]
-        for key, var in self.vars.items(): var.set(str(s.get(key, "")))
+        for key, var in self.vars.items():
+            var.set(str(s.get(key, "")))
         self.security.set(s.get("security", "SSL"))
         self.enabled.set(bool(self.settings.get("schedule_enabled")))
         self.schedule_notification_enabled.set(bool(self.settings.get("schedule_notification_enabled", True)))
@@ -263,9 +268,13 @@ class subscriptionManager:
         dialog = tk.Toplevel(self.root)
         set_window_icon(dialog, __file__)
         dialog.title("编辑订阅账户" if editing else "添加订阅账户")
-        dialog.transient(self.root); dialog.grab_set(); dialog.resizable(False, False)
-        configure_tk_scaling(dialog); set_window_size_percent(dialog, 22.40, 25.93)
-        form = ttk.Frame(dialog, padding=16); form.pack(fill="both", expand=True)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+        configure_tk_scaling(dialog)
+        set_window_size_percent(dialog, 22.40, 25.93)
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill="both", expand=True)
         form.columnconfigure(1, weight=1)
         nickname = tk.StringVar(value=original.get("nickname", "") if original else "")
         salutation = original.get("salutation", "") if original else ""
@@ -290,20 +299,23 @@ class subscriptionManager:
             name, address = nickname.get().strip(), email.get().strip()
             greeting = custom.get().strip() if preset.get() == "自定义" else ("" if preset.get() == "无" else preset.get())
             if not name or (preset.get() == "自定义" and not greeting) or "@" not in address:
-                messagebox.showwarning("信息不完整", "请填写昵称、称呼和有效的电子邮箱地址。", parent=dialog); return
+                messagebox.showwarning("信息不完整", "请填写昵称、称呼和有效的电子邮箱地址。", parent=dialog)
+                return
             person = {"nickname": name, "salutation": greeting, "email": address,
                       "enabled": original.get("enabled", True) if editing else True}
             if editing:
                 self.settings["subscribers"][account_index] = person
             else:
                 self.settings["subscribers"].append(person)
-            try: save_settings(self.settings)
+            try:
+                save_settings(self.settings)
             except (OSError, ValueError) as error:
                 if editing:
                     self.settings["subscribers"][account_index] = original
                 else:
                     self.settings["subscribers"].pop()
-                messagebox.showerror("保存失败", str(error), parent=dialog); return
+                messagebox.showerror("保存失败", str(error), parent=dialog)
+                return
             self._populate()
             self._log_account_action("编辑" if editing else "添加", person)
             dialog.destroy()
@@ -313,7 +325,8 @@ class subscriptionManager:
     def _delete(self):
         selected = self.listbox.curselection()
         if not selected:
-            messagebox.showinfo("删除订阅账户", "请先选中列表中的账户。", parent=self.root); return
+            messagebox.showinfo("删除订阅账户", "请先选中列表中的账户。", parent=self.root)
+            return
         person = self.settings["subscribers"][selected[0]]
         if messagebox.askyesno("确认删除", "确定删除订阅账户“{}”吗？".format(person.get("nickname", "")), parent=self.root):
             removed = self.settings["subscribers"].pop(selected[0])
@@ -348,8 +361,10 @@ class subscriptionManager:
         source = dict(self.settings.get("source", {}))
         if self.vars:
             source = {key: variable.get().strip() for key, variable in self.vars.items()}
-            try: source["port"] = int(source.get("port") or 465)
-            except ValueError: source["port"] = ""
+            try:
+                source["port"] = int(source.get("port") or 465)
+            except ValueError:
+                source["port"] = ""
             source["security"] = self.security.get()
         self.smtp_status.set("正在检测 SMTP 连接…")
         self.smtp_status_label.configure(foreground="#777777")
@@ -376,8 +391,10 @@ class subscriptionManager:
                 else:
                     self.smtp_status.set("无法连接到 SMTP 服务器 " + suffix)
                     self.smtp_status_label.configure(foreground="#B3261E")
-            try: self.root.after(0, update)
-            except tk.TclError: pass
+            try:
+                self.root.after(0, update)
+            except tk.TclError:
+                pass
         threading.Thread(target=worker, daemon=True).start()
 
     def _open_format_editor(self):
@@ -479,13 +496,16 @@ class subscriptionManager:
                 raise ValueError("请精确填写到秒，格式为 HH:MM:SS（例如 18:30:00）。")
             enabled = self.enabled.get()
             if enabled and (not self.settings.get("schedule_enabled") or self.settings.get("schedule_time") != schedule_time):
-                if not messagebox.askyesno("确认定时推送", "确认每天 {} 向所有订阅账户发送推送邮件？\n仅当 HWM 正在运行时执行。".format(schedule_time), parent=self.root): return
+                if not messagebox.askyesno("确认定时推送", "确认每天 {} 向所有订阅账户发送推送邮件？\n仅当 HWM 正在运行时执行。".format(schedule_time), parent=self.root):
+                    return
             self.settings["schedule_enabled"] = enabled
             self.settings["schedule_time"] = normalized_time
             self.settings["schedule_notification_enabled"] = self.schedule_notification_enabled.get()
-            save_settings(self.settings); self.status.set("定时推送配置已保存")
+            save_settings(self.settings)
+            self.status.set("定时推送配置已保存")
             show_windows_notification("已保存定时推送配置", "保存成功")
-        except (OSError, ValueError) as error: messagebox.showerror("保存失败", str(error), parent=self.root)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("保存失败", str(error), parent=self.root)
 
     def _open_push_preview(self):
         selected = self.listbox.curselection()
@@ -533,8 +553,10 @@ class subscriptionManager:
         try:
             settings = self._read()
             active_count = sum(1 for p in settings["subscribers"] if p.get("enabled", True) is not False)
-            if not active_count: raise ValueError("没有已启用的订阅账户可推送。")
-            if not messagebox.askyesno("确认发出推送", "将立即向 {} 个订阅账户推送作业\n确认发送？".format(active_count), parent=self.root): return
+            if not active_count:
+                raise ValueError("没有已启用的订阅账户可推送。")
+            if not messagebox.askyesno("确认发出推送", "将立即向 {} 个订阅账户推送作业\n确认发送？".format(active_count), parent=self.root):
+                return
             save_settings(settings)
             self.status.set("正在发送...")
             threading.Thread(target=self._send_worker, args=(settings,), daemon=True).start()
@@ -569,8 +591,9 @@ class subscriptionManager:
 
 def main():
     enable_high_dpi()
-    from runtime import acquire_single_instance
+    from runtime import acquire_single_instance, activate_window
     if not acquire_single_instance("subscription_manager"):
+        activate_window("Homework Manager 推送管理器")
         return
     root = tk.Tk()
     try:

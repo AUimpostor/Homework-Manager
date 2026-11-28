@@ -115,19 +115,6 @@ class Assignmentpreview:
         root.title("预览作业 - 今日")
         configure_tk_scaling(root)
         set_window_size_percent(root, 20, 50)
-        # Keep the native title bar's maximize/restore and close controls,
-        # while hiding minimize (WS_MINIMIZEBOX).
-        root.resizable(True, True)
-        root.update_idletasks()
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-                style = ctypes.windll.user32.GetWindowLongW(hwnd, -16)
-                style &= ~0x00020000
-                ctypes.windll.user32.SetWindowLongW(hwnd, -16, style)
-            except (AttributeError, OSError):
-                pass
         place_window_bottom_right(root)
         self.build_preview()
         if self.shutdown_event is not None:
@@ -153,8 +140,6 @@ class Assignmentpreview:
                 style.theme_use(preferred_theme)
         alignment = "w" if self.config.get("assignment_alignment") == "靠左" else "e"
         justify = "left" if alignment == "w" else "right"
-        padx = max(1, round(float(self.config.get("content_padding_x_permill", 18)) / 1000 * self.root.winfo_screenwidth()))
-        pady = max(1, round(float(self.config.get("content_padding_y_permill", 12)) / 1000 * self.root.winfo_screenheight()))
         base_size = max(1, int(self.config.get("assignment_font_size", 17)))
         content_frame = tk.Frame(self.root, background=background)
         preview = tk.Text(
@@ -170,8 +155,6 @@ class Assignmentpreview:
             insertwidth=0,
             insertofftime=0,
             insertontime=0,
-            padx=padx,
-            pady=pady,
             font=("Microsoft YaHei UI", base_size),
             cursor="arrow",
             takefocus=False,

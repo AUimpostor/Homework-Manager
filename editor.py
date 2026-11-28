@@ -21,7 +21,8 @@ import threading
 import copy
 import shutil
 import subprocess
-from datetime import datetime, time, timedelta
+import calendar
+from datetime import datetime
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -42,6 +43,7 @@ from runtime import (
     set_window_icon,
 )
 from config import data_directory, load_config, load_assignment_data, save_config, save_assignment_data
+from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
 
 
 APPLICATION_DIR = (
@@ -68,237 +70,7 @@ SUBJECT_NAMES = {
     "art": "美术",
     "other": "其他",
 }
-SCHEDULE_VISIBLE_COLOR = "#69C8D0"
-SCHEDULE_HIDDEN_COLOR = "#315E7D"
 
-
-def parse_datetime(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return datetime.fromisoformat(value.strip())
-    except ValueError:
-        try:
-            return datetime.strptime(value.strip(), "%Y-%m-%d")
-        except ValueError:
-            return None
-
-
-def parse_time(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    if value.strip() in ("24:00", "24:00:00"):
-        return None
-    try:
-        return time.fromisoformat(value.strip())
-    except ValueError:
-        return None
-
-
-QUICK_PLAN_CHOICES = (
-    "本周一",
-    "本周二",
-    "本周三",
-    "本周四",
-    "本周五",
-    "本周六",
-    "本周日",
-    "下周一",
-)
-
-
-def quick_plan_until(choice, now=None):
-    now = now or datetime.now()
-    if choice not in QUICK_PLAN_CHOICES:
-        raise ValueError("不支持的快速计划目标")
-    weekday = 1 if choice == "下周一" else QUICK_PLAN_CHOICES.index(choice) + 1
-    if choice == "下周一":
-        monday = now.date() - timedelta(days=now.isoweekday() - 1)
-        target_date = monday + timedelta(days=7)
-    else:
-        monday = now.date() - timedelta(days=now.isoweekday() - 1)
-        target_date = monday + timedelta(days=weekday - 1)
-    target = datetime.combine(target_date, time.min)
-    return {
-        "enabled": True,
-        "root": {
-            "type": "interval",
-            "start": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "end": target.strftime("%Y-%m-%d %H:%M:%S"),
-            "children": [],
-        },
-    }
-
-
-def migrate_legacy_schedule_rules(rules):
-    """Convert old persisted rules to the nested schedule-tree format."""
-    children = []
-    for rule in rules or []:
-        if not isinstance(rule, dict):
-            continue
-        if rule.get("cycle") in ("daily", "每天"):
-            children.append({"type": "calendar", "unit": "day", "selectors": {}, "children": []})
-        elif rule.get("cycle") in ("weekly", "每周"):
-            children.append({
-                "type": "calendar",
-                "unit": "week",
-                "selectors": {"weekdays": [rule.get("weekday")]},
-                "children": [],
-            })
-        elif rule.get("cycle") in ("monthly", "每月"):
-            selectors = {}
-            if rule.get("kind") in ("day", "某日"):
-                selectors["month_days"] = [rule.get("day")]
-            else:
-                selectors["week_of_month"] = [rule.get("week")]
-                if rule.get("weekday") is not None:
-                    selectors["weekdays"] = [rule.get("weekday")]
-            children.append({"type": "calendar", "unit": "month", "selectors": selectors, "children": []})
-    if not children:
-        return None
-    return {"enabled": True, "root": {"type": "any", "children": children}}
-
-
-def normalize_schedule(schedule, legacy_rules=None):
-    if isinstance(schedule, dict):
-        root = schedule.get("root")
-        if isinstance(root, dict):
-            root = copy.deepcopy(root)
-
-            def remove_unsupported_calendar_nodes(node):
-                if not isinstance(node, dict):
-                    return None
-                if node.get("type") == "calendar" and node.get("unit") not in ("day", "week", "month"):
-                    return None
-                children = node.get("children")
-                if isinstance(children, list):
-                    node["children"] = [
-                        cleaned
-                        for child in children
-                        if (cleaned := remove_unsupported_calendar_nodes(child)) is not None
-                    ]
-                return node
-
-            root = remove_unsupported_calendar_nodes(root)
-            if root is None:
-                root = {"type": "all", "children": []}
-            return {"enabled": schedule.get("enabled", True) is True, "root": root}
-    return migrate_legacy_schedule_rules(legacy_rules)
-
-
-def is_calendar_match(node, moment):
-    unit = node.get("unit")
-    if unit == "day":
-        pass
-    elif unit == "week":
-        pass
-    elif unit == "month":
-        pass
-    else:
-        return False
-
-    selectors = node.get("selectors", {})
-    if not isinstance(selectors, dict):
-        selectors = {}
-
-    weekdays = selectors.get("weekdays")
-    if weekdays:
-        if moment.isoweekday() not in weekdays:
-            return False
-
-    month_days = selectors.get("month_days")
-    if month_days:
-        matched = False
-        for value in month_days:
-            if value == "last":
-                next_month = moment.replace(day=28) + timedelta(days=4)
-                last_day = (next_month - timedelta(days=next_month.day)).day
-                matched = moment.day == last_day
-            elif isinstance(value, int) and moment.day == value:
-                matched = True
-            if matched:
-                break
-        if not matched:
-            return False
-
-    months = selectors.get("months")
-    if months and moment.month not in months:
-        return False
-
-    week_of_month = selectors.get("week_of_month")
-    if week_of_month:
-        current_week = (moment.day - 1) // 7 + 1
-        matched = False
-        for value in week_of_month:
-            if value == "last":
-                next_week = moment + timedelta(days=7)
-                matched = next_week.month != moment.month
-            elif isinstance(value, int) and current_week == value:
-                matched = True
-            if matched:
-                break
-        if not matched:
-            return False
-    return True
-
-
-def schedule_matches_node(node, moment):
-    if not isinstance(node, dict):
-        return False
-    node_type = node.get("type")
-
-    if node_type == "interval":
-        start = parse_datetime(node.get("start"))
-        end = parse_datetime(node.get("end"))
-        if start is not None and moment < start:
-            return False
-        if end is not None and moment >= end:
-            return False
-    elif node_type == "calendar":
-        if not is_calendar_match(node, moment):
-            return False
-    elif node_type == "time_window":
-        start = parse_time(node.get("start"))
-        end = parse_time(node.get("end"))
-        if start is not None and moment.time().replace(tzinfo=None) < start:
-            return False
-        if end is not None and moment.time().replace(tzinfo=None) >= end:
-            return False
-    elif node_type == "any":
-        return any(schedule_matches_node(child, moment) for child in node.get("children", []))
-    elif node_type == "all":
-        children = node.get("children", [])
-        return bool(children) and all(schedule_matches_node(child, moment) for child in children)
-
-    children = node.get("children", [])
-    if not children:
-        return True
-    if node_type in ("interval", "calendar", "time_window"):
-        return all(schedule_matches_node(child, moment) for child in children)
-    return False
-
-
-def schedule_matches(schedule, moment=None):
-    moment = moment or datetime.now()
-    if not isinstance(schedule, dict) or schedule.get("enabled", True) is not True:
-        return False
-    root = schedule.get("root")
-    return isinstance(root, dict) and schedule_matches_node(root, moment)
-
-
-def refresh_scheduled_assignments(entries):
-    for assignments in entries.values():
-        for assignment in assignments:
-            schedule = assignment.get("schedule")
-            if isinstance(schedule, dict) and schedule.get("enabled", True):
-                assignment["hide"] = not schedule_matches(schedule)
-
-
-def schedule_summary(schedule):
-    if not isinstance(schedule, dict) or not schedule.get("root"):
-        return ""
-    enabled = "启用" if schedule.get("enabled", True) else "停用"
-    return "计划规则（{}）".format(enabled)
 
 def load_assignment():
     entries = {}
@@ -333,31 +105,26 @@ def load_assignment():
                         and assignment_text.strip()
                         and isinstance(assignment.get("hide", False), bool)
                     ):
-                        legacy_rules = assignment.get("schedule_rules", [])
-                        schedule = normalize_schedule(
-                            assignment.get("schedule"),
-                            legacy_rules if isinstance(legacy_rules, list) else [],
-                        )
-                        valid_assignments.append(
-                            {
+                        valid_assignment = {
                             "assignment": assignment_text.strip(),
                             "hide": assignment.get("hide", False),
                             "ignore_prefix": assignment.get("ignore_prefix", False) is True,
                             "ignore_suffix": assignment.get("ignore_suffix", False) is True,
                             "secondary": assignment.get("secondary", False) is True,
-                            "schedule": schedule,
-                                "date_modified": assignment.get(
-                                    "date_modified", current_time()
-                                ),
-                            }
-                        )
+                            "date_modified": assignment.get(
+                                "date_modified", current_time()
+                            ),
+                        }
+                        schedule = normalize_schedule(assignment.get("schedule"))
+                        if schedule is not None:
+                            valid_assignment["schedule"] = schedule
+                        valid_assignments.append(valid_assignment)
                     else:
                         raise ValueError("作业项必须是非空字符串")
                 else:
                     raise ValueError("作业项必须是非空字符串")
             entries[subject] = valid_assignments
 
-    refresh_scheduled_assignments(entries)
     return entries, config
 
 
@@ -653,6 +420,10 @@ class editor:
                        str(APPLICATION_DIR / "dashboard.py")]
         subprocess.Popen(command, cwd=str(APPLICATION_DIR),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        dialog = getattr(self, "all_management_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            self.all_management_dialog = None
+            dialog.destroy()
 
     def move_management_action_order(self, key, direction):
         keys = [item[0] for item in self._management_action_specs()]
@@ -834,9 +605,7 @@ class editor:
             if assignment["hide"]:
                 display_text = "• " + display_text
             self.assignment_list.insert(tk.END, display_text)
-            if assignment.get("schedule"):
-                self.assignment_list.itemconfig(index, foreground=SCHEDULE_VISIBLE_COLOR if assignment["hide"] else SCHEDULE_HIDDEN_COLOR)
-            elif assignment["hide"]:
+            if assignment["hide"]:
                 self.assignment_list.itemconfig(index, foreground="#aaaaaa")
         if assignments:
             index = 0 if assignment_index is None else min(
@@ -865,11 +634,14 @@ class editor:
         has_subject = bool(subject)
         has_selection = bool(selection and subject)
         assignments = self.assignment.get(subject, []) if subject else []
-        has_hidden = any(assignment["hide"] for assignment in assignments)
+        manual_assignments = [
+            assignment for assignment in assignments if not assignment.get("schedule")
+        ]
+        has_hidden = any(assignment["hide"] for assignment in manual_assignments)
         self.add_button.configure(state="normal" if has_subject else "disabled")
         self.toggle_all_button.configure(
             text="显示所有" if has_hidden else "隐藏所有",
-            state="normal" if assignments else "disabled",
+            state="normal" if manual_assignments else "disabled",
         )
         self.edit_button.configure(state="normal" if has_selection else "disabled")
         self.delete_button.configure(state="normal" if has_selection else "disabled")
@@ -878,12 +650,14 @@ class editor:
         if has_selection:
             index = selection[0]
             selected_assignment = self.assignment[subject][index]
-            schedule = selected_assignment.get("schedule")
-            scheduled = bool(schedule and schedule.get("enabled", True))
             hidden = selected_assignment["hide"]
             self.toggle_button.configure(
-                text="由计划控制" if scheduled else ("显示" if hidden else "隐藏"),
-                state="disabled" if scheduled else "normal"
+                text=(
+                    "由计划控制" if selected_assignment.get("schedule")
+                    else "显示" if hidden
+                    else "隐藏"
+                ),
+                state="disabled" if selected_assignment.get("schedule") else "normal",
             )
             self.move_up_button.configure(state="normal" if index > 0 else "disabled")
             self.move_down_button.configure(state="normal" if index < total - 1 else "disabled")
@@ -900,9 +674,9 @@ class editor:
         dialog.title("编辑作业" if editing else "添加作业")
         dialog.transient(self.root)
         dialog.grab_set()
-        dialog.minsize(500, 300)
+        dialog.minsize(620, 420)
         configure_tk_scaling(dialog)
-        set_window_size_percent(dialog, 35, 35)
+        set_window_size_percent(dialog, 45, 45)
 
         form = ttk.Frame(dialog, padding=14)
         form.pack(fill="both", expand=True)
@@ -930,68 +704,384 @@ class editor:
 
         ignore_prefix_var = tk.BooleanVar(value=current_assignment.get("ignore_prefix", False))
         ignore_suffix_var = tk.BooleanVar(value=current_assignment.get("ignore_suffix", False))
+        hide_var = tk.BooleanVar(value=current_assignment.get("hide", False))
         secondary_var = tk.BooleanVar(value=current_assignment.get("secondary", False))
-        schedule_configured = [isinstance(current_assignment.get("schedule"), dict)]
-        schedule_enabled_var = tk.BooleanVar(
-            value=(
-                schedule_configured[0]
-                and current_assignment.get("schedule", {}).get("enabled", True)
-            )
-        )
-        schedule = copy.deepcopy(current_assignment.get("schedule")) or {
-            "enabled": True,
-            "root": {"type": "all", "children": []},
-        }
         property_row = ttk.Frame(form)
         property_row.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        hide_check = ttk.Checkbutton(property_row, text="隐藏", variable=hide_var)
+        hide_check.pack(side="left", padx=(0, 12))
         ttk.Checkbutton(property_row, text="忽略前缀", variable=ignore_prefix_var).pack(side="left", padx=(0, 12))
         ttk.Checkbutton(property_row, text="忽略后缀", variable=ignore_suffix_var).pack(side="left", padx=(0, 12))
         ttk.Checkbutton(property_row, text="次要作业", variable=secondary_var).pack(side="left")
 
-        schedule_row = ttk.Frame(form)
-        schedule_row.grid(row=3, column=0, sticky="w", pady=(6, 0))
-        pending_quick_plan = [None]
+        schedule_state = {"value": current_assignment.get("schedule")}
+        plan_button = ttk.Button(form, text="", command=lambda: open_schedule_dialog())
+        plan_button.grid(row=3, column=0, sticky="w", pady=(8, 0))
 
-        def finish_schedule_config():
-            schedule_configured[0] = True
-            pending_quick_plan[0] = None
+        def update_plan_button():
+            schedule = schedule_state["value"]
+            if schedule is None:
+                plan_button.configure(text="计划作业...")
+                hide_check.configure(text="隐藏", state="normal")
+                dialog.title("编辑作业" if editing else "添加作业")
+            else:
+                kind = "每周" if schedule["type"] == "weekly" else "区间"
+                plan_button.configure(text="计划作业...（{}）".format(kind))
+                hide_check.configure(text="由计划控制", state="disabled")
+                dialog.title(
+                    "编辑作业 - 带计划" if editing else "添加作业 - 带计划"
+                )
 
-        def open_schedule():
-            self._schedule_rules_dialog(
-                dialog,
-                schedule,
-                on_confirm=finish_schedule_config,
+        def open_schedule_dialog():
+            existing_schedule = schedule_state["value"]
+            schedule_type = (
+                "weekly" if existing_schedule and existing_schedule["type"] == "weekly"
+                else "date_time" if existing_schedule
+                else "none"
             )
+            schedule_dialog = tk.Toplevel(dialog)
+            set_window_icon(schedule_dialog, __file__)
+            schedule_dialog.title("计划作业")
+            schedule_dialog.transient(dialog)
+            schedule_dialog.grab_set()
+            schedule_dialog.minsize(460, 260)
+            configure_tk_scaling(schedule_dialog)
+            set_window_size_percent(schedule_dialog, 35, 30)
 
-        ttk.Checkbutton(schedule_row, variable=schedule_enabled_var).pack(side="left", padx=(0, 6))
-        ttk.Button(schedule_row, text="计划任务", command=open_schedule).pack(side="left")
-        ttk.Label(schedule_row, text="快速计划").pack(side="left", padx=(12, 6))
-        quick_plan_var = tk.StringVar(value="")
-        quick_plan_selector = ttk.Combobox(
-            schedule_row,
-            textvariable=quick_plan_var,
-            values=["直到" + choice for choice in QUICK_PLAN_CHOICES],
-            state="readonly",
-            width=12,
-        )
-        quick_plan_selector.pack(side="left")
+            schedule_form = ttk.Frame(schedule_dialog, padding=14)
+            schedule_form.pack(fill="both", expand=True)
+            schedule_form.columnconfigure(1, weight=1)
+            ttk.Label(schedule_form, text="计划类型").grid(
+                row=0, column=0, sticky="w", padx=(0, 8)
+            )
+            schedule_type_selector = ttk.Combobox(
+                schedule_form,
+                state="readonly",
+                values=("无计划", "每周", "区间"),
+                width=14,
+            )
+            schedule_type_selector.grid(row=0, column=1, sticky="w")
 
-        def apply_quick_plan(_event=None):
-            choice_text = quick_plan_var.get()
-            if not choice_text.startswith("直到"):
-                return
-            choice = choice_text[len("直到"):]
-            try:
-                planned = quick_plan_until(choice)
-            except ValueError:
-                return
-            pending_quick_plan[0] = choice
-            schedule.clear()
-            schedule.update(planned)
-            schedule_configured[0] = True
-            schedule_enabled_var.set(True)
+            weekly_frame = ttk.Frame(schedule_form)
+            weekly_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+            ttk.Label(weekly_frame, text="星期").grid(
+                row=0, column=0, sticky="w", padx=(0, 8)
+            )
+            days_frame = ttk.Frame(weekly_frame)
+            days_frame.grid(row=0, column=1, sticky="w")
+            selected_weekdays = set(
+                existing_schedule.get("weekdays", [])
+                if schedule_type == "weekly" else []
+            )
+            weekday_vars = {}
+            for day_name, day_number in WEEKDAYS:
+                day_var = tk.BooleanVar(value=day_number in selected_weekdays)
+                weekday_vars[day_number] = day_var
+                ttk.Checkbutton(
+                    days_frame, text=day_name, variable=day_var
+                ).pack(side="left", padx=(0, 4))
 
-        quick_plan_selector.bind("<<ComboboxSelected>>", apply_quick_plan)
+            all_day_var = tk.BooleanVar(
+                value=existing_schedule.get("all_day", True)
+                if schedule_type == "weekly" else True
+            )
+            weekly_time_frame = ttk.Frame(weekly_frame)
+            weekly_time_frame.grid(
+                row=1, column=0, columnspan=2, sticky="w", pady=(8, 0)
+            )
+            ttk.Checkbutton(
+                weekly_time_frame, text="全天", variable=all_day_var
+            ).grid(row=0, column=0, sticky="w", padx=(0, 12))
+            ttk.Label(weekly_time_frame, text="开始").grid(
+                row=0, column=1, padx=(0, 4)
+            )
+            start_time_var = tk.StringVar(
+                value=existing_schedule.get("start_time", "08:00")
+                if schedule_type == "weekly" else "08:00"
+            )
+            start_time_entry = ttk.Entry(
+                weekly_time_frame, textvariable=start_time_var, width=8
+            )
+            start_time_entry.grid(row=0, column=2, padx=(0, 10))
+            ttk.Label(weekly_time_frame, text="结束").grid(
+                row=0, column=3, padx=(0, 4)
+            )
+            end_time_var = tk.StringVar(
+                value=existing_schedule.get("end_time", "17:00")
+                if schedule_type == "weekly" else "17:00"
+            )
+            end_time_entry = ttk.Entry(
+                weekly_time_frame, textvariable=end_time_var, width=8
+            )
+            end_time_entry.grid(row=0, column=4)
+
+            date_time_frame = ttk.Frame(schedule_form)
+            date_time_frame.grid(
+                row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0)
+            )
+            existing_start = ""
+            existing_end = ""
+            if schedule_type == "date_time":
+                if existing_schedule.get("start"):
+                    existing_start = datetime.fromisoformat(
+                        existing_schedule["start"]
+                    ).strftime("%Y-%m-%d %H:%M")
+                if existing_schedule.get("end"):
+                    existing_end = datetime.fromisoformat(
+                        existing_schedule["end"]
+                    ).strftime("%Y-%m-%d %H:%M")
+            start_date_var = tk.StringVar(value=existing_start)
+            end_date_var = tk.StringVar(value=existing_end)
+
+            def open_date_time_picker(target_var):
+                try:
+                    initial_value = datetime.strptime(
+                        target_var.get().strip(), "%Y-%m-%d %H:%M"
+                    )
+                except ValueError:
+                    initial_value = datetime.now()
+
+                picker = tk.Toplevel(schedule_dialog)
+                set_window_icon(picker, __file__)
+                picker.title("选择日期和时间")
+                picker.transient(schedule_dialog)
+                picker.grab_set()
+                picker.resizable(False, False)
+                configure_tk_scaling(picker)
+
+                picker_frame = ttk.Frame(picker, padding=12)
+                picker_frame.pack(fill="both", expand=True)
+                selected_date = {"value": initial_value.date()}
+                shown_month = {
+                    "year": initial_value.year,
+                    "month": initial_value.month,
+                }
+                month_text = tk.StringVar()
+                month_header = ttk.Frame(picker_frame)
+                month_header.pack(fill="x")
+                calendar_frame = ttk.Frame(picker_frame)
+                calendar_frame.pack(pady=(6, 8))
+
+                def render_calendar():
+                    month_text.set("{}年{}月".format(
+                        shown_month["year"], shown_month["month"]
+                    ))
+                    for child in calendar_frame.winfo_children():
+                        child.destroy()
+                    for column, weekday in enumerate(
+                        ("一", "二", "三", "四", "五", "六", "日")
+                    ):
+                        ttk.Label(
+                            calendar_frame, text=weekday, width=4, anchor="center"
+                        ).grid(row=0, column=column, pady=(0, 4))
+                    weeks = calendar.monthcalendar(
+                        shown_month["year"], shown_month["month"]
+                    )
+                    for row, week in enumerate(weeks, start=1):
+                        for column, day in enumerate(week):
+                            if day == 0:
+                                ttk.Label(calendar_frame, text="", width=4).grid(
+                                    row=row, column=column
+                                )
+                                continue
+                            day_date = datetime(
+                                shown_month["year"], shown_month["month"], day
+                            ).date()
+                            button = ttk.Button(
+                                calendar_frame,
+                                text=str(day),
+                                width=3,
+                                command=lambda value=day_date: select_date(value),
+                            )
+                            button.grid(row=row, column=column, padx=1, pady=1)
+                            if day_date == selected_date["value"]:
+                                button.state(["pressed"])
+
+                def select_date(value):
+                    selected_date["value"] = value
+                    render_calendar()
+
+                def shift_month(offset):
+                    month = shown_month["month"] + offset
+                    year = shown_month["year"]
+                    if month < 1:
+                        month = 12
+                        year -= 1
+                    elif month > 12:
+                        month = 1
+                        year += 1
+                    shown_month.update(year=year, month=month)
+                    render_calendar()
+
+                ttk.Button(
+                    month_header, text="‹", width=3,
+                    command=lambda: shift_month(-1),
+                ).pack(side="left")
+                ttk.Label(
+                    month_header, textvariable=month_text, anchor="center"
+                ).pack(side="left", fill="x", expand=True)
+                ttk.Button(
+                    month_header, text="›", width=3,
+                    command=lambda: shift_month(1),
+                ).pack(side="right")
+                render_calendar()
+
+                time_frame = ttk.Frame(picker_frame)
+                time_frame.pack(anchor="center", pady=(0, 8))
+                ttk.Label(time_frame, text="时间").pack(side="left", padx=(0, 8))
+                hour_var = tk.StringVar(value="{:02d}".format(initial_value.hour))
+                minute_var = tk.StringVar(value="{:02d}".format(initial_value.minute))
+                ttk.Spinbox(
+                    time_frame, from_=0, to=23, wrap=True,
+                    textvariable=hour_var, width=3, format="%02.0f",
+                ).pack(side="left")
+                ttk.Label(time_frame, text=":").pack(side="left")
+                ttk.Spinbox(
+                    time_frame, from_=0, to=59, wrap=True,
+                    textvariable=minute_var, width=3, format="%02.0f",
+                ).pack(side="left")
+
+                def confirm_picker():
+                    try:
+                        hour = int(hour_var.get())
+                        minute = int(minute_var.get())
+                        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+                            raise ValueError
+                    except ValueError:
+                        messagebox.showwarning(
+                            "时间无效", "请选择有效的小时和分钟。", parent=picker
+                        )
+                        return
+                    value = datetime.combine(
+                        selected_date["value"], datetime.min.time()
+                    ).replace(hour=hour, minute=minute)
+                    target_var.set(value.strftime("%Y-%m-%d %H:%M"))
+                    picker.destroy()
+
+                picker_buttons = ttk.Frame(picker_frame)
+                picker_buttons.pack(fill="x")
+                ttk.Button(
+                    picker_buttons, text="取消", command=picker.destroy
+                ).pack(side="right", padx=(8, 0))
+                ttk.Button(
+                    picker_buttons, text="确定", command=confirm_picker
+                ).pack(side="right")
+                picker.protocol("WM_DELETE_WINDOW", picker.destroy)
+                place_window_bottom_right(picker)
+
+            ttk.Label(
+                date_time_frame,
+                text="开始时间（留空表示 -∞）",
+            ).grid(
+                row=0, column=0, columnspan=2, sticky="w"
+            )
+            ttk.Entry(
+                date_time_frame, textvariable=start_date_var, width=22
+            ).grid(row=1, column=0, sticky="w", padx=(0, 6))
+            ttk.Button(
+                date_time_frame,
+                text="选择时间...",
+                command=lambda: open_date_time_picker(start_date_var),
+            ).grid(row=1, column=1, sticky="w")
+            ttk.Label(
+                date_time_frame, text="结束时间（留空表示 ∞）"
+            ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            ttk.Entry(
+                date_time_frame, textvariable=end_date_var, width=22
+            ).grid(row=3, column=0, sticky="w", padx=(0, 6))
+            ttk.Button(
+                date_time_frame,
+                text="选择时间...",
+                command=lambda: open_date_time_picker(end_date_var),
+            ).grid(row=3, column=1, sticky="w")
+
+            def update_weekly_time_state(*_args):
+                state = "disabled" if all_day_var.get() else "normal"
+                start_time_entry.configure(state=state)
+                end_time_entry.configure(state=state)
+
+            def update_schedule_fields(_event=None):
+                selected_type = schedule_type_selector.get()
+                if selected_type == "每周":
+                    weekly_frame.grid()
+                    date_time_frame.grid_remove()
+                elif selected_type == "区间":
+                    weekly_frame.grid_remove()
+                    date_time_frame.grid()
+                else:
+                    weekly_frame.grid_remove()
+                    date_time_frame.grid_remove()
+                update_weekly_time_state()
+
+            def confirm_schedule():
+                selected_type = schedule_type_selector.get()
+                try:
+                    if selected_type == "每周":
+                        schedule = normalize_schedule({
+                            "type": "weekly",
+                            "weekdays": [
+                                day for day, selected in weekday_vars.items()
+                                if selected.get()
+                            ],
+                            "all_day": all_day_var.get(),
+                            "start_time": start_time_var.get().strip(),
+                            "end_time": end_time_var.get().strip(),
+                        })
+                    elif selected_type == "区间":
+                        start_text = start_date_var.get().strip()
+                        end_text = end_date_var.get().strip()
+                        start_value = (
+                            datetime.strptime(
+                                start_text, "%Y-%m-%d %H:%M"
+                            ).isoformat(timespec="minutes")
+                            if start_text else None
+                        )
+                        end_value = (
+                            datetime.strptime(
+                                end_text, "%Y-%m-%d %H:%M"
+                            ).isoformat(timespec="minutes")
+                            if end_text else None
+                        )
+                        schedule = normalize_schedule({
+                            "type": "date_time",
+                            "start": start_value,
+                            "end": end_value,
+                        })
+                    else:
+                        schedule = None
+                except ValueError as error:
+                    messagebox.showwarning(
+                        "计划无效", str(error), parent=schedule_dialog
+                    )
+                    return
+
+                schedule_state["value"] = schedule
+                update_plan_button()
+                schedule_dialog.destroy()
+
+            schedule_type_selector.bind(
+                "<<ComboboxSelected>>", update_schedule_fields
+            )
+            all_day_var.trace_add("write", update_weekly_time_state)
+            schedule_type_selector.set({
+                "none": "无计划",
+                "weekly": "每周",
+                "date_time": "区间",
+            }[schedule_type])
+            update_schedule_fields()
+
+            buttons = ttk.Frame(schedule_form)
+            buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(16, 0))
+            ttk.Button(
+                buttons, text="取消", command=schedule_dialog.destroy
+            ).pack(side="right", padx=(8, 0))
+            ttk.Button(
+                buttons, text="确定", command=confirm_schedule
+            ).pack(side="right")
+            schedule_dialog.protocol("WM_DELETE_WINDOW", schedule_dialog.destroy)
+            place_window_bottom_right(schedule_dialog)
+
+        update_plan_button()
 
         def save_assignment():
             value = editor.get("1.0", "end-1c").strip()
@@ -999,42 +1089,40 @@ class editor:
                 messagebox.showwarning("输入无效", "作业内容不能为空。", parent=dialog)
                 editor.focus_set()
                 return
-            current_now = datetime.now()
-            now = current_now.isoformat(timespec="seconds")
-            if pending_quick_plan[0] is not None:
-                planned = quick_plan_until(pending_quick_plan[0], current_now)
-                schedule.clear()
-                schedule.update(planned)
+            schedule = schedule_state["value"]
+
+            now = datetime.now().isoformat(timespec="seconds")
+            hide = not schedule_is_active(schedule, datetime.now()) if schedule else hide_var.get()
             if editing:
                 self._record_undo()
-                self.assignment[subject][assignment_index]["assignment"] = value
-                self.assignment[subject][assignment_index]["ignore_prefix"] = ignore_prefix_var.get()
-                self.assignment[subject][assignment_index]["ignore_suffix"] = ignore_suffix_var.get()
-                self.assignment[subject][assignment_index]["secondary"] = secondary_var.get()
-                schedule["enabled"] = schedule_enabled_var.get()
-                if schedule_configured[0] and schedule.get("root"):
-                    self.assignment[subject][assignment_index]["schedule"] = schedule
+                updated_assignment = self.assignment[subject][assignment_index]
+                updated_assignment["assignment"] = value
+                updated_assignment["ignore_prefix"] = ignore_prefix_var.get()
+                updated_assignment["ignore_suffix"] = ignore_suffix_var.get()
+                updated_assignment["hide"] = hide
+                updated_assignment["secondary"] = secondary_var.get()
+                updated_assignment["date_modified"] = now
+                if schedule is None:
+                    updated_assignment.pop("schedule", None)
                 else:
-                    self.assignment[subject][assignment_index].pop("schedule", None)
-                self.assignment[subject][assignment_index]["date_modified"] = now
+                    updated_assignment["schedule"] = schedule
                 selected_index = assignment_index
                 self._context_status("已编辑", subject, value)
             else:
                 self._record_undo()
-                self.assignment[subject].append({
+                new_assignment = {
                     "assignment": value,
-                    "hide": False,
+                    "hide": hide,
                     "ignore_prefix": ignore_prefix_var.get(),
                     "ignore_suffix": ignore_suffix_var.get(),
                     "secondary": secondary_var.get(),
                     "date_modified": now,
-                })
-                schedule["enabled"] = schedule_enabled_var.get()
-                if schedule_configured[0] and schedule.get("root"):
-                    self.assignment[subject][-1]["schedule"] = schedule
+                }
+                if schedule is not None:
+                    new_assignment["schedule"] = schedule
+                self.assignment[subject].append(new_assignment)
                 selected_index = len(self.assignment[subject]) - 1
                 self._context_status("已添加", subject, value)
-            refresh_scheduled_assignments(self.assignment)
             self.refresh_assignments(selected_index)
             dialog.destroy()
 
@@ -1047,321 +1135,6 @@ class editor:
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
         dialog.after_idle(editor.focus_set)
         place_window_bottom_right(dialog)
-
-    def _schedule_rules_dialog(self, parent, schedule, on_confirm=None):
-        schedule_target = schedule if isinstance(schedule, dict) else None
-        if isinstance(schedule, dict) and isinstance(schedule.get("root"), dict):
-            schedule = copy.deepcopy(schedule)
-        else:
-            schedule = {"enabled": True, "root": {"type": "all", "children": []}}
-
-        window = tk.Toplevel(parent)
-        window.title("配置计划")
-        window.transient(parent)
-        window.grab_set()
-        configure_tk_scaling(window)
-
-        frame = ttk.Frame(window, padding=12)
-        frame.pack(fill="both", expand=True)
-
-        tree = ttk.Treeview(frame, show="tree", height=14)
-        tree.pack(fill="both", expand=True)
-
-        def node_label(node):
-            node_type = node.get("type")
-            if node_type == "interval":
-                start = node.get("start") or "无限开始"
-                end = node.get("end") or "无限结束"
-                return "时限区间：{} 至 {}".format(start, end)
-            if node_type == "calendar":
-                names = {"day": "日", "week": "周", "month": "月"}
-                unit = names.get(node.get("unit"), str(node.get("unit")))
-                parts = []
-                selectors = node.get("selectors", {})
-                if selectors.get("weekdays"):
-                    parts.append("星期{}".format(",".join(str(v) for v in selectors["weekdays"])))
-                if selectors.get("month_days"):
-                    parts.append("日期{}".format(",".join(str(v) for v in selectors["month_days"])))
-                if selectors.get("months"):
-                    parts.append("月份{}".format(",".join(str(v) for v in selectors["months"])))
-                if selectors.get("week_of_month"):
-                    parts.append("第{}周".format(",".join(str(v) for v in selectors["week_of_month"])))
-                return "日历周期：{}".format(unit + ("；" + "、".join(parts) if parts else ""))
-            if node_type == "time_window":
-                return "时间窗口：{} 至 {}".format(node.get("start") or "00:00:00", node.get("end") or "24:00:00")
-            if node_type == "any":
-                return "∃ 满足任何"
-            if node_type == "all":
-                return "∀ 满足所有"
-            return str(node_type)
-
-        def get_node(path):
-            node = schedule["root"]
-            if path == "0":
-                return node
-            for index_text in path.split(".")[1:]:
-                node = node.setdefault("children", [])[int(index_text)]
-            return node
-
-        def get_parent(path):
-            if path == "0":
-                return None
-            parts = path.split(".")
-            parent_path = ".".join(parts[:-1])
-            node = get_node(parent_path)
-            return node, int(parts[-1])
-
-        def redraw():
-            tree.delete(*tree.get_children())
-            def add_branch(node, parent, iid):
-                tree.insert(parent, "end", iid=iid, text=node_label(node), open=True)
-                children = node.get("children", [])
-                if isinstance(children, list):
-                    for index, child in enumerate(children):
-                        add_branch(child, iid, "{}.{}".format(iid, index))
-            add_branch(schedule["root"], "", "0")
-            tree.update_idletasks()
-
-        def edit_node(existing=None, create=False, on_changed=None):
-            d = tk.Toplevel(window)
-            d.title("编辑规则节点" if existing is not None else "添加规则节点")
-            d.transient(window)
-            d.grab_set()
-            configure_tk_scaling(d)
-            f = ttk.Frame(d, padding=12)
-            f.pack(fill="both", expand=True)
-            existing = existing or {"type": "interval", "children": []}
-
-            type_var = tk.StringVar(value=existing.get("type", "interval"))
-            ttk.Label(f, text="节点类型").grid(row=0, column=0, sticky="w", pady=3)
-            type_box = ttk.Combobox(
-                f,
-                textvariable=type_var,
-                values=("时限区间", "日历循环", "时间窗口", "∃ 满足任何", "∀ 满足所有"),
-                state="readonly",
-                width=18,
-            )
-            type_box.grid(row=0, column=1, sticky="w", pady=3)
-            type_names = {
-                "时限区间": "interval",
-                "日历循环": "calendar",
-                "时间窗口": "time_window",
-                "∃ 满足任何": "any",
-                "∀ 满足所有": "all",
-            }
-
-            fields = ttk.Frame(f)
-            fields.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(6, 6))
-            start_var = tk.StringVar(value=existing.get("start", ""))
-            end_var = tk.StringVar(value=existing.get("end", ""))
-            unit_var = tk.StringVar(value=existing.get("unit", "week"))
-            weekday_vars = {day: tk.BooleanVar(value=False) for day in range(1, 8)}
-            month_day_vars = {day: tk.BooleanVar(value=False) for day in range(1, 32)}
-            week_vars = {week: tk.BooleanVar(value=False) for week in range(1, 6)}
-            selectors = existing.get("selectors", {})
-            if isinstance(selectors, dict):
-                for day in selectors.get("weekdays", []):
-                    if day in weekday_vars:
-                        weekday_vars[day].set(True)
-                for day in selectors.get("month_days", []):
-                    if day in month_day_vars:
-                        month_day_vars[day].set(True)
-                for week in selectors.get("week_of_month", []):
-                    if week in week_vars:
-                        week_vars[week].set(True)
-
-                weekday_widgets = {}
-
-                def sync_month_week_selection(*_):
-                    enabled = any(var.get() for var in week_vars.values())
-                    if enabled:
-                        for var in month_day_vars.values():
-                            var.set(False)
-                    else:
-                        for var in weekday_vars.values():
-                            var.set(False)
-                    for widget in weekday_widgets.values():
-                        widget.configure(state="normal" if enabled else "disabled")
-
-            def clear_month_week_selection(*_):
-                if any(var.get() for var in month_day_vars.values()):
-                    for var in week_vars.values():
-                        var.set(False)
-                        for var in weekday_vars.values():
-                            var.set(False)
-
-            def rebuild(*_):
-                for child in fields.winfo_children():
-                    child.destroy()
-                node_type = type_names.get(type_var.get(), existing.get("type", "interval"))
-                if node_type == "interval":
-                    ttk.Label(fields, text="开始（YYYY-MM-DD HH:MM:SS，留空不限）").grid(row=0, column=0, sticky="w")
-                    ttk.Entry(fields, textvariable=start_var, width=28).grid(row=1, column=0, sticky="w", pady=3)
-                    ttk.Label(fields, text="结束（左闭右开，留空不限）").grid(row=2, column=0, sticky="w")
-                    ttk.Entry(fields, textvariable=end_var, width=28).grid(row=3, column=0, sticky="w", pady=3)
-                elif node_type == "calendar":
-                    ttk.Label(fields, text="周期").grid(row=0, column=0, sticky="w")
-                    ttk.Combobox(fields, textvariable=unit_var, values=("day", "week", "month"), state="readonly", width=12).grid(row=0, column=1, sticky="w")
-
-                    weekday_names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-                    if unit_var.get() == "week":
-                        ttk.Label(fields, text="星期").grid(row=1, column=0, sticky="w", pady=(6, 2))
-                        weekday_row = ttk.Frame(fields)
-                        weekday_row.grid(row=2, column=0, columnspan=2, sticky="w")
-                        for day, name in enumerate(weekday_names, start=1):
-                            ttk.Checkbutton(weekday_row, text=name, variable=weekday_vars[day]).pack(side="left", padx=(0, 8))
-
-                    if unit_var.get() == "month":
-                        ttk.Label(fields, text="第几周").grid(row=3, column=0, sticky="w", pady=(8, 2))
-                        week_row = ttk.Frame(fields)
-                        week_row.grid(row=4, column=0, columnspan=2, sticky="w")
-                        for week in range(1, 6):
-                            var = week_vars[week]
-                            var.trace_add("write", sync_month_week_selection)
-                            ttk.Checkbutton(week_row, text="第{}周".format(week), variable=var).pack(side="left", padx=(0, 8))
-
-                        ttk.Label(fields, text="周几").grid(row=5, column=0, sticky="w", pady=(8, 2))
-                        weekday_row = ttk.Frame(fields)
-                        weekday_row.grid(row=6, column=0, columnspan=2, sticky="w")
-                        weekday_widgets.clear()
-                        for day, name in enumerate(weekday_names, start=1):
-                            widget = ttk.Checkbutton(
-                                weekday_row,
-                                text=name,
-                                variable=weekday_vars[day],
-                            )
-                            widget.pack(side="left", padx=(0, 8))
-                            weekday_widgets[day] = widget
-
-                        ttk.Label(fields, text="几号").grid(row=7, column=0, sticky="w", pady=(8, 2))
-                        day_row = ttk.Frame(fields)
-                        day_row.grid(row=8, column=0, columnspan=2, sticky="w")
-                        for day in range(1, 32):
-                            var = month_day_vars[day]
-                            var.trace_add("write", clear_month_week_selection)
-                            ttk.Checkbutton(day_row, text=str(day), variable=var).grid(
-                                row=(day - 1) // 8,
-                                column=(day - 1) % 8,
-                                sticky="w",
-                                padx=(0, 8),
-                                pady=1,
-                            )
-                        sync_month_week_selection()
-                elif node_type == "time_window":
-                    ttk.Label(fields, text="开始时刻（HH:MM:SS）").grid(row=0, column=0, sticky="w")
-                    ttk.Entry(fields, textvariable=start_var, width=28).grid(row=1, column=0, sticky="w")
-                    ttk.Label(fields, text="结束时刻（左闭右开）").grid(row=2, column=0, sticky="w")
-                    ttk.Entry(fields, textvariable=end_var, width=28).grid(row=3, column=0, sticky="w")
-                else:
-                    ttk.Label(fields, text="此节点用于组合子节点；∃ 满足任何表示满足其一，∀ 满足所有表示全部生效。").grid(row=0, column=0, sticky="w")
-
-            reverse_types = {value: key for key, value in type_names.items()}
-            type_var.set(reverse_types.get(existing.get("type", "interval"), "时限区间"))
-            type_var.trace_add("write", rebuild)
-            unit_var.trace_add("write", rebuild)
-            rebuild()
-
-            def accept():
-                node_type = type_names.get(type_var.get(), "interval")
-                children = copy.deepcopy(existing.get("children", []))
-                node = {"type": node_type, "children": children}
-                if node_type == "interval":
-                    node["start"] = start_var.get().strip() or None
-                    node["end"] = end_var.get().strip() or None
-                    if node["start"] is not None and parse_datetime(node["start"]) is None:
-                        messagebox.showwarning("输入无效", "开始时刻格式应为 YYYY-MM-DD HH:MM:SS", parent=d)
-                        return
-                    if node["end"] is not None and parse_datetime(node["end"]) is None:
-                        messagebox.showwarning("输入无效", "结束时刻格式应为 YYYY-MM-DD HH:MM:SS", parent=d)
-                        return
-                elif node_type == "calendar":
-                    node.update(unit=unit_var.get())
-                    selectors = {}
-                    weekdays = [day for day, var in weekday_vars.items() if var.get()]
-                    month_days = [day for day, var in month_day_vars.items() if var.get()]
-                    weeks = [week for week, var in week_vars.items() if var.get()]
-                    if unit_var.get() == "month" and not weeks:
-                        weekdays = []
-                    if weekdays:
-                        selectors["weekdays"] = weekdays
-                    if month_days:
-                        selectors["month_days"] = month_days
-                    if weeks:
-                        selectors["week_of_month"] = weeks
-                    node["selectors"] = selectors
-                elif node_type == "time_window":
-                    node["start"] = start_var.get().strip() or "00:00:00"
-                    node["end"] = end_var.get().strip() or "24:00:00"
-                    if node["start"] != "24:00:00" and parse_time(node["start"]) is None:
-                        messagebox.showwarning("输入无效", "开始时刻格式应为 HH:MM:SS", parent=d)
-                        return
-                    if node["end"] != "24:00:00" and parse_time(node["end"]) is None:
-                        messagebox.showwarning("输入无效", "结束时刻格式应为 HH:MM:SS", parent=d)
-                        return
-                    if node["start"] != "24:00:00" and node["end"] != "24:00:00":
-                        if parse_time(node["end"]) <= parse_time(node["start"]):
-                            messagebox.showwarning("输入无效", "结束时刻必须晚于开始时刻", parent=d)
-                            return
-                d.destroy()
-                existing.clear()
-                existing.update(node)
-                if on_changed is not None:
-                    on_changed()
-
-            ttk.Button(f, text="确定", command=accept).grid(row=2, column=1, sticky="e", pady=(10, 0))
-            ttk.Button(f, text="取消", command=d.destroy).grid(row=2, column=0, sticky="w", pady=(10, 0))
-            set_window_size_percent(d, 32, 55)
-            place_window_bottom_right(d)
-
-        def selected_node():
-            selection = tree.selection()
-            if not selection:
-                return None, None
-            path = selection[0]
-            return path, get_node(path)
-
-        def add_child():
-            path, parent = selected_node()
-            if parent is None:
-                return
-            node = {"type": "interval", "start": None, "end": None, "children": []}
-            def changed():
-                parent.setdefault("children", []).append(node)
-                redraw()
-            edit_node(node, create=True, on_changed=changed)
-
-        def edit_selected():
-            path, node = selected_node()
-            if node is not None:
-                edit_node(node, on_changed=redraw)
-
-        def delete_selected():
-            path, node = selected_node()
-            if path is None or path == "0":
-                messagebox.showwarning("无法删除", "根节点不能删除，可以编辑根节点类型。", parent=window)
-                return
-            parent, index = get_parent(path)
-            del parent["children"][index]
-            redraw()
-
-        bar = ttk.Frame(frame)
-        bar.pack(fill="x")
-        ttk.Button(bar, text="编辑节点", command=edit_selected).pack(side="left")
-        ttk.Button(bar, text="添加子节点", command=add_child).pack(side="left", padx=6)
-        ttk.Button(bar, text="删除节点", command=delete_selected).pack(side="left")
-
-        def confirm():
-            if schedule_target is not None:
-                schedule_target.clear()
-                schedule_target.update(copy.deepcopy(schedule))
-            if on_confirm is not None:
-                on_confirm()
-            window.destroy()
-
-        ttk.Button(bar, text="确定", command=confirm).pack(side="right")
-        redraw()
-        set_window_size_percent(window, 38, 55)
-        place_window_bottom_right(window)
 
     def add_assignment(self):
         subject = self.selected_subject.get()
@@ -1427,10 +1200,12 @@ class editor:
             self.refresh_subjects(target)
             self.refresh_assignments(len(self.assignment[target]) - 1)
             self._context_status("已移动", target, moved.get("assignment"))
-        buttons = ttk.Frame(frame); buttons.pack(fill="x", pady=(10, 0))
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(10, 0))
         ttk.Button(buttons, text="确定", command=confirm).pack(side="right")
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=(0, 6))
-        configure_tk_scaling(dialog); place_window_bottom_right(dialog)
+        configure_tk_scaling(dialog)
+        place_window_bottom_right(dialog)
 
     def toggle_assignment(self):
         selection = self.assignment_list.curselection()
@@ -1440,8 +1215,7 @@ class editor:
             return
         index = selection[0]
         assignment = self.assignment[subject][index]
-        schedule = assignment.get("schedule")
-        if isinstance(schedule, dict) and schedule.get("enabled", True):
+        if assignment.get("schedule"):
             return
         self._record_undo()
         assignment["hide"] = not assignment["hide"]
@@ -1452,16 +1226,17 @@ class editor:
 
     def toggle_all_assignments(self):
         subject = self.selected_subject.get()
-        assignments = self.assignment.get(subject, []) if subject else []
+        assignments = [
+            assignment
+            for assignment in self.assignment.get(subject, [])
+            if not assignment.get("schedule")
+        ] if subject else []
         if not assignments:
             return
         show_all = any(assignment["hide"] for assignment in assignments)
         self._record_undo()
         now = datetime.now().isoformat(timespec="seconds")
         for assignment in assignments:
-            schedule = assignment.get("schedule")
-            if isinstance(schedule, dict) and schedule.get("enabled", True):
-                continue
             if assignment["hide"] != (not show_all):
                 assignment["hide"] = not show_all
                 assignment["date_modified"] = now
@@ -1535,7 +1310,6 @@ class editor:
         if not self._dirty:
             return
         try:
-            refresh_scheduled_assignments(self.assignment)
             save_assignment(self.assignment)
         except (OSError, TypeError, ValueError) as error:
             messagebox.showerror("保存失败", str(error), parent=self.root)
@@ -1550,8 +1324,9 @@ class editor:
 
 def main():
     enable_high_dpi()
-    from runtime import acquire_single_instance
+    from runtime import acquire_single_instance, activate_window
     if not acquire_single_instance("assignment_editor"):
+        activate_window("Homework Manager 作业编辑器")
         return
     root = tk.Tk()
     try:
