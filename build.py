@@ -21,9 +21,9 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from appInfo import APP_VERSION
+from appInfo import APP_NAME, APP_VERSION
 
-APP_DIR_NAME = "Homework Manager"
+APP_DIR_NAME = APP_NAME
 RELEASE_DIR_NAME = f"homework_manager_{APP_VERSION}_win64"
 
 
