@@ -27,9 +27,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
-APP_ID = "AUimpostor.HomeworkManager"
-APP_NAME = "Homework Manager"
+from appInfo import APP_ID, APP_NAME
+
 REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
+UNINSTALL_REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_ID
 APPLICATION_EVENTS = (
     "Local\\HomeworkManagerExit",
     "Local\\displayShutdown",
@@ -60,10 +61,11 @@ def find_install_dir():
 
 def remove_registration():
     import winreg
-    try:
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, REGISTRY_PATH)
-    except FileNotFoundError:
-        pass
+    for path in (REGISTRY_PATH, UNINSTALL_REGISTRY_PATH):
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+        except FileNotFoundError:
+            pass
     link = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs" / (APP_NAME + ".lnk")
     link.unlink(missing_ok=True)
 

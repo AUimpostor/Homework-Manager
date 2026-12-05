@@ -91,6 +91,8 @@ MAIN_CONTROL_EVENTS = {
     "exit": "Local\\HomeworkManagerExit",
     "restart": "Local\\HomeworkManagerRestart",
     "open": "Local\\HomeworkManagerOpen",
+    # 定时推送设置变更后，通知主进程重新判定常驻服务是否启动
+    "schedule": "Local\\HomeworkManagerScheduleReload",
 }
 DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\fluentDashboardPageAssignment",

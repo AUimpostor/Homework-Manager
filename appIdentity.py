@@ -21,9 +21,10 @@ import sys
 import winreg
 from pathlib import Path
 
-APP_ID = "AUimpostor.HomeworkManager"
-APP_NAME = "Homework Manager"
+from appInfo import APP_ID, APP_NAME, APP_PUBLISHER, APP_URL, APP_VERSION
+
 REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
+UNINSTALL_REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_ID
 
 
 def application_dir():
@@ -151,6 +152,25 @@ def register_notification_protocol():
 
 def notification_action_url(action):
     return "{}:{}".format(register_notification_protocol(), action)
+
+
+def register_uninstall_entry():
+    """在“应用和功能”中登记应用信息、版本号和卸载程序位置"""
+    if not getattr(sys, "frozen", False):
+        return
+    directory = application_dir()
+    icon = Path(getattr(sys, "_MEIPASS", directory)) / "icon.ico"
+    uninstaller = directory / "Uninstall.exe"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_PATH) as key:
+        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
+        winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, APP_PUBLISHER)
+        winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, str(icon))
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, str(directory))
+        winreg.SetValueEx(key, "UninstallString", 0, winreg.REG_SZ, '"{}"'.format(uninstaller))
+        winreg.SetValueEx(key, "URLInfoAbout", 0, winreg.REG_SZ, APP_URL)
+        winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
 
 
 def register_app():

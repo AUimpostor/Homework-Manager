@@ -19,6 +19,8 @@
 import base64
 import ctypes
 import errno
+import hashlib
+import hmac
 import html
 import json
 import re
@@ -27,10 +29,14 @@ import socket
 import ssl
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 
 from config import data_directory, load_config, load_assignment_data
 from appIdentity import APP_ID
@@ -48,10 +54,13 @@ SUBJECT_NAMES = {
 
 DEFAULTS = {
     "source": {"host": "", "port": 465, "security": "SSL", "email": "", "username": "", "password": ""},
-    "subscribers": [], "schedule_enabled": False, "schedule_time": "18:00:00",
+    "subscribers": [], "dingtalk_subscribers": [],
+    "schedule_enabled": False, "schedule_time": "18:00:00",
+    "schedule_channels": ["email"],
     "schedule_notification_enabled": True,
     "title_template": "%date% 作业",
     "body_template": "<b>%n% %t%，您好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
+    "dingtalk_template": "**%date% 作业**\n\n%s% %c%\n\n%asg%",
 }
 
 _schedule_lock = threading.Lock()
@@ -72,7 +81,7 @@ def normalize_schedule_time(value):
 class _Blob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
-def _protect(value):
+def _protect(value, description="HWM SMTP password"):
     if not value:
         return ""
     if sys.platform != "win32":
@@ -83,14 +92,14 @@ def _protect(value):
     crypt32 = ctypes.windll.crypt32
     crypt32.CryptProtectData.argtypes = [ctypes.POINTER(_Blob), ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_Blob)]
     crypt32.CryptProtectData.restype = ctypes.c_bool
-    if not crypt32.CryptProtectData(ctypes.byref(source), "HWM SMTP password", None, None, None, 1, ctypes.byref(result)):
+    if not crypt32.CryptProtectData(ctypes.byref(source), description, None, None, None, 1, ctypes.byref(result)):
         raise OSError("Windows 凭据加密失败")
     try:
         return "dpapi:" + base64.b64encode(ctypes.string_at(result.pbData, result.cbData)).decode("ascii")
     finally:
         ctypes.windll.kernel32.LocalFree(result.pbData)
 
-def _unprotect(value):
+def _unprotect(value, label="SMTP 密码"):
     if not value:
         return ""
     if not value.startswith("dpapi:"):
@@ -105,7 +114,7 @@ def _unprotect(value):
     crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(_Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_Blob)]
     crypt32.CryptUnprotectData.restype = ctypes.c_bool
     if not crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
-        raise OSError("无法解密 SMTP 密码；请在配置中重新输入")
+        raise OSError("无法解密{}；请在配置中重新输入".format(label))
     try:
         return ctypes.string_at(result.pbData, result.cbData).decode("utf-8")
     finally:
@@ -118,9 +127,53 @@ def load_settings(directory=APP_DIR):
             loaded = json.load(stream)
         result = dict(DEFAULTS)
         result.update(loaded)
+        if "dingtalk_template" not in loaded and (
+            "dingtalk_title_template" in loaded
+            or "dingtalk_body_template" in loaded
+        ):
+            # 旧版设置将钉钉消息拆成标题与正文，合并为一条完整消息
+            legacy_title = str(
+                loaded.get("dingtalk_title_template", "")
+            ).strip()
+            legacy_body = str(
+                loaded.get("dingtalk_body_template", "")
+            ).strip()
+            parts = []
+            if legacy_title:
+                parts.append("**{}**".format(legacy_title))
+            if legacy_body:
+                parts.append(legacy_body)
+            result["dingtalk_template"] = "\n\n".join(parts)
+        result.pop("dingtalk_title_template", None)
+        result.pop("dingtalk_body_template", None)
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
-        result["source"]["password"] = _unprotect(result["source"].get("password", ""))
+        result["source"]["password"] = _unprotect(
+            result["source"].get("password", ""), "SMTP 密码"
+        )
         result["subscribers"] = loaded.get("subscribers", [])
+        result["dingtalk_subscribers"] = loaded.get("dingtalk_subscribers", [])
+        if not isinstance(result["dingtalk_subscribers"], list):
+            raise ValueError("dingtalk_subscribers 必须是 JSON 数组")
+        for subscriber in result["dingtalk_subscribers"]:
+            if not isinstance(subscriber, dict):
+                raise ValueError("每个钉钉订阅必须是 JSON 对象")
+            if not isinstance(subscriber.get("webhook", ""), str):
+                raise ValueError("钉钉 Webhook 必须是字符串")
+            if not isinstance(subscriber.get("secret", ""), str):
+                raise ValueError("钉钉加签密钥必须是字符串")
+            subscriber["webhook"] = _unprotect(
+                subscriber.get("webhook", ""), "钉钉 Webhook"
+            )
+            subscriber["secret"] = _unprotect(
+                subscriber.get("secret", ""), "钉钉加签密钥"
+            )
+        channels = result.get("schedule_channels", ["email"])
+        if not isinstance(channels, list):
+            channels = ["email"]
+        result["schedule_channels"] = [
+            channel for channel in channels
+            if channel in ("email", "dingtalk")
+        ]
         result.pop("last_sent_date", None)
         try:
             result["schedule_time"] = normalize_schedule_time(result.get("schedule_time", DEFAULTS["schedule_time"]))
@@ -128,7 +181,13 @@ def load_settings(directory=APP_DIR):
             pass
         return result
     except FileNotFoundError:
-        return dict(DEFAULTS, source=dict(DEFAULTS["source"]), subscribers=[])
+        return dict(
+            DEFAULTS,
+            source=dict(DEFAULTS["source"]),
+            subscribers=[],
+            dingtalk_subscribers=[],
+            schedule_channels=["email"],
+        )
 
 def save_settings(settings, directory=APP_DIR):
     path = data_directory(directory) / SETTINGS_NAME
@@ -137,6 +196,16 @@ def save_settings(settings, directory=APP_DIR):
     value.pop("last_sent_date", None)
     value["source"] = dict(settings["source"])
     value["source"]["password"] = _protect(value["source"].get("password", ""))
+    value["dingtalk_subscribers"] = [
+        dict(subscriber) for subscriber in settings.get("dingtalk_subscribers", [])
+    ]
+    for subscriber in value["dingtalk_subscribers"]:
+        subscriber["webhook"] = _protect(
+            subscriber.get("webhook", ""), "HWM Dingtalk webhook"
+        )
+        subscriber["secret"] = _protect(
+            subscriber.get("secret", ""), "HWM Dingtalk secret"
+        )
     temporary = path.with_suffix(".tmp")
     with temporary.open("w", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2)
@@ -277,6 +346,144 @@ def send_push(settings, directory=APP_DIR, recipients=None):
     return len(targets)
 
 
+def render_dingtalk_content(settings, directory=APP_DIR, now=None):
+    now = now or datetime.now()
+    app_config = load_config(data_directory(directory) / "config.json")
+    sections = assignment_text(directory)
+    # %asg% 使用 Markdown 结构：科目加粗、作业以列表项呈现，
+    # 各科目之间用水平分隔线隔开
+    blocks = []
+    for name, assignments in sections:
+        items = "\n\n".join(
+            "- {}".format(assignment["assignment"])
+            for assignment in assignments
+        )
+        blocks.append("---\n\n**{}**：\n\n{}".format(name, items))
+    if blocks:
+        assignment_body = "\n\n".join(blocks) + "\n\n---"
+    else:
+        assignment_body = "（今天没有作业）"
+    school = str(app_config.get("school", "")).strip()
+    class_name = str(app_config.get("class", "")).strip()
+    replacements = {
+        "%date%": now.strftime("%Y-%m-%d"),
+        "%time%": now.strftime("%H:%M"),
+        "%s%": school,
+        "%c%": class_name,
+        "%asg%": assignment_body,
+    }
+    text = str(settings.get(
+        "dingtalk_template", DEFAULTS["dingtalk_template"]
+    ))
+    for token, value in replacements.items():
+        text = text.replace(token, value)
+    return text.strip()
+
+
+def _dingtalk_message_title(text):
+    """从整条消息中取首行作为钉钉会话列表标题"""
+    for line in str(text).splitlines():
+        candidate = re.sub(r"^[#>\-\s]+", "", line.strip())
+        candidate = re.sub(r"[*`]", "", candidate).strip()
+        if candidate:
+            return candidate[:32]
+    return "作业提醒"
+
+
+def _signed_dingtalk_webhook(webhook, secret, timestamp=None):
+    if not isinstance(secret, str):
+        raise ValueError("钉钉加签密钥必须是字符串")
+    parts = urlsplit(str(webhook).strip())
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "oapi.dingtalk.com"
+        or parts.path.rstrip("/") != "/robot/send"
+        or not any(key == "access_token" and value for key, value in parse_qsl(parts.query))
+    ):
+        raise ValueError("请填写有效的钉钉群机器人 Webhook")
+    if not secret:
+        return parts.geturl()
+    timestamp = int(timestamp if timestamp is not None else time.time() * 1000)
+    signature = "{}\n{}".format(timestamp, secret).encode("utf-8")
+    digest = hmac.new(secret.encode("utf-8"), signature, hashlib.sha256).digest()
+    query = [
+        (key, value) for key, value in parse_qsl(
+            parts.query, keep_blank_values=True
+        )
+        if key not in ("timestamp", "sign")
+    ]
+    query.extend((
+        ("timestamp", str(timestamp)),
+        ("sign", base64.b64encode(digest).decode("ascii")),
+    ))
+    return urlunsplit((
+        parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment
+    ))
+
+
+def validate_dingtalk_subscriber(subscriber):
+    _signed_dingtalk_webhook(
+        subscriber.get("webhook", ""), subscriber.get("secret", "")
+    )
+
+
+def _post_dingtalk_message(subscriber, title, text, timeout=15):
+    url = _signed_dingtalk_webhook(
+        subscriber.get("webhook", ""), subscriber.get("secret", "")
+    )
+    payload = {
+        "msgtype": "markdown",
+        "markdown": {
+            "title": title,
+            "text": text,
+        },
+    }
+    request = Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except (OSError, URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("钉钉发送失败：{}".format(error)) from error
+    if not isinstance(result, dict) or result.get("errcode") != 0:
+        reason = result.get("errmsg", "钉钉机器人返回了无效响应") if isinstance(result, dict) else "钉钉机器人返回了无效响应"
+        raise ValueError("钉钉发送失败：{}".format(reason))
+
+
+def send_dingtalk(settings, directory=APP_DIR, recipients=None):
+    targets = recipients if recipients is not None else settings.get("dingtalk_subscribers", [])
+    targets = [
+        subscriber for subscriber in targets
+        if subscriber.get("enabled", True) is not False
+    ]
+    if not targets:
+        raise ValueError("没有已启用的钉钉订阅")
+    text = render_dingtalk_content(settings, directory)
+    title = _dingtalk_message_title(text)
+    sent = 0
+    errors = []
+    for subscriber in targets:
+        try:
+            _post_dingtalk_message(subscriber, title, text)
+            sent += 1
+        except ValueError as error:
+            errors.append("{}：{}".format(
+                subscriber.get("name", "钉钉群"), error
+            ))
+    return {"sent": sent, "errors": errors}
+
+
+def send_dingtalk_test(subscriber):
+    title = "Homework Manager 钉钉连接测试"
+    _post_dingtalk_message(
+        subscriber, title, "连接测试成功\n\n此消息用于确认钉钉机器人配置正常"
+    )
+
+
 @contextmanager
 def _smtp_session(source, timeout):
     server = None
@@ -341,22 +548,59 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
             scheduled_time.hour, scheduled_time.minute, scheduled_time.second
         ):
             return 0
-        active_subscribers = [person for person in settings.get("subscribers", []) if person.get("enabled", True) is not False]
-        if not active_subscribers:
+        channels = settings.get("schedule_channels", ["email"])
+        results = {"email": 0, "dingtalk": 0}
+        errors = []
+        email_subscribers = [
+            person for person in settings.get("subscribers", [])
+            if person.get("enabled", True) is not False
+        ]
+        dingtalk_subscribers = [
+            person for person in settings.get("dingtalk_subscribers", [])
+            if person.get("enabled", True) is not False
+        ]
+        if "email" in channels and email_subscribers:
+            try:
+                results["email"] = send_push(
+                    settings, directory, recipients=email_subscribers
+                )
+            except Exception as error:
+                errors.append("email: {}".format(error))
+        if "dingtalk" in channels and dingtalk_subscribers:
+            try:
+                dingtalk_result = send_dingtalk(
+                    settings, directory, recipients=dingtalk_subscribers
+                )
+                results["dingtalk"] = dingtalk_result["sent"]
+                errors.extend(
+                    "dingtalk: {}".format(error)
+                    for error in dingtalk_result["errors"]
+                )
+            except ValueError as error:
+                errors.append("dingtalk: {}".format(error))
+        if errors:
+            with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
+                for error in errors:
+                    log.write("{} scheduled push failed: {}\n".format(
+                        now.isoformat(timespec="seconds"), error
+                    ))
+        if not results["email"] and not results["dingtalk"]:
             return 0
-        sent = send_push(settings, directory, recipients=active_subscribers)
         if settings.get("schedule_notification_enabled", True):
-            _show_scheduled_push_notification(
-                directory, len(active_subscribers), now
-            )
+            _show_scheduled_push_notification(directory, results, now)
         with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
-            log.write("{} scheduled push sent to {} subscribers\n".format(now.isoformat(timespec="seconds"), len(active_subscribers)))
-        return sent
+            log.write(
+                "{} scheduled push sent to {} email addresses and {} dingtalk groups\n".format(
+                    now.isoformat(timespec="seconds"),
+                    results["email"], results["dingtalk"],
+                )
+            )
+        return results
     finally:
         _schedule_lock.release()
 
 
-def _show_scheduled_push_notification(directory, recipient_count, sent_at):
+def _show_scheduled_push_notification(directory, results, sent_at):
     """Display a distinct, persistent Toast for each scheduled delivery day."""
     try:
         from winotify import Notification
@@ -364,12 +608,14 @@ def _show_scheduled_push_notification(directory, recipient_count, sent_at):
         notification = Notification(
             app_id=APP_ID,
             title="推送完成",
-            msg="已将当前的作业推送至 {} 个订阅账户".format(recipient_count),
+            msg="邮件 {} 封，钉钉 {} 个群".format(
+                results["email"], results["dingtalk"]
+            ),
             duration="long",
         )
         notification.group = "scheduled-push"
         notification.tag = "asg-{}".format(sent_at.strftime("%Y%m%d"))
         notification.show()
     except Exception:
-        # A Toast failure must not make the scheduled email delivery fail.
+        # A Toast failure must not make scheduled delivery fail.
         pass

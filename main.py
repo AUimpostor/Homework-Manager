@@ -73,8 +73,8 @@ from runtime import (
     wait_for_splash_event,
     show_windows_notification,
 )
-from subscriptionService import maybe_send_scheduled
-from appIdentity import APP_ID, register_app
+from subscriptionService import load_settings, maybe_send_scheduled
+from appIdentity import APP_ID, register_app, register_uninstall_entry
 from assignment_schedule import schedule_is_active
 
 
@@ -599,7 +599,7 @@ def show_school_class_prompt():
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
         outer,
-        text=" “坐下来，轻松一下，对屏幕上的选项做一个短暂的浏览。”\n\n 首次启动 Homework Manager 需要填写学校和班级，\n      之后可以在仪表盘中修改这两项。\n\n 本程序数据保存在程序目录，不会上传到服务器。\n\n 推送设置中的 SMTP 密码使用 Windows DPAPI 加密。\n\n 当您点击“保存并继续”后，即授权本程序：\n      - 提供程序的服务；\n      - 在自身目录的 data 文件夹中创建若干文件用于存储数据；\n      - 注册开始菜单快捷方式及通知应用标识。",
+        text=" “坐下来，轻松一下，对屏幕上的选项做一个短暂的浏览。”\n\n 首次启动 Homework Manager 需要填写学校和班级，\n      之后可以在仪表盘中修改这两项。\n\n 本程序数据保存在程序目录，不会上传到服务器。\n\n         推送设置中的 SMTP 密码和钉钉凭据使用 Windows DPAPI 加密\n\n 当您点击“保存并继续”后，即授权本程序：\n      - 提供程序的服务；\n      - 在自身目录的 data 文件夹中创建若干文件用于存储数据；\n      - 注册开始菜单快捷方式及通知应用标识。",
         foreground="#000000",
         font=("Microsoft YaHei UI", 9),
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
@@ -665,6 +665,70 @@ def shutdown_components():
         request_shutdown(component)
 
 
+_SCHEDULE_SERVICE_LOCK = threading.Lock()
+_SCHEDULE_SERVICE_STOP = None
+
+
+def scheduled_push_enabled():
+    try:
+        return bool(load_settings(RESOURCE_DIR).get("schedule_enabled"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return False
+
+
+def _scheduled_push_loop(stop_event):
+    while not stop_event.is_set():
+        try:
+            sent = maybe_send_scheduled(RESOURCE_DIR)
+            if (
+                isinstance(sent, dict)
+                and (sent.get("email") or sent.get("dingtalk"))
+            ):
+                try:
+                    update_stats(
+                        RESOURCE_DIR,
+                        push_count=1,
+                        push_emails=sent.get("email", 0),
+                        push_dingtalks=sent.get("dingtalk", 0),
+                    )
+                except OSError:
+                    pass
+        except Exception as error:
+            try:
+                with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
+                    log.write("{} scheduled push failed: {}\n".format(
+                        datetime.now().isoformat(timespec="seconds"), error
+                    ))
+            except OSError:
+                pass
+        stop_event.wait(max(0.01, 1.0 - datetime.now().microsecond / 1_000_000))
+
+
+def apply_scheduled_push_service():
+    """按“启用定时推送”设置启动或终止常驻定时推送服务"""
+    global _SCHEDULE_SERVICE_STOP
+    enabled = scheduled_push_enabled()
+    with _SCHEDULE_SERVICE_LOCK:
+        running = _SCHEDULE_SERVICE_STOP is not None
+        if enabled and not running:
+            stop_event = threading.Event()
+            _SCHEDULE_SERVICE_STOP = stop_event
+            threading.Thread(
+                target=_scheduled_push_loop, args=(stop_event,), daemon=True
+            ).start()
+        elif not enabled and running:
+            _SCHEDULE_SERVICE_STOP.set()
+            _SCHEDULE_SERVICE_STOP = None
+
+
+def stop_scheduled_push_service():
+    global _SCHEDULE_SERVICE_STOP
+    with _SCHEDULE_SERVICE_LOCK:
+        if _SCHEDULE_SERVICE_STOP is not None:
+            _SCHEDULE_SERVICE_STOP.set()
+            _SCHEDULE_SERVICE_STOP = None
+
+
 def main():
     enable_high_dpi()
     main_mutex = acquire_mutex(MAIN_MUTEX_NAME)
@@ -679,6 +743,10 @@ def main():
     if not prompt_succeeded:
         return
     initialize_data_directory(RESOURCE_DIR)
+    try:
+        register_uninstall_entry()
+    except OSError:
+        pass
     try:
         record_first_launch(RESOURCE_DIR)
     except OSError:
@@ -695,27 +763,10 @@ def main():
     ensure_display_running()
     tray_click_action = load_tray_click_action()
 
-    def schedule_loop():
+    def housekeeping_loop():
         last_storage_write = time.monotonic()
         last_schedule_error = None
         while True:
-            try:
-                sent = maybe_send_scheduled(RESOURCE_DIR)
-                if sent:
-                    try:
-                        update_stats(
-                            RESOURCE_DIR, push_count=1, push_emails=sent
-                        )
-                    except OSError:
-                        pass
-            except Exception as error:
-                try:
-                    with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
-                        log.write("{} scheduled push failed: {}\n".format(
-                            datetime.now().isoformat(timespec="seconds"), error
-                        ))
-                except OSError:
-                    pass
             try:
                 update_scheduled_visibility()
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
@@ -733,7 +784,8 @@ def main():
                     pass
             time.sleep(max(0.01, 1.0 - current.microsecond / 1_000_000))
 
-    threading.Thread(target=schedule_loop, daemon=True).start()
+    threading.Thread(target=housekeeping_loop, daemon=True).start()
+    apply_scheduled_push_service()
 
     def open_fluent_dashboard(_icon=None, _item=None):
         open_fluent_dashboard_window()
@@ -759,6 +811,7 @@ def main():
     def stop_hwm(icon, restart=False):
         if restart:
             start_restart_helper()
+        stop_scheduled_push_service()
         shutdown_components()
         try:
             write_storage_timestamp()
@@ -783,6 +836,8 @@ def main():
                 return
             if action == "open":
                 open_default_window()
+            if action == "schedule":
+                apply_scheduled_push_service()
 
     def on_icon_stop(_icon):
         close_main_control_events(main_control_events)

@@ -2546,6 +2546,7 @@ class SettingsSwitch(QCheckBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         checked = self.isChecked()
+        disabled = not self.isEnabled()
         track_rect = QRectF(
             0,
             (self.height() - self._track_height) / 2,
@@ -2554,7 +2555,7 @@ class SettingsSwitch(QCheckBox):
         )
         if checked:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(ACCENT))
+            painter.setBrush(QColor("#b9c3c9" if disabled else ACCENT))
         else:
             border_width = max(1.0, 1.4 * self._scale)
             track_rect.adjust(
@@ -2563,10 +2564,10 @@ class SettingsSwitch(QCheckBox):
                 -border_width / 2,
                 -border_width / 2,
             )
-            border = QPen(QColor("#5c5c5c"))
+            border = QPen(QColor("#c3c3c3" if disabled else "#5c5c5c"))
             border.setWidthF(border_width)
             painter.setPen(border)
-            painter.setBrush(QColor("#ffffff"))
+            painter.setBrush(QColor("#f6f6f6" if disabled else "#ffffff"))
         radius = track_rect.height() / 2
         painter.drawRoundedRect(track_rect, radius, radius)
 
@@ -2584,10 +2585,13 @@ class SettingsSwitch(QCheckBox):
             thumb_diameter,
         )
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#ffffff" if checked else "#4d4d4d"))
+        if checked:
+            painter.setBrush(QColor("#f2f2f2" if disabled else "#ffffff"))
+        else:
+            painter.setBrush(QColor("#c3c3c3" if disabled else "#4d4d4d"))
         painter.drawEllipse(thumb_rect)
 
-        painter.setPen(QColor("#242328"))
+        painter.setPen(QColor("#a6a6a6" if disabled else "#242328"))
         painter.setFont(self.font())
         text_left = self._track_width + self._text_gap
         painter.drawText(
@@ -3327,6 +3331,7 @@ class DashboardSchemaList(QWidget):
         self._placeholder = None
         self._refreshing_height = False
         self._height_notify_pending = False
+        self._last_flow_width = -1
         self._stack_base_height = None
         self._stack_base_actions = 0
         self._drag_source = None
@@ -3345,6 +3350,10 @@ class DashboardSchemaList(QWidget):
         self._drag_scroll_timer = QTimer(self)
         self._drag_scroll_timer.setInterval(45)
         self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
+        self._action_refresh_timer = QTimer(self)
+        self._action_refresh_timer.setSingleShot(True)
+        self._action_refresh_timer.setInterval(0)
+        self._action_refresh_timer.timeout.connect(self._refresh_action_heights)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
@@ -3683,7 +3692,9 @@ class DashboardSchemaList(QWidget):
         card_margin = max(1, round(line_height * 0.5))
         text_layout.setSpacing(text_gap)
         host_layout.setContentsMargins(card_margin, card_margin, card_margin, card_margin)
-        host_layout.setSpacing(text_gap * 2)
+        # 头部与动作区之间不留布局间距，间隔完全由动作区的上边距承担，这样
+        # 动作区显隐时整张名片的高度只由可动画的 maximumHeight 决定，不会瞬跳
+        host_layout.setSpacing(0)
         header_layout.setSpacing(max(1, round(line_height * 0.6)))
         if add_entry:
             text_host.setMinimumHeight(line_height * 2 + text_gap)
@@ -3702,7 +3713,7 @@ class DashboardSchemaList(QWidget):
             action_host = _ActionFlowHost(host, header_layout.spacing())
             action_layout = action_host.flow
             text_offset = (icon.width() if icon else 0) + header_layout.spacing()
-            action_layout.setContentsMargins(text_offset, text_gap, 0, 0)
+            action_layout.setContentsMargins(text_offset, text_gap * 3, 0, 0)
             action_layout.setSpacing(header_layout.spacing())
             for action in expandable["actions"]:
                 if action.get("menu_only"):
@@ -3710,9 +3721,9 @@ class DashboardSchemaList(QWidget):
                 action_label = action.get("label", "操作")
                 if callable(action_label):
                     action_label = action_label(record)
-                btn = DashboardColorButton(
-                    str(action_label), action.get("color", "#C8C8C8"), action_host
-                )
+                btn = DashboardColorButton(str(action_label), parent=action_host)
+                if action.get("color"):
+                    btn.setColor(action["color"])
                 btn.setObjectName("dashboardActionButton")
                 btn.apply_scale(getattr(self.window(), "_scale", 1.0))
                 callback = action.get("callback")
@@ -3741,10 +3752,11 @@ class DashboardSchemaList(QWidget):
             host_layout.addWidget(action_host)
             # 展开/收起动画：动作区高度在 0（收起）与自然高度（展开）之间过渡
             action_host.setMinimumHeight(0)
-            action_host._expanded_height = action_host.sizeHint().height()
-            # 动作区可见时，名片布局会在头部与动作区之间插入间距；该间距
-            # 不属于 maximumHeight，必须单独记录才能与容器高度同步
-            action_host._row_spacing = host_layout.spacing()
+            # 必须按列表当前可用宽度测量换行后的真实高度；宽度未知时
+            # 先按自然 sizeHint 记录，随后由尺寸变化重新测量
+            action_host._expanded_height = self._measure_action_height(
+                host, action_host
+            )
             action_host.setMaximumHeight(
                 action_host._expanded_height if self._expanded_index == index else 0
             )
@@ -3781,9 +3793,6 @@ class DashboardSchemaList(QWidget):
                 action_host.setHeightRefreshCallback(
                     lambda row=index: self._refresh_action_height(row)
                 )
-                QTimer.singleShot(
-                    0, lambda row=index: self._refresh_action_height(row)
-                )
         return host
 
     def set_data(self, data):
@@ -3818,6 +3827,8 @@ class DashboardSchemaList(QWidget):
         self._layout.activate()
         self.updateGeometry()
         self._notify_height_changed()
+        # 列表构建时宽度可能还未知，等布局落定后再按真实宽度校正一次
+        self._action_refresh_timer.start()
 
     def _clear_rows(self):
         self._row_widgets = {}
@@ -3856,9 +3867,12 @@ class DashboardSchemaList(QWidget):
                 if row == self._expanded_index
                 else 0
             )
+            # 已经处于目标高度的行不再创建动画，否则每次展开都会同时
+            # 驱动全部行的动画并逐帧同步容器高度，行数越多越容易掉帧
+            if action_host.maximumHeight() == target:
+                action_host.setVisible(target > 0)
+                continue
             self._animate_row_height(action_host, target)
-        # 动作区转为可见时布局会立即多出一段间距，需立刻同步容器高度，
-        # 否则首帧名片会被压缩，展开结束时才恢复
         self._sync_container_height()
 
     def _animate_row_height(self, action_host, target):
@@ -3903,10 +3917,6 @@ class DashboardSchemaList(QWidget):
             if action_host is None:
                 continue
             total += action_host.maximumHeight()
-            # 动作区未隐藏时，名片布局会额外保留头部与动作区之间的间距，
-            # 与 maximumHeight 一起构成该行对容器高度的真实贡献
-            if not action_host.isHidden():
-                total += getattr(action_host, "_row_spacing", 0)
         return total
 
     def _sync_container_height(self):
@@ -3924,7 +3934,23 @@ class DashboardSchemaList(QWidget):
         height = self._stack_base_height + self._total_action_height() - self._stack_base_actions
         stack.setFixedHeight(round(height))
 
-    def _refresh_action_height(self, index):
+    def _action_layout_width(self, card):
+        """名片内动作区可用的宽度"""
+        width = self.width()
+        layout = card.layout() if card is not None else None
+        if layout is not None:
+            margins = layout.contentsMargins()
+            width -= margins.left() + margins.right()
+        return width
+
+    def _measure_action_height(self, card, action_host):
+        """按当前可用宽度测量动作区换行后的高度；宽度未知时退回自然高度"""
+        width = self._action_layout_width(card)
+        if width <= 0:
+            return action_host.sizeHint().height()
+        return action_host.flow.heightForWidth(width)
+
+    def _refresh_action_height(self, index, activate=True):
         """按列表可视宽度重算换行后的展开高度与卡片高度"""
         if self._refreshing_height:
             return
@@ -3934,11 +3960,7 @@ class DashboardSchemaList(QWidget):
         card, action_host = row_info
         if action_host is None:
             return
-        width = self.width()
-        layout = card.layout()
-        if layout is not None:
-            margins = layout.contentsMargins()
-            width -= margins.left() + margins.right()
+        width = self._action_layout_width(card)
         if width <= 0:
             return
         self._refreshing_height = True
@@ -3951,18 +3973,31 @@ class DashboardSchemaList(QWidget):
                     or animation.state() != QPropertyAnimation.State.Running
                 ):
                     action_host.setMaximumHeight(action_host._expanded_height)
+        finally:
+            self._refreshing_height = False
+        if activate:
+            layout = card.layout()
             if layout is not None:
                 layout.activate()
             card.updateGeometry()
             self._layout.activate()
             self.updateGeometry()
-        finally:
-            self._refreshing_height = False
+
+    def _refresh_action_heights(self):
+        """统一重算全部行的高度，最后只做一次布局激活"""
+        for index in list(self._row_widgets):
+            self._refresh_action_height(index, activate=False)
+        self._layout.activate()
+        self.updateGeometry()
+        self._notify_height_changed()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for index in list(self._row_widgets):
-            self._refresh_action_height(index)
+        width = event.size().width()
+        if width == self._last_flow_width:
+            return
+        self._last_flow_width = width
+        self._refresh_action_heights()
 
     def _height_host(self):
         """向上查找持有 category_stack 的分类页面"""
@@ -4119,24 +4154,22 @@ def build_page_content(content, entries, page=None):
         row = QHBoxLayout(host)
         row.setContentsMargins(0, round(8 * scale), 0, round(8 * scale))
         row.setSpacing(round(8 * scale))
-        row.addStretch(1)
         for action in actions:
             if not isinstance(action, dict) or not action.get("label"):
                 raise ValueError("actions.buttons 项必须提供 label")
             callback = action.get("callback")
             if not callable(callback):
                 raise TypeError("actions.buttons 项必须提供 callable callback")
-            button = DashboardColorButton(
-                str(action["label"]),
-                action.get("color", _standard_button_color()),
-                host,
-            )
+            button = DashboardColorButton(str(action["label"]), parent=host)
+            if action.get("color"):
+                button.setColor(action["color"])
             button.apply_scale(scale)
             button.clicked.connect(
                 lambda _checked=False, callback=callback: callback()
             )
             action["button"] = button
             row.addWidget(button)
+        row.addStretch(1)
         layout.addWidget(host)
         return host
 
@@ -4741,9 +4774,7 @@ class DashboardSettingsPage(QWidget):
                 row_layout = QHBoxLayout(row)
                 row_layout.setContentsMargins(0, 0, 0, 0)
                 row_layout.setSpacing(round(4 * self._scale))
-                up_button = DashboardColorButton(
-                    "\u2191", _standard_button_color(), row
-                )
+                up_button = DashboardColorButton("\u2191", parent=row)
                 up_button.apply_scale(self._scale)
                 up_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
                 up_button.setEnabled(position > 0)
@@ -4751,9 +4782,7 @@ class DashboardSettingsPage(QWidget):
                     lambda _=False, action_key=key: move(action_key, -1)
                 )
                 row_layout.addWidget(up_button)
-                down_button = DashboardColorButton(
-                    "\u2193", _standard_button_color(), row
-                )
+                down_button = DashboardColorButton("\u2193", parent=row)
                 down_button.apply_scale(self._scale)
                 down_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
                 down_button.setEnabled(position < len(order) - 1)
@@ -5537,12 +5566,12 @@ class DashboardAssignmentPage(DashboardSettingsPage):
             selector.addItem(ASSIGNMENT_SUBJECT_NAMES.get(key, key), key)
         form.addWidget(selector)
         buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = DashboardColorButton("取消", _standard_button_color())
+        cancel = DashboardColorButton("取消")
         cancel.clicked.connect(self.dashboard.close_popup_page)
         buttons.addWidget(cancel)
         confirm = DashboardColorButton("确定", ACCENT)
         buttons.addWidget(confirm)
+        buttons.addStretch(1)
         form.addLayout(buttons)
 
         def commit():
@@ -5709,12 +5738,12 @@ class DashboardAssignmentPage(DashboardSettingsPage):
         update_schedule_controls()
         form.addWidget(date_format_hint)
         buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = DashboardColorButton("取消", _standard_button_color())
+        cancel = DashboardColorButton("取消")
         cancel.clicked.connect(self.dashboard.close_popup_page)
         buttons.addWidget(cancel)
         save = DashboardColorButton("确定", ACCENT)
         buttons.addWidget(save)
+        buttons.addStretch(1)
         form.addLayout(buttons)
 
         def commit():
@@ -5813,14 +5842,14 @@ class DashboardPushSignals(QObject):
 
 
 class DashboardPushPage(DashboardSettingsPage):
-    """Native dashboard UI for the existing subscription service."""
+    """Native dashboard UI for email and DingTalk push channels."""
 
     SIDEBAR_GROUP_LABEL = "推送"
     PUSH_CATEGORIES = (
-        ("订阅账户", "管理作业推送的接收账户", "\uE77B", "添加、编辑和排序订阅账户"),
         ("定时推送", "设置每日自动推送", "\uE121", "推送计划与通知"),
-        ("推送源", "配置并检测 SMTP 发件服务", "\uE8D4", "发件服务器和连接状态"),
-        ("推送格式", "自定义邮件标题和正文", "\uE790", "模板、预览与测试推送"),
+        ("邮件订阅", "管理作业邮件接收账户与发件服务", "\uE77B", "邮件订阅与 SMTP 配置"),
+        ("钉钉订阅", "管理钉钉群机器人订阅", "\uE902", "添加、编辑和排序钉钉订阅"),
+        ("格式", "自定义邮件与钉钉消息格式", "\uE790", "邮件和钉钉模板"),
     )
     CATEGORY_DEFINITIONS = tuple(
         {
@@ -5831,8 +5860,8 @@ class DashboardPushPage(DashboardSettingsPage):
         }
         for (title, description, glyph, _detail), builder in zip(
             PUSH_CATEGORIES,
-            ("_build_subscribers", "_build_schedule",
-             "_build_smtp", "_build_format"),
+            ("_build_schedule", "_build_subscribers",
+             "_build_dingtalk_subscribers", "_build_format"),
         )
     )
     SALUTATIONS = ("无", "同学", "妈妈", "爸爸", "爷爷", "奶奶", "家长", "老师", "自定义")
@@ -5849,6 +5878,8 @@ class DashboardPushPage(DashboardSettingsPage):
         from subscriptionService import load_settings
         self.push_settings = load_settings()
         self._source_vars = {}
+        self.security = None
+        self.smtp_status_label = None
         self._component_controls = []
         self._smtp_check_generation = 0
         self._push_in_progress = False
@@ -5873,7 +5904,6 @@ class DashboardPushPage(DashboardSettingsPage):
         self._push_signals = DashboardPushSignals(self)
         self._push_signals.smtp_checked.connect(self._show_smtp_result)
         self._push_signals.push_finished.connect(self._show_push_result)
-        QTimer.singleShot(150, self._check_smtp_connection)
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
@@ -5952,7 +5982,7 @@ class DashboardPushPage(DashboardSettingsPage):
                     "menu_only": True,
                 },
             ]},
-            "empty_text": "暂无订阅账户",
+            "empty_text": "暂无邮件订阅",
             "item": {"title": "nickname", "subtitle": ("salutation", "email")},
         }
         list_spec = {
@@ -5964,15 +5994,29 @@ class DashboardPushPage(DashboardSettingsPage):
         entries = [
             {
                 "type": "title",
-                "label": "账户列表",
-                "note": "禁用的账户不会收到推送",
+                "label": "邮件接收账户",
+                "note": "禁用的账户不会收到邮件",
             },
             list_spec,
+            {
+                "type": "title",
+                "label": "邮件发件服务",
+                "note": "配置并检测 SMTP 发件服务",
+            },
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "配置 SMTP 发件服务",
+                        "callback": self._open_smtp_popup,
+                    },
+                ],
+            },
         ]
         self._render_schema(page, entries)
         self.subscriber_list = list_spec["widget"]
         self.send_push_button = self._add_push_footer_action(
-            0, "发送推送", self._show_send_push_confirm, ACCENT
+            1, "发送邮件", self._show_send_push_confirm, ACCENT
         )
         self._update_send_push_button()
         return page
@@ -5990,26 +6034,37 @@ class DashboardPushPage(DashboardSettingsPage):
 
     def _update_send_push_button(self):
         button = getattr(self, "send_push_button", None)
-        if button is None:
-            return
         has_recipients = any(
             person.get("enabled", True) is not False
             for person in self.push_settings.get("subscribers", [])
         )
-        button.setEnabled(has_recipients and not self._push_in_progress)
+        if button is not None:
+            button.setEnabled(has_recipients and not self._push_in_progress)
+        dingtalk_button = getattr(self, "send_dingtalk_button", None)
+        has_dingtalk = any(
+            subscriber.get("enabled", True) is not False
+            for subscriber in self.push_settings.get("dingtalk_subscribers", [])
+        )
+        if dingtalk_button is not None:
+            dingtalk_button.setEnabled(has_dingtalk and not self._push_in_progress)
+        test_button = getattr(self, "test_dingtalk_button", None)
+        if test_button is not None:
+            test_button.setEnabled(
+                has_dingtalk
+                and not self._push_in_progress
+            )
 
     def _show_send_push_confirm(self):
         if self._push_in_progress:
             return
         self.dashboard.show_confirmation_menu(
             self.send_push_button,
-            "\u00a0\u00a0确定发送推送",
+            "\u00a0\u00a0确定发送邮件",
             self._send_push_now,
+            icon="\uE73E",
         )
 
     def _send_push_now(self):
-        from subscriptionService import send_push
-
         recipients = [
             dict(person)
             for person in self.push_settings.get("subscribers", [])
@@ -6018,39 +6073,88 @@ class DashboardPushPage(DashboardSettingsPage):
         if not recipients or self._push_in_progress:
             self._update_send_push_button()
             return
+        self._start_push_worker("email", recipients)
 
+    def _send_dingtalk_now(self):
+        recipients = [
+            dict(subscriber)
+            for subscriber in self.push_settings.get("dingtalk_subscribers", [])
+            if subscriber.get("enabled", True) is not False
+        ]
+        if not recipients or self._push_in_progress:
+            self._update_send_push_button()
+            return
+        self._start_push_worker("dingtalk", recipients)
+
+    def _start_push_worker(self, channel, recipients, test=False):
         settings = dict(self.push_settings)
         settings["source"] = dict(self.push_settings.get("source", {}))
-        settings["subscribers"] = recipients
+        settings["subscribers"] = list(self.push_settings.get("subscribers", []))
+        settings["dingtalk_subscribers"] = list(
+            self.push_settings.get("dingtalk_subscribers", [])
+        )
         self._push_in_progress = True
         self._update_send_push_button()
-        self.status.setText("正在发送推送…")
+        status = "正在发送测试消息…" if test else (
+            "正在发送邮件…" if channel == "email" else "正在发送钉钉消息…"
+        )
+        self.status.setText(status)
 
         def worker():
             try:
-                result = (True, send_push(settings))
+                if channel == "email":
+                    from subscriptionService import send_push
+                    result = (channel, True, send_push(
+                        settings, recipients=recipients
+                    ), [])
+                elif test:
+                    from subscriptionService import send_dingtalk_test
+                    send_dingtalk_test(recipients[0])
+                    result = ("dingtalk_test", True, 1, [])
+                else:
+                    from subscriptionService import send_dingtalk
+                    outcome = send_dingtalk(settings, recipients=recipients)
+                    result = (
+                        channel, not outcome["errors"], outcome["sent"],
+                        outcome["errors"],
+                    )
             except Exception as error:
-                result = (False, str(error))
+                result = (
+                    "dingtalk_test" if test else channel,
+                    False, 0, [str(error)],
+                )
             self._emit_worker_signal("push_finished", result)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _show_push_result(self, result):
-        succeeded, detail = result
+        channel, succeeded, count, errors = result
         self._push_in_progress = False
         self._update_send_push_button()
-        if succeeded:
+        if count and channel != "dingtalk_test":
             try:
                 update_stats(
                     APPLICATION_DIR,
                     push_count=1,
-                    push_emails=int(detail) if str(detail).isdigit() else 0,
+                    push_emails=count if channel == "email" else 0,
+                    push_dingtalks=count if channel.startswith("dingtalk") else 0,
                 )
             except OSError:
                 pass
-            self.status.setText("推送已发送至 {} 个订阅账户".format(detail))
+        if channel == "email" and succeeded:
+            self.status.setText("邮件已发送至 {} 个订阅账户".format(count))
+        elif channel == "dingtalk_test" and succeeded:
+            self.status.setText("钉钉测试消息已发送")
+        elif channel == "dingtalk" and not errors:
+            self.status.setText("钉钉消息已发送至 {} 个群".format(count))
+        elif count and errors:
+            self.status.setText(
+                "{} 个目标发送成功，{} 个失败：{}".format(
+                    count, len(errors), "；".join(errors)
+                )
+            )
         else:
-            self.status.setText("推送失败：{}".format(detail))
+            self.status.setText("发送失败：{}".format("；".join(errors)))
 
     def _subscriber_index(self, record):
         email = record.get("email")
@@ -6235,6 +6339,260 @@ class DashboardPushPage(DashboardSettingsPage):
             self.push_settings["subscribers"] = original
             self.subscriber_list.set_data(original)
 
+    def _dingtalk_subscriber_index(self, record):
+        webhook = record.get("webhook")
+        return next(
+            (
+                index for index, subscriber in enumerate(
+                    self.push_settings.get("dingtalk_subscribers", [])
+                )
+                if subscriber.get("webhook") == webhook
+            ),
+            None,
+        )
+
+    def _build_dingtalk_subscribers(self):
+        page, content = self._new_category()
+        schema = {
+            "selection": "single",
+            "key": "webhook",
+            "add_entry": True,
+            "add_title": "添加群机器人",
+            "add_icon": "\uE710",
+            "add_callback": lambda: self._open_dingtalk_editor(),
+            "icon": {
+                "field": "enabled",
+                "enabled": "\uE715",
+                "disabled": "\uEA39",
+            },
+            "reorder_callback": self._reorder_dingtalk_cards,
+            "expandable": {"actions": [
+                {"label": "更改", "callback": self._edit_dingtalk_subscriber},
+                {
+                    "label": "移除",
+                    "callback": self._remove_dingtalk_subscriber,
+                    "pass_button": True,
+                },
+                {
+                    "label": lambda record:
+                    "启用" if record.get("enabled", True) is False else "禁用",
+                    "callback": self._toggle_dingtalk_subscriber,
+                },
+                {
+                    "label": "上移",
+                    "callback": lambda record, index:
+                    self._move_dingtalk_subscriber(index, -1),
+                    "menu_only": True,
+                },
+                {
+                    "label": "下移",
+                    "callback": lambda record, index:
+                    self._move_dingtalk_subscriber(index, 1),
+                    "menu_only": True,
+                },
+            ]},
+            "empty_text": "暂无钉钉订阅",
+            "item": {"title": "name"},
+        }
+        list_spec = {
+            "type": "list",
+            "schema": schema,
+            "data": self.push_settings.get("dingtalk_subscribers", []),
+            "object_name": "dingtalkSubscriberList",
+        }
+        self._render_schema(page, [
+            {
+                "type": "title",
+                "label": "钉钉群机器人",
+                "note": "每个订阅对应一个钉钉群自定义机器人 Webhook",
+            },
+            list_spec,
+        ])
+        self.dingtalk_list = list_spec["widget"]
+        self.test_dingtalk_button = self._add_push_footer_action(
+            2, "发送测试消息", self._test_dingtalk_connection
+        )
+        self.send_dingtalk_button = self._add_push_footer_action(
+            2, "发送钉钉", self._show_send_dingtalk_confirm, ACCENT
+        )
+        self._update_send_push_button()
+        return page
+
+    def _edit_dingtalk_subscriber(self, record, _index):
+        index = self._dingtalk_subscriber_index(record)
+        if index is not None:
+            self._open_dingtalk_editor(index)
+
+    def _open_dingtalk_editor(self, subscriber_index=None):
+        editing = subscriber_index is not None
+        original = (
+            dict(self.push_settings["dingtalk_subscribers"][subscriber_index])
+            if editing else {}
+        )
+        name = self._configure_component(
+            SettingsLineEdit(str(original.get("name", ""))), track=False
+        )
+        webhook = self._configure_component(
+            SettingsLineEdit(str(original.get("webhook", ""))), track=False
+        )
+        webhook.setEchoMode(QLineEdit.EchoMode.Password)
+        secret = self._configure_component(
+            SettingsLineEdit(str(original.get("secret", ""))), track=False
+        )
+        secret.setEchoMode(QLineEdit.EchoMode.Password)
+
+        def commit():
+            from subscriptionService import validate_dingtalk_subscriber
+            subscriber = {
+                "name": name.text().strip(),
+                "webhook": webhook.text().strip(),
+                "secret": secret.text().strip(),
+                "enabled": original.get("enabled", True),
+            }
+            if not subscriber["name"]:
+                self.dashboard.show_message_popup(
+                    "信息不完整", "请填写钉钉群名称"
+                )
+                return
+            try:
+                validate_dingtalk_subscriber(subscriber)
+            except ValueError as error:
+                self.dashboard.show_message_popup("Webhook 无效", str(error))
+                return
+            for index, existing in enumerate(
+                self.push_settings.get("dingtalk_subscribers", [])
+            ):
+                if index == subscriber_index:
+                    continue
+                if existing.get("webhook", "").casefold() == subscriber["webhook"].casefold():
+                    self.dashboard.show_message_popup(
+                        "订阅已存在", "该钉钉 Webhook 已添加"
+                    )
+                    return
+            subscribers = self.push_settings.setdefault(
+                "dingtalk_subscribers", []
+            )
+            if editing:
+                subscribers[subscriber_index] = subscriber
+            else:
+                subscribers.append(subscriber)
+            if self._save_push_settings():
+                self.dingtalk_list.set_data(subscribers)
+                self._update_send_push_button()
+                self.status.setText(
+                    "已{}钉钉订阅：{}".format(
+                        "编辑" if editing else "添加", subscriber["name"]
+                    )
+                )
+                self.dashboard.close_popup_page()
+            elif editing:
+                subscribers[subscriber_index] = original
+            else:
+                subscribers.pop()
+
+        self.dashboard.show_top_level_popup(
+            "编辑钉钉订阅" if editing else "添加钉钉订阅",
+            description="Webhook 和加签密钥会加密保存在本机配置中",
+            entries=[
+                {"type": "item", "label": "钉钉群名称", "control": name},
+                {"type": "item", "label": "机器人 Webhook", "control": webhook},
+                {"type": "item", "label": "加签密钥（可选）", "control": secret},
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "确定", "callback": commit, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
+
+    def _toggle_dingtalk_subscriber(self, record, _index):
+        index = self._dingtalk_subscriber_index(record)
+        if index is None:
+            return
+        subscriber = self.push_settings["dingtalk_subscribers"][index]
+        previous = subscriber.get("enabled", True)
+        subscriber["enabled"] = previous is False
+        if self._save_push_settings():
+            self.dingtalk_list.set_data(
+                self.push_settings["dingtalk_subscribers"]
+            )
+            self._update_send_push_button()
+        else:
+            subscriber["enabled"] = previous
+
+    def _remove_dingtalk_subscriber(self, record, _index, button=None):
+        index = self._dingtalk_subscriber_index(record)
+        if index is None:
+            return
+        self.dashboard.show_confirmation_menu(
+            button or self.dingtalk_list,
+            "\u00a0\u00a0确定移除钉钉订阅",
+            lambda: self._confirm_remove_dingtalk_subscriber(index),
+            icon="\uE73E",
+        )
+
+    def _confirm_remove_dingtalk_subscriber(self, index):
+        subscribers = self.push_settings.get("dingtalk_subscribers", [])
+        if not 0 <= index < len(subscribers):
+            return
+        removed = subscribers.pop(index)
+        if self._save_push_settings():
+            self.dingtalk_list.set_data(subscribers)
+            self._update_send_push_button()
+        else:
+            subscribers.insert(index, removed)
+
+    def _move_dingtalk_subscriber(self, index, offset):
+        subscribers = self.push_settings.get("dingtalk_subscribers", [])
+        target = index + offset
+        if not (0 <= index < len(subscribers) and 0 <= target < len(subscribers)):
+            return
+        subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
+        if self._save_push_settings():
+            self.dingtalk_list.set_data(subscribers)
+            self.dingtalk_list.select(target)
+        else:
+            subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
+
+    def _reorder_dingtalk_cards(self, _records, order):
+        subscribers = self.push_settings.get("dingtalk_subscribers", [])
+        if sorted(order) != list(range(len(subscribers))):
+            return
+        original = list(subscribers)
+        reordered = [original[index] for index in order]
+        self.push_settings["dingtalk_subscribers"] = reordered
+        if self._save_push_settings():
+            self.dingtalk_list.set_data(reordered)
+        else:
+            self.push_settings["dingtalk_subscribers"] = original
+            self.dingtalk_list.set_data(original)
+
+    def _show_send_dingtalk_confirm(self):
+        if self._push_in_progress:
+            return
+        self.dashboard.show_confirmation_menu(
+            self.send_dingtalk_button,
+            "\u00a0\u00a0确定发送钉钉",
+            self._send_dingtalk_now,
+            icon="\uE73E",
+        )
+
+    def _test_dingtalk_connection(self):
+        subscriber = self.dingtalk_list.selected_data()
+        if subscriber is None:
+            self.dashboard.show_message_popup(
+                "尚未选择钉钉订阅", "请选择一个钉钉群后发送测试消息"
+            )
+            return
+        if self._push_in_progress:
+            return
+        self._start_push_worker("dingtalk", [dict(subscriber)], test=True)
+
     def _build_schedule(self):
         page, content = self._new_category()
         self.schedule_enabled = self._configure_component(SettingsSwitch())
@@ -6243,25 +6601,45 @@ class DashboardPushPage(DashboardSettingsPage):
         self.schedule_notification.setChecked(
             bool(self.push_settings.get("schedule_notification_enabled", True))
         )
+        schedule_channels = self.push_settings.get("schedule_channels", ["email"])
+        self.schedule_email_enabled = self._configure_component(SettingsSwitch())
+        self.schedule_email_enabled.setChecked("email" in schedule_channels)
+        self.schedule_dingtalk_enabled = self._configure_component(SettingsSwitch())
+        self.schedule_dingtalk_enabled.setChecked(
+            "dingtalk" in schedule_channels
+        )
+        self.schedule_enabled.toggled.connect(
+            self._update_schedule_controls_enabled
+        )
         self.schedule_time = self._configure_component(
             SettingsLineEdit(
                 str(self.push_settings.get("schedule_time", "18:00:00"))
             )
         )
         self.save_schedule_button = self._add_push_footer_action(
-            1, "保存定时配置", self._save_schedule, ACCENT
+            0, "保存定时配置", self._save_schedule, ACCENT
         )
         entries = [
             {
                 "type": "title",
                 "label": "推送计划",
-                "note": "每日在指定时间向所有已启用的订阅账户发送作业；"
+                "note": "每日在指定时间向所选渠道中的已启用订阅发送作业；"
                         "仅在 Homework Manager 运行时执行",
                 "children": [
                     {
                         "type": "item",
                         "label": "启用每日定时推送",
                         "control": self.schedule_enabled,
+                    },
+                    {
+                        "type": "item",
+                        "label": "定时发送邮件",
+                        "control": self.schedule_email_enabled,
+                    },
+                    {
+                        "type": "item",
+                        "label": "定时发送钉钉",
+                        "control": self.schedule_dingtalk_enabled,
                     },
                     {
                         "type": "item",
@@ -6278,7 +6656,25 @@ class DashboardPushPage(DashboardSettingsPage):
             },
         ]
         self._render_schema(page, entries)
+        self._update_schedule_controls_enabled()
         return page
+
+    def _update_schedule_controls_enabled(self, _enabled=None):
+        enabled = self.schedule_enabled.isChecked()
+        for control in (
+            self.schedule_email_enabled,
+            self.schedule_dingtalk_enabled,
+            self.schedule_notification,
+            self.schedule_time,
+        ):
+            control.setEnabled(enabled)
+        if not enabled:
+            # 关闭总开关时同时关闭两个推送渠道，避免保留隐藏的启用状态
+            for channel in (
+                self.schedule_email_enabled,
+                self.schedule_dingtalk_enabled,
+            ):
+                channel.setChecked(False)
 
     def _save_schedule(self):
         from subscriptionService import normalize_schedule_time
@@ -6288,41 +6684,50 @@ class DashboardPushPage(DashboardSettingsPage):
             if value != normalized:
                 raise ValueError("请使用 HH:MM:SS 格式（例如 18:30:00）")
             enabled = self.schedule_enabled.isChecked()
+            channels = []
+            if self.schedule_email_enabled.isChecked():
+                channels.append("email")
+            if self.schedule_dingtalk_enabled.isChecked():
+                channels.append("dingtalk")
+            if enabled and not channels:
+                raise ValueError("启用定时推送时至少选择一个推送渠道")
             if enabled and (
                 not self.push_settings.get("schedule_enabled")
                 or self.push_settings.get("schedule_time") != value
+                or self.push_settings.get("schedule_channels", ["email"]) != channels
             ):
                 self.dashboard.show_confirmation_menu(
                     self.save_schedule_button,
-                    "\u00a0\u00a0确定启用定时推送",
-                    lambda: self._commit_schedule(enabled, normalized),
+                    "\u00a0\u00a0确定启用或更新定时推送",
+                    lambda: self._commit_schedule(enabled, normalized, channels),
                     icon="\uE73E",
                 )
                 return
-            self._commit_schedule(enabled, normalized)
+            self._commit_schedule(enabled, normalized, channels)
         except (OSError, ValueError, TypeError) as error:
             self.dashboard.show_message_popup("保存失败", str(error))
 
-    def _commit_schedule(self, enabled, normalized):
+    def _commit_schedule(self, enabled, normalized, channels):
         old = {
             key: self.push_settings.get(key)
             for key in (
                 "schedule_enabled", "schedule_time",
-                "schedule_notification_enabled",
+                "schedule_channels", "schedule_notification_enabled",
             )
         }
         self.push_settings["schedule_enabled"] = enabled
         self.push_settings["schedule_time"] = normalized
+        self.push_settings["schedule_channels"] = channels
         self.push_settings["schedule_notification_enabled"] = (
             self.schedule_notification.isChecked()
         )
         if not self._save_push_settings():
             self.push_settings.update(old)
             return
+        request_main_action("schedule")
         show_windows_notification("已保存定时推送配置", "保存成功")
 
-    def _build_smtp(self):
-        page, content = self._new_category()
+    def _open_smtp_popup(self):
         source = self.push_settings.get("source", {})
         self._source_vars = {}
         children = []
@@ -6332,25 +6737,19 @@ class DashboardPushPage(DashboardSettingsPage):
             ("password", "SMTP 密码 / 授权码"),
         ):
             field = self._configure_component(
-                SettingsLineEdit(str(source.get(key, "")))
+                SettingsLineEdit(str(source.get(key, ""))), track=False
             )
             if key == "password":
                 field.setEchoMode(QLineEdit.EchoMode.Password)
             self._source_vars[key] = field
             children.append({"type": "item", "label": label, "control": field})
-        self.security = self._configure_component(SettingsComboBox())
+        self.security = self._configure_component(SettingsComboBox(), track=False)
         self.security.addItems(("SSL", "STARTTLS", "无加密"))
         self.security.setCurrentText(str(source.get("security", "SSL")))
         children.append({"type": "item", "label": "加密方式", "control": self.security})
         self.smtp_status_label = QLabel("尚未检测")
         self.smtp_status_label.setObjectName("settingsRowDescription")
         children.append({"type": "item", "label": "连接状态", "control": self.smtp_status_label})
-        self.refresh_smtp_button = self._add_push_footer_action(
-            2, "刷新 SMTP 状态", self._check_smtp_connection
-        )
-        self.save_smtp_button = self._add_push_footer_action(
-            2, "保存 SMTP 设置", self._save_smtp, ACCENT
-        )
         entries = [
             {
                 "type": "title",
@@ -6358,9 +6757,35 @@ class DashboardPushPage(DashboardSettingsPage):
                 "note": "填写发件服务器和账户，并检查连接状态",
                 "children": children,
             },
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "刷新 SMTP 状态",
+                        "callback": self._check_smtp_connection,
+                    },
+                    {
+                        "label": "保存 SMTP 设置",
+                        "callback": self._save_smtp,
+                        "color": ACCENT,
+                    },
+                ],
+            },
         ]
-        self._render_schema(page, entries)
-        return page
+        popup = self.dashboard.show_top_level_popup(
+            "邮件发件服务",
+            description="配置并检测 SMTP 发件服务",
+            entries=entries,
+        )
+        popup.closed.connect(self._reset_smtp_popup)
+        self._check_smtp_connection()
+
+    def _reset_smtp_popup(self):
+        # 浮窗关闭后控件会被销毁，清空引用避免后台检测继续写已删除控件
+        self._smtp_check_generation += 1
+        self._source_vars = {}
+        self.security = None
+        self.smtp_status_label = None
 
     def _read_smtp_source(self):
         source = {
@@ -6385,6 +6810,8 @@ class DashboardPushPage(DashboardSettingsPage):
 
     def _check_smtp_connection(self):
         from subscriptionService import check_smtp_connection
+        if not self._source_vars or self.smtp_status_label is None:
+            return
         self._smtp_check_generation += 1
         generation = self._smtp_check_generation
         try:
@@ -6428,8 +6855,15 @@ class DashboardPushPage(DashboardSettingsPage):
             "invalid": ("请填写完整 SMTP 配置", "#B3261E"),
         }
         text, color = labels.get(state, ("无法连接到 SMTP 服务器", "#B3261E"))
-        self.smtp_status_label.setText(text + " " + suffix)
-        self.smtp_status_label.setStyleSheet("color: {}".format(color))
+        label = self.smtp_status_label
+        if label is None:
+            return
+        try:
+            label.setText(text + " " + suffix)
+            label.setStyleSheet("color: {}".format(color))
+        except RuntimeError:
+            # 浮窗已关闭，控件已被销毁
+            return
 
     def _build_format(self):
         page, content = self._new_category()
@@ -6444,11 +6878,15 @@ class DashboardPushPage(DashboardSettingsPage):
         self.body_template.setPlainText(
             self.push_settings.get("body_template", DEFAULTS["body_template"])
         )
+        self.dingtalk_template = self._configure_component(LongTextEdit())
+        self.dingtalk_template.setPlainText(
+            self.push_settings.get(
+                "dingtalk_template",
+                DEFAULTS["dingtalk_template"],
+            )
+        )
         self.edit_settings_button = self._add_push_footer_action(
             3, "编辑配置文件", self._open_settings_file
-        )
-        self.preview_push_button = self._add_push_footer_action(
-            3, "预览邮件", self._open_push_preview
         )
         self.save_format_button = self._add_push_footer_action(
             3, "保存格式", self._save_format, ACCENT
@@ -6456,9 +6894,8 @@ class DashboardPushPage(DashboardSettingsPage):
         entries = [
             {
                 "type": "title",
-                "label": "邮件模板",
-                "note": "模板支持 HTML变量：%date% 日期、%time% 时间、%n% 昵称、"
-                        "%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容",
+                "label": "邮件格式",
+                "note": "可用的变量：%date% 日期、%time% 时间、%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容",
                 "children": [
                     {"type": "item", "label": "标题", "control": self.title_template},
                     {
@@ -6466,6 +6903,34 @@ class DashboardPushPage(DashboardSettingsPage):
                         "label": "正文（HTML）",
                         "control": self.body_template,
                         "full_width": True,
+                    },
+                ],
+            },
+            {
+                "type": "actions",
+                "buttons": [
+                    {"label": "预览邮件", "callback": self._open_push_preview},
+                ],
+            },
+            {
+                "type": "title",
+                "label": "钉钉格式",
+                "note": "可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容",
+                "children": [
+                    {
+                        "type": "item",
+                        "label": "消息（Markdown）",
+                        "control": self.dingtalk_template,
+                        "full_width": True,
+                    },
+                ],
+            },
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "预览钉钉消息",
+                        "callback": self._open_dingtalk_preview,
                     },
                 ],
             },
@@ -6477,10 +6942,15 @@ class DashboardPushPage(DashboardSettingsPage):
         from subscriptionService import DEFAULTS
         previous = {
             key: self.push_settings.get(key, DEFAULTS[key])
-            for key in ("title_template", "body_template")
+            for key in (
+                "title_template", "body_template", "dingtalk_template",
+            )
         }
         self.push_settings["title_template"] = self.title_template.text()
         self.push_settings["body_template"] = self.body_template.toPlainText()
+        self.push_settings["dingtalk_template"] = (
+            self.dingtalk_template.toPlainText()
+        )
         if not self._save_push_settings():
             self.push_settings.update(previous)
 
@@ -6515,6 +6985,16 @@ class DashboardPushPage(DashboardSettingsPage):
                     subscribers = document.get("subscribers", [])
                     if any(not isinstance(person, dict) for person in subscribers):
                         raise ValueError("每个订阅账户必须是 JSON 对象")
+                    if not isinstance(document.get("dingtalk_subscribers", []), list):
+                        raise ValueError("dingtalk_subscribers 必须是 JSON 数组")
+                    dingtalk_subscribers = document.get(
+                        "dingtalk_subscribers", []
+                    )
+                    if any(
+                        not isinstance(subscriber, dict)
+                        for subscriber in dingtalk_subscribers
+                    ):
+                        raise ValueError("每个钉钉订阅必须是 JSON 对象")
                     original_source = original_data.get("source", {})
                     original_password = (
                         original_source.get("password", "")
@@ -6530,6 +7010,54 @@ class DashboardPushPage(DashboardSettingsPage):
                             "修改 SMTP 密码时请填写明文密码，"
                             "或保留原密文并在 SMTP 页面更新密码"
                         )
+                    original_dingtalk = original_data.get(
+                        "dingtalk_subscribers", []
+                    )
+                    persisted_dingtalk = persisted_settings.get(
+                        "dingtalk_subscribers", []
+                    )
+                    for subscriber in dingtalk_subscribers:
+                        if not isinstance(subscriber.get("webhook", ""), str):
+                            raise ValueError("钉钉 Webhook 必须是字符串")
+                        if not isinstance(subscriber.get("secret", ""), str):
+                            raise ValueError("钉钉加签密钥必须是字符串")
+                        original_index = next(
+                            (
+                                index for index, item in enumerate(original_dingtalk)
+                                if isinstance(item, dict) and (
+                                    item.get("webhook") == subscriber.get("webhook")
+                                    or (
+                                        subscriber.get("secret")
+                                        and item.get("secret") == subscriber.get("secret")
+                                    )
+                                    or item.get("name") == subscriber.get("name")
+                                )
+                            ),
+                            None,
+                        )
+                        original_subscriber = (
+                            original_dingtalk[original_index]
+                            if original_index is not None else {}
+                        )
+                        persisted_subscriber = (
+                            persisted_dingtalk[original_index]
+                            if original_index is not None
+                            and original_index < len(persisted_dingtalk)
+                            else {}
+                        )
+                        for key in ("webhook", "secret"):
+                            value = subscriber.get(key, "")
+                            if value == original_subscriber.get(key, ""):
+                                subscriber[key] = persisted_subscriber.get(key, "")
+                            elif value.startswith("dpapi:"):
+                                raise ValueError(
+                                    "修改钉钉凭据时请填写明文，"
+                                    "或保留原密文并在钉钉订阅页面更新"
+                                )
+                    if "schedule_channels" in document and not isinstance(
+                        document["schedule_channels"], list
+                    ):
+                        raise ValueError("schedule_channels 必须是 JSON 数组")
                     save_settings(document)
                     self.push_settings = load_settings()
                 except (OSError, TypeError, ValueError, KeyError) as error:
@@ -6541,6 +7069,9 @@ class DashboardPushPage(DashboardSettingsPage):
                 self.subscriber_list.set_data(
                     self.push_settings.get("subscribers", [])
                 )
+                self.dingtalk_list.set_data(
+                    self.push_settings.get("dingtalk_subscribers", [])
+                )
                 self._update_send_push_button()
                 self.schedule_enabled.setChecked(
                     bool(self.push_settings.get("schedule_enabled"))
@@ -6551,20 +7082,40 @@ class DashboardPushPage(DashboardSettingsPage):
                 self.schedule_time.setText(
                     str(self.push_settings.get("schedule_time", "18:00:00"))
                 )
-                for key, field in self._source_vars.items():
-                    field.setText(
-                        str(self.push_settings.get("source", {}).get(key, ""))
-                    )
-                self.security.setCurrentText(
-                    str(self.push_settings.get("source", {}).get("security", "SSL"))
+                schedule_channels = self.push_settings.get(
+                    "schedule_channels", ["email"]
                 )
+                self.schedule_email_enabled.setChecked(
+                    "email" in schedule_channels
+                )
+                self.schedule_dingtalk_enabled.setChecked(
+                    "dingtalk" in schedule_channels
+                )
+                self._update_schedule_controls_enabled()
+                if self._source_vars and self.security is not None:
+                    for key, field in self._source_vars.items():
+                        field.setText(
+                            str(
+                                self.push_settings.get("source", {}).get(key, "")
+                            )
+                        )
+                    self.security.setCurrentText(
+                        str(
+                            self.push_settings.get("source", {}).get(
+                                "security", "SSL"
+                            )
+                        )
+                    )
                 self.title_template.setText(
                     self.push_settings.get("title_template", "")
                 )
                 self.body_template.setPlainText(
                     self.push_settings.get("body_template", "")
                 )
-                self.status.setText("订阅配置文件已保存")
+                self.dingtalk_template.setPlainText(
+                    self.push_settings.get("dingtalk_template", "")
+                )
+                self.status.setText("推送配置文件已保存")
                 self.dashboard.close_popup_page()
 
             entries = [
@@ -6635,17 +7186,35 @@ class DashboardPushPage(DashboardSettingsPage):
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.dashboard.show_message_popup("无法打开推送预览", str(error))
 
-    def _build_display_category(self):
-        return self._build_subscribers()
-
-    def _build_appearance_category(self):
-        return self._build_schedule()
-
-    def _build_preferences_category(self):
-        return self._build_smtp()
-
-    def _build_custom_info_category(self):
-        return self._build_format()
+    def _open_dingtalk_preview(self):
+        from subscriptionService import render_dingtalk_content
+        preview_settings = dict(self.push_settings)
+        preview_settings["dingtalk_template"] = (
+            self.dingtalk_template.toPlainText()
+        )
+        try:
+            text = render_dingtalk_content(preview_settings)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.dashboard.show_message_popup("无法生成钉钉预览", str(error))
+            return
+        self.dashboard.show_top_level_popup(
+            "钉钉消息预览",
+            description="以下为钉钉消息的 Markdown 原文",
+            entries=[
+                {
+                    "type": "text",
+                    "text": text or "（消息为空）",
+                },
+                {
+                    "type": "actions",
+                    "buttons": [{
+                        "label": "关闭",
+                        "callback": self.dashboard.close_popup_page,
+                        "color": ACCENT,
+                    }],
+                },
+            ],
+        )
 
     def global_search_entries(self):
         return [
@@ -6747,8 +7316,10 @@ class DashboardDataPage(DashboardSettingsPage):
             "settings": "更改设置次数：{} 次".format(
                 stats.get("settings_saved_count", 0)
             ),
-            "push": "推送总数：{} 次成功推送，共 {} 封邮件".format(
-                stats.get("push_count", 0), stats.get("push_email_count", 0)
+            "push": "推送总数：{} 次成功推送，共 {} 封邮件、{} 个钉钉群".format(
+                stats.get("push_count", 0),
+                stats.get("push_email_count", 0),
+                stats.get("push_dingtalk_count", 0),
             ),
         }
         for key, label in self._overview_labels.items():
@@ -7670,7 +8241,7 @@ class FluentDashboard(QMainWindow):
         self._flow = FlowLayout()
         features = (
             ("设置", "屏幕浮窗、作业样式、自定义信息、程序", "\uE713", "internal_settings"),
-            ("推送", "订阅账户、定时推送、推送源、页面设计", "\uE724", "internal_push"),
+            ("推送", "邮件订阅、钉钉订阅、定时推送和邮件服务", "\uE724", "internal_push"),
             ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
             ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
             ("数据", "使用统计、备份管理", "\uE9D9", "internal_data"),

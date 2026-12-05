@@ -17,4 +17,8 @@
 
 """Application metadata shared by application components."""
 
-APP_VERSION = "v1.6-Beta-5"
+APP_NAME = "Homework Manager"
+APP_ID = "AUimpostor.HomeworkManager"
+APP_PUBLISHER = "AUimpostor"
+APP_URL = "https://github.com/AUimpostor/Homework-Manager"
+APP_VERSION = "v1.6-Beta-6"
