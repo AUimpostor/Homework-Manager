@@ -3,11 +3,10 @@
 适用于信息化教学的简单作业显示工具 / A simple homework display tool for digital teaching
 
 > **版本提示 / Version Notice**
-> 不推荐使用 Beta 版本，除非你希望格外参与先进构建，因为它们可能在某些部分存在缺陷。
-> Beta versions are not recommended unless you want to be particularly involved with advanced builds, as they may have defects in certain parts.
->
-> 正式版本除了基本验证外至少经过 1 周实际使用测试无误。
-> Official version has undergone at least one week of real-world usage testing without issues, in addition to basic verification.
+> - 不推荐使用 Beta 版本，除非你希望格外参与先进构建，因为它们可能在某些部分存在缺陷。
+Beta versions are not recommended unless you want to be particularly involved with advanced builds, as they may have defects in certain parts.
+> - 正式版本除了基本验证外至少经过 1 周实际使用测试无误。
+Official version has undergone at least one week of real-world usage testing without issues, in addition to basic verification.
 
 ---
 
@@ -26,7 +25,7 @@
 ## 技术说明
 
 > **这是一个 Vibe Coding 项目，可能存在与常规开发相悖的运作逻辑和发布模式。如有不足，请指正。**
-> 使用的人工智能模型：能工智人、DeepSeek v4.1 Flash/v4 Pro、ChatGPT 6 Luna/5.6 Terra
+使用的人工智能模型：能工智人、DeepSeek v4.1 Flash/v4 Pro、ChatGPT 6 Luna/5.6 Terra
 
 ### 支持范围
 
@@ -74,7 +73,7 @@ Display the day's homework on your desktop in a simple way. You can also configu
 ## Technical Notes
 
 > **This is a Vibe Coding project and may involve operational logic and release patterns that contradict conventional development practices. If there are any shortcomings, please point them out.**
-> AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6 Luna/5.6 Terra
+AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6 Luna/5.6 Terra
 
 ### Supported Scope
 
