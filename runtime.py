@@ -16,27 +16,38 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
+import json
 import os
 import subprocess
 import sys
 import time
 import tkinter as tk
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 
 
 CONFIG_RELOAD_EVENTS = {
     "display": "Local\\displayconfigReload",
-    "config_editor": "Local\\dashboardReload",
     "assignment_editor": "Local\\editorReload",
 }
 SHUTDOWN_EVENTS = {
     "display": "Local\\displayShutdown",
-    "config_editor": "Local\\dashboardShutdown",
+    "fluent_dashboard": "Local\\fluentDashboardShutdown",
     "assignment_editor": "Local\\editorShutdown",
-    "subscription_manager": "Local\\subscriptionManagerShutdown",
     "assignment_preview": "Local\\previewShutdown",
 }
+SPLASH_EVENTS = {
+    "fluent_dashboard": "Local\\fluentDashboardSplashShown",
+}
+INSTANCE_MUTEXES = {
+    "fluent_dashboard": "Local\\fluentDashboardInstance",
+    "assignment_editor": "Local\\editorInstance",
+}
+DISPLAY_ASSIGNMENT_MAPPING = "Local\\HomeworkManagerDisplayAssignments"
+DISPLAY_ASSIGNMENT_MUTEX = "Local\\HomeworkManagerDisplayAssignmentsMutex"
+DISPLAY_ASSIGNMENT_CAPACITY = 8 * 1024 * 1024
+DISPLAY_ASSIGNMENT_HEADER_SIZE = 12
 
 _INSTANCE_MUTEX_HANDLES = []
 
@@ -45,11 +56,7 @@ def acquire_single_instance(component):
     """Keep at most one process for each named UI component on Windows."""
     if sys.platform != "win32":
         return True
-    names = {
-        "dashboard": "Local\\dashboardInstance",
-        "assignment_editor": "Local\\editorInstance",
-        "subscription_manager": "Local\\subscriptionManagerInstance",
-    }
+    names = INSTANCE_MUTEXES
     if component not in names:
         raise ValueError("Unknown single-instance component: {}".format(component))
     kernel32 = ctypes.windll.kernel32
@@ -63,10 +70,30 @@ def acquire_single_instance(component):
         return False
     _INSTANCE_MUTEX_HANDLES.append(handle)
     return True
+
+
+def component_running(component):
+    """Return True when another process already holds the component's instance mutex."""
+    if sys.platform != "win32":
+        return False
+    name = INSTANCE_MUTEXES.get(component)
+    if name is None:
+        raise ValueError("Unknown single-instance component: {}".format(component))
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenMutexW(0x00100000, False, name)
+    if not handle:
+        return False
+    kernel32.CloseHandle(handle)
+    return True
 MAIN_CONTROL_EVENTS = {
     "exit": "Local\\HomeworkManagerExit",
     "restart": "Local\\HomeworkManagerRestart",
     "open": "Local\\HomeworkManagerOpen",
+}
+DASHBOARD_PAGE_EVENTS = {
+    "assignment": "Local\\fluentDashboardPageAssignment",
 }
 
 WINDOW_GROUP_MUTEX = "Local\\HomeworkManagerExclusiveWindow"
@@ -90,7 +117,6 @@ def acquire_window_group_mutex():
 
 
 def activate_window(title, timeout=2.0):
-    """把标题为 title 的既有窗口恢复到前台；找不到窗口时返回 False。"""
     if sys.platform != "win32":
         return False
 
@@ -115,7 +141,6 @@ def activate_window(title, timeout=2.0):
     user32.AttachThreadInput.restype = wintypes.BOOL
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
-    # 另一个实例可能仍在创建窗口，短暂等待它出现。
     deadline = time.monotonic() + timeout
     hwnd = None
     while not hwnd:
@@ -325,6 +350,12 @@ def notify_config_saved():
         return
 
     kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    kernel32.OpenEventW.argtypes = [
+        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     for event_name in CONFIG_RELOAD_EVENTS.values():
         event = kernel32.OpenEventW(0x0002, False, event_name)
         if event:
@@ -337,10 +368,156 @@ def notify_display_refresh():
         return
 
     kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    kernel32.OpenEventW.argtypes = [
+        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     event = kernel32.OpenEventW(0x0002, False, CONFIG_RELOAD_EVENTS["display"])
     if event:
         kernel32.SetEvent(event)
         kernel32.CloseHandle(event)
+
+
+def create_display_assignment_channel():
+    """Create the shared-memory channel owned by the display process."""
+    if sys.platform != "win32":
+        return None
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileMappingW.restype = ctypes.c_void_p
+    kernel32.CreateFileMappingW.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.c_ulong, ctypes.c_ulong, ctypes.c_wchar_p,
+    ]
+    kernel32.MapViewOfFile.restype = ctypes.c_void_p
+    kernel32.MapViewOfFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+        ctypes.c_ulong, ctypes.c_size_t,
+    ]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateFileMappingW(
+        ctypes.c_void_p(-1), None, 0x04, 0,
+        DISPLAY_ASSIGNMENT_CAPACITY, DISPLAY_ASSIGNMENT_MAPPING,
+    )
+    if not handle:
+        raise ctypes.WinError()
+    view = kernel32.MapViewOfFile(
+        handle, 0x000F001F, 0, 0, DISPLAY_ASSIGNMENT_CAPACITY
+    )
+    if not view:
+        error = ctypes.WinError()
+        kernel32.CloseHandle(handle)
+        raise error
+    ctypes.memset(view, 0, DISPLAY_ASSIGNMENT_HEADER_SIZE)
+    return handle, view
+
+
+def close_display_assignment_channel(channel):
+    if channel is None or sys.platform != "win32":
+        return
+    handle, view = channel
+    kernel32 = ctypes.windll.kernel32
+    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.UnmapViewOfFile(view)
+    kernel32.CloseHandle(handle)
+
+
+def _lock_display_assignment_channel():
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [
+        ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateMutexW(
+        None, False, DISPLAY_ASSIGNMENT_MUTEX
+    )
+    if not handle:
+        raise ctypes.WinError()
+    result = kernel32.WaitForSingleObject(handle, 5000)
+    if result not in (0, 0x80):
+        kernel32.CloseHandle(handle)
+        raise TimeoutError("等待显示器作业 IPC 锁超时")
+    return handle
+
+
+def notify_display_assignments_updated(data):
+    """Publish a complete assignment snapshot without making the display reread its file."""
+    if sys.platform != "win32":
+        return False
+    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    if len(payload) > DISPLAY_ASSIGNMENT_CAPACITY - DISPLAY_ASSIGNMENT_HEADER_SIZE:
+        raise ValueError("作业数据超过显示器 IPC 大小限制")
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenFileMappingW.restype = ctypes.c_void_p
+    kernel32.OpenFileMappingW.argtypes = [
+        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    kernel32.MapViewOfFile.restype = ctypes.c_void_p
+    kernel32.MapViewOfFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+        ctypes.c_ulong, ctypes.c_size_t,
+    ]
+    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+    lock = _lock_display_assignment_channel()
+    mapping = None
+    view = None
+    try:
+        mapping = kernel32.OpenFileMappingW(
+            0x0006, False, DISPLAY_ASSIGNMENT_MAPPING
+        )
+        if not mapping:
+            return False
+        view = kernel32.MapViewOfFile(
+            mapping, 0x0006, 0, 0, DISPLAY_ASSIGNMENT_CAPACITY
+        )
+        if not view:
+            raise ctypes.WinError()
+        generation = ctypes.c_ulonglong.from_address(view).value
+        ctypes.memmove(view + DISPLAY_ASSIGNMENT_HEADER_SIZE, payload, len(payload))
+        ctypes.c_ulong.from_address(view + 8).value = len(payload)
+        ctypes.c_ulonglong.from_address(view).value = generation + 1
+    finally:
+        if view:
+            kernel32.UnmapViewOfFile(view)
+        if mapping:
+            kernel32.CloseHandle(mapping)
+        kernel32.ReleaseMutex(lock)
+        kernel32.CloseHandle(lock)
+    notify_display_refresh()
+    return True
+
+
+def read_display_assignment_snapshot(channel):
+    """Read the latest snapshot while holding the cross-process IPC mutex."""
+    if channel is None or sys.platform != "win32":
+        return None
+    _handle, view = channel
+    kernel32 = ctypes.windll.kernel32
+    lock = _lock_display_assignment_channel()
+    try:
+        generation = ctypes.c_ulonglong.from_address(view).value
+        length = ctypes.c_ulong.from_address(view + 8).value
+        if generation == 0:
+            return None
+        if length > DISPLAY_ASSIGNMENT_CAPACITY - DISPLAY_ASSIGNMENT_HEADER_SIZE:
+            raise ValueError("显示器 IPC 作业数据长度无效")
+        payload = ctypes.string_at(view + DISPLAY_ASSIGNMENT_HEADER_SIZE, length)
+    finally:
+        kernel32.ReleaseMutex(lock)
+        kernel32.CloseHandle(lock)
+    try:
+        return generation, json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("显示器 IPC 作业数据无效") from error
 
 
 def show_windows_notification(message, title="提醒"):
@@ -354,6 +531,71 @@ def show_windows_notification(message, title="提醒"):
         Notification(app_id=APP_ID, title=title, msg=message).show()
     except Exception:
         pass
+
+
+def show_restart_notification():
+    if sys.platform != "win32":
+        return
+    try:
+        from winotify import Notification
+        from appIdentity import APP_ID, notification_action_url
+
+        notification = Notification(
+            app_id=APP_ID,
+            title="现在重启程序吗？",
+            msg="你刚刚修改了一些需要重启程序才能生效的设置",
+            duration="long",
+        )
+        notification.add_actions("现在重启", notification_action_url("restart"))
+        notification.actions.append(
+            '<action activationType="system" content="稍后" arguments="dismiss" />'
+        )
+        notification.show()
+    except Exception:
+        pass
+
+
+STARTUP_REGISTRY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_VALUE_NAME = "main"
+
+
+def get_display_startup_command():
+    if getattr(sys, "frozen", False):
+        application_dir = Path(sys.executable).resolve().parent
+        main_file = application_dir / "Homework Manager.exe"
+        return subprocess.list2cmdline([str(main_file), "--autostart"])
+    application_dir = Path(__file__).resolve().parent
+    python_executable = Path(sys.executable).with_name("pythonw.exe")
+    if not python_executable.exists():
+        python_executable = Path(sys.executable)
+    return subprocess.list2cmdline(
+        [str(python_executable), str(application_dir / "main.py"), "--autostart"]
+    )
+
+
+def update_display_startup(enabled):
+    """按设置写入或移除“开机启动”注册表项。"""
+    if sys.platform != "win32":
+        return
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        STARTUP_REGISTRY_PATH,
+        0,
+        winreg.KEY_SET_VALUE,
+    ) as startup_key:
+        if enabled:
+            winreg.SetValueEx(
+                startup_key,
+                STARTUP_VALUE_NAME,
+                0,
+                winreg.REG_SZ,
+                get_display_startup_command(),
+            )
+        else:
+            try:
+                winreg.DeleteValue(startup_key, STARTUP_VALUE_NAME)
+            except FileNotFoundError:
+                pass
 
 
 def create_config_reload_event(component="display"):
@@ -407,6 +649,16 @@ def wait_for_shutdown(event):
     return kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0
 
 
+def shutdown_requested(event):
+    """Return True when the shutdown event is already signalled."""
+    if event is None:
+        return False
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return kernel32.WaitForSingleObject(event, 0) == 0
+
+
 def request_shutdown(component):
     if sys.platform != "win32":
         return
@@ -422,6 +674,105 @@ def request_shutdown(component):
 
 
 def close_shutdown_event(event):
+    if event is not None and sys.platform == "win32":
+        ctypes.windll.kernel32.CloseHandle(event)
+
+
+def create_dashboard_page_event(page="assignment"):
+    if sys.platform != "win32":
+        return None
+    name = DASHBOARD_PAGE_EVENTS.get(page)
+    if not name:
+        return None
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    kernel32.CreateEventW.argtypes = [
+        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    return kernel32.CreateEventW(None, False, False, name)
+
+
+def wait_for_dashboard_page(event):
+    if event is None:
+        return False
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0
+
+
+def request_dashboard_page(page="assignment", timeout=2.0):
+    """请求已运行的现代仪表盘切换到指定页面。"""
+    if sys.platform != "win32":
+        return False
+    name = DASHBOARD_PAGE_EVENTS.get(page)
+    if not name:
+        return False
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    deadline = time.monotonic() + timeout
+    while True:
+        event = kernel32.OpenEventW(0x0002, False, name)
+        if event:
+            kernel32.SetEvent(event)
+            kernel32.CloseHandle(event)
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def create_splash_event(component):
+    """创建“启动画面已显示”事件，由组件在首帧绘制完成后置位。"""
+    if sys.platform != "win32":
+        return None
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    kernel32.CreateEventW.argtypes = [
+        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
+    ]
+    kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
+    event = kernel32.CreateEventW(None, True, False, SPLASH_EVENTS[component])
+    if event:
+        kernel32.ResetEvent(event)
+    return event
+
+
+def set_splash_event(component):
+    if sys.platform != "win32":
+        return
+    name = SPLASH_EVENTS.get(component)
+    if name is None:
+        return
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    event = kernel32.OpenEventW(0x0002, False, name)
+    if event:
+        kernel32.SetEvent(event)
+        kernel32.CloseHandle(event)
+
+
+def wait_for_splash_event(event, timeout=8.0):
+    """等待启动画面首帧事件，超时返回 False。"""
+    if event is None:
+        return False
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return kernel32.WaitForSingleObject(event, max(0, int(timeout * 1000))) == 0
+
+
+def close_splash_event(event):
     if event is not None and sys.platform == "win32":
         ctypes.windll.kernel32.CloseHandle(event)
 

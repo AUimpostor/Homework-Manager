@@ -51,7 +51,7 @@ DEFAULTS = {
     "subscribers": [], "schedule_enabled": False, "schedule_time": "18:00:00",
     "schedule_notification_enabled": True,
     "title_template": "%date% 作业",
-    "body_template": "<b>%n% %t%，您好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 推送管理器自动发送，请不要回复。\n%date% %time%</small></div>",
+    "body_template": "<b>%n% %t%，您好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
 }
 
 _schedule_lock = threading.Lock()
@@ -325,44 +325,51 @@ def check_smtp_connection(source, timeout=8):
 def maybe_send_scheduled(directory=APP_DIR, now=None):
     now = now or datetime.now()
     if not _schedule_lock.acquire(False):
-        return
+        return 0
     try:
         settings = load_settings(directory)
         if not settings.get("schedule_enabled"):
-            return
+            return 0
         try:
             scheduled_time = datetime.strptime(
                 normalize_schedule_time(settings.get("schedule_time", DEFAULTS["schedule_time"])),
                 "%H:%M:%S",
             ).time()
         except (ValueError, TypeError):
-            return
+            return 0
         if (now.hour, now.minute, now.second) != (
             scheduled_time.hour, scheduled_time.minute, scheduled_time.second
         ):
-            return
+            return 0
         active_subscribers = [person for person in settings.get("subscribers", []) if person.get("enabled", True) is not False]
         if not active_subscribers:
-            return
-        send_push(settings, directory, recipients=active_subscribers)
+            return 0
+        sent = send_push(settings, directory, recipients=active_subscribers)
         if settings.get("schedule_notification_enabled", True):
-            _show_scheduled_push_notification(directory)
+            _show_scheduled_push_notification(
+                directory, len(active_subscribers), now
+            )
         with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
             log.write("{} scheduled push sent to {} subscribers\n".format(now.isoformat(timespec="seconds"), len(active_subscribers)))
+        return sent
     finally:
         _schedule_lock.release()
 
 
-def _show_scheduled_push_notification(directory):
-    """display the same success Toast used by the push manager UI."""
+def _show_scheduled_push_notification(directory, recipient_count, sent_at):
+    """Display a distinct, persistent Toast for each scheduled delivery day."""
     try:
         from winotify import Notification
 
-        Notification(
+        notification = Notification(
             app_id=APP_ID,
             title="推送完成",
-            msg="已将当前的作业推送至订阅账户",
-        ).show()
+            msg="已将当前的作业推送至 {} 个订阅账户".format(recipient_count),
+            duration="long",
+        )
+        notification.group = "scheduled-push"
+        notification.tag = "asg-{}".format(sent_at.strftime("%Y%m%d"))
+        notification.show()
     except Exception:
         # A Toast failure must not make the scheduled email delivery fail.
         pass

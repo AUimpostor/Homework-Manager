@@ -1,0 +1,8908 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import copy
+import html
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import webbrowser
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QElapsedTimer,
+    QEvent,
+    QObject,
+    QParallelAnimationGroup,
+    QPauseAnimation,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QSequentialAnimationGroup,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+    QUrl,
+)
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPalette,
+    QPen,
+    QPixmap,
+    QDesktopServices,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QColorDialog,
+    QFrame,
+    QFormLayout,
+    QGraphicsEffect,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QLayout,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QScroller,
+    QSizePolicy,
+    QSlider,
+    QStackedWidget,
+    QSpacerItem,
+    QStyledItemDelegate,
+    QStyle,
+    QStyleOptionViewItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+from PySide6.QtCore import QTime
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QTimeEdit, QSpinBox, QCheckBox
+
+from config import (
+    DEFAULT_CONFIG,
+    DEFAULT_SUBJECTS,
+    DISPLAY_ANIMATION_REGISTRY,
+    TITLE_THEME_REGISTRY,
+    TRAY_MENU_ACTIONS,
+    backup_directory,
+    backup_display_name,
+    backup_modified_time,
+    create_config_backup,
+    create_custom_backup,
+    create_manual_backup,
+    data_directory,
+    ensure_backup_layout,
+    list_backups,
+    load_assignment_data,
+    load_config,
+    load_display_animation_params,
+    load_stats,
+    load_title_theme_params,
+    next_backup_path,
+    normalize_tray_menu_preferences,
+    restore_backup,
+    save_display_animation_params,
+    save_title_theme_params,
+    save_config,
+    save_assignment_data,
+    update_stats,
+)
+from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
+from appInfo import APP_VERSION
+from runtime import (
+    acquire_single_instance,
+    activate_window,
+    close_shutdown_event,
+    create_dashboard_page_event,
+    create_shutdown_event,
+    enable_high_dpi,
+    notify_config_saved,
+    request_main_action,
+    set_splash_event,
+    shutdown_requested,
+    show_restart_notification,
+    show_windows_notification,
+    update_display_startup,
+    wait_for_dashboard_page,
+    wait_for_shutdown,
+)
+
+
+ACCENT = "#315E7D"
+
+PROJECT_URL = "https://github.com/AUimpostor/Homework-Manager"
+GITHUB_RELEASES_API_URL = (
+    "https://api.github.com/repos/AUimpostor/Homework-Manager/releases"
+)
+PRERELEASE_NOTICE = (
+    "不推荐使用 Beta 版本，除非你希望格外参与先进构建，"
+    "因为它们可能在某些部分存在缺陷"
+)
+
+_VERSION_STAGE_RANK = {
+    "dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2,
+    "pre": 3, "preview": 3, "rc": 4,
+}
+
+
+def _release_version_key(text):
+    """把 1.6 Beta 5、v1.6.0-beta.5 等写法归一化为可比较的键"""
+    value = str(text or "").strip().split("+", 1)[0]
+    if value[:1].lower() == "v":
+        value = value[1:]
+    match = re.match(r"\d+(?:\.\d+)*", value)
+    numbers = ()
+    if match:
+        numbers = tuple(int(part) for part in match.group(0).split("."))
+        value = value[match.end():]
+    prerelease = tuple(
+        (word.lower(), int(number) if number else 0)
+        for word, number in re.findall(r"([A-Za-z]+)\s*[.\-_ ]?\s*(\d*)", value)
+    )
+    return numbers, prerelease
+
+
+def _compare_release_versions(left, right):
+    """按版本号大小比较，返回 -1、0 或 1"""
+    left_key = _release_version_key(left)
+    right_key = _release_version_key(right)
+    length = max(len(left_key[0]), len(right_key[0]))
+    left_numbers = left_key[0] + (0,) * (length - len(left_key[0]))
+    right_numbers = right_key[0] + (0,) * (length - len(right_key[0]))
+    if left_numbers != right_numbers:
+        return 1 if left_numbers > right_numbers else -1
+    if left_key[1] == right_key[1]:
+        return 0
+    if not left_key[1]:
+        return 1
+    if not right_key[1]:
+        return -1
+
+    def stage(key):
+        word, number = key[0]
+        return _VERSION_STAGE_RANK.get(word, 5), number
+
+    left_stage = stage(left_key[1])
+    right_stage = stage(right_key[1])
+    if left_stage == right_stage:
+        return 0
+    return 1 if left_stage > right_stage else -1
+
+
+
+WINDOW_TITLE = "Homework Manager 现代仪表盘"
+CAPTION_HEIGHT = 32
+CAPTION_BUTTON_WIDTH = 46
+RESIZE_HIT_WIDTH = 8
+
+REFERENCE_WIDTH = 1920
+REFERENCE_HEIGHT = 1080
+MIN_UI_SCALE = 0.9
+MAX_UI_SCALE = 1.8
+
+# 页面切换或浮窗呼出后短暂屏蔽鼠标输入的时长入口与页面内部按钮可能位置重叠，
+# 若不屏蔽，切换瞬间的后续点击会落到新页面按钮上造成误触
+INPUT_LOCK_MS = 240
+
+# 同一按钮在该时长内的重复点击会被忽略，避免双击或按钮将消失时的重复操作
+CLICK_DEBOUNCE_MS = 220
+
+
+def _standard_button_color():
+    application = QApplication.instance()
+    if application is None:
+        return "#F0F0F0"
+    return application.palette().color(QPalette.ColorRole.Button).name()
+
+
+APPLICATION_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
+CONFIG_FILE = data_directory(APPLICATION_DIR) / "config.json"
+LICENSE_BUNDLE_DIR = (
+    Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "distribution-licenses"
+    if getattr(sys, "frozen", False)
+    else APPLICATION_DIR
+)
+def enable_touch_scrolling(scroll_area):
+    """启用 QScrollArea 的触屏拖动及惯性滚动"""
+    QScroller.grabGesture(
+        scroll_area.viewport(),
+        QScroller.ScrollerGestureType.TouchGesture,
+    )
+
+
+class _AutoHideScrollBars(QObject):
+    IDLE_TIMEOUT_MS = 900
+    COLLAPSED_EXTENT = 2
+    # 折叠后仅剩 2px 宽，原生浅灰滑块在白底上几乎不可见，
+    # 折叠态需换用更深的颜色保证可辨识度
+    COLLAPSED_HANDLE_COLOR = "#4B4B4B"
+    HIT_TOLERANCE = 3
+
+    def __init__(self, scroll_area):
+        super().__init__(scroll_area)
+        self._scroll_area = scroll_area
+        self._base_stylesheet = scroll_area.styleSheet()
+        self._viewport = scroll_area.viewport()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.IDLE_TIMEOUT_MS)
+        self._timer.timeout.connect(self._hide)
+        self._scrollbars = []
+        self._collapsed = True
+
+        self._viewport.setMouseTracking(True)
+        self._viewport.installEventFilter(self)
+        scroll_area.setMouseTracking(True)
+        scroll_area.installEventFilter(self)
+        watched_parents = [self._viewport, scroll_area]
+        for scrollbar, policy, orientation in (
+            (
+                scroll_area.verticalScrollBar(),
+                scroll_area.verticalScrollBarPolicy(),
+                Qt.Orientation.Vertical,
+            ),
+            (
+                scroll_area.horizontalScrollBar(),
+                scroll_area.horizontalScrollBarPolicy(),
+                Qt.Orientation.Horizontal,
+            ),
+        ):
+            scrollbar.setMouseTracking(True)
+            scrollbar.installEventFilter(self)
+            scrollbar.sliderPressed.connect(self._show)
+            scrollbar.sliderReleased.connect(self._schedule_hide)
+            scrollbar_parent = scrollbar.parentWidget()
+            if (
+                scrollbar_parent is not None
+                and scrollbar_parent not in watched_parents
+            ):
+                scrollbar_parent.setMouseTracking(True)
+                scrollbar_parent.installEventFilter(self)
+                watched_parents.append(scrollbar_parent)
+            if policy != Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+                object_name = "autoHideScrollBar{}".format(id(scrollbar))
+                scrollbar.setObjectName(object_name)
+                extent = (
+                    scrollbar.sizeHint().width()
+                    if orientation == Qt.Orientation.Vertical
+                    else scrollbar.sizeHint().height()
+                )
+                self._scrollbars.append(
+                    (scrollbar, orientation, max(1, extent), object_name)
+                )
+        self._apply_extents()
+
+    def _apply_extents(self):
+        rules = []
+        extents = []
+        for scrollbar, orientation, expanded_extent, object_name in self._scrollbars:
+            extent = (
+                expanded_extent
+                if not self._collapsed
+                else self.COLLAPSED_EXTENT
+            )
+            extents.append((scrollbar, orientation, extent, object_name))
+            if orientation == Qt.Orientation.Vertical:
+                direction = "vertical"
+                size_rule = "width: {}px;".format(extent)
+            else:
+                direction = "horizontal"
+                size_rule = "height: {}px;".format(extent)
+            selector = "QScrollBar#{}".format(object_name)
+            if self._collapsed:
+                # 仅给 handle 设颜色时，Qt 仍会用原生样式绘制整条滚动条，
+                # 因此必须同时清掉槽道与翻页区域背景，才会走自绘路径
+                rules.append(
+                    "{0}:{1} {{ {2} background: transparent; }}".format(
+                        selector,
+                        direction,
+                        size_rule,
+                    )
+                )
+                rules.append(
+                    "{0}::handle:{1} {{ background: {2}; border: none; border-radius: 0px; }}".format(
+                        selector,
+                        direction,
+                        self.COLLAPSED_HANDLE_COLOR,
+                    )
+                )
+                rules.append(
+                    "{0}::add-line:{1}, {0}::sub-line:{1} {{ {2}: 0px; background: transparent; }}".format(
+                        selector,
+                        direction,
+                        "height" if direction == "vertical" else "width",
+                    )
+                )
+                rules.append(
+                    "{0}::add-page:{1}, {0}::sub-page:{1} {{ background: transparent; }}".format(
+                        selector,
+                        direction
+                    )
+                )
+            else:
+                rules.append(
+                    "{}:{} {{ {} }}".format(selector, direction, size_rule)
+                )
+        if rules:
+            stylesheet = "\n".join(
+                item for item in (self._base_stylesheet, "\n".join(rules)) if item
+            )
+            self._scroll_area.setStyleSheet(stylesheet)
+            for scrollbar, orientation, extent, _object_name in extents:
+                container = scrollbar.parentWidget()
+                if orientation == Qt.Orientation.Vertical:
+                    container.setFixedWidth(extent)
+                else:
+                    container.setFixedHeight(extent)
+
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.Wheel:
+            if self._is_over_scrollbar(QCursor.pos()):
+                self._show()
+        elif event_type in (
+            QEvent.Type.Enter,
+            QEvent.Type.MouseMove,
+            QEvent.Type.MouseButtonPress,
+        ):
+            global_position = (
+                QCursor.pos()
+                if event_type == QEvent.Type.Enter
+                else event.globalPosition().toPoint()
+            )
+            if self._is_over_scrollbar(global_position):
+                self._show()
+        elif event_type == QEvent.Type.Leave:
+            self._schedule_hide()
+        return super().eventFilter(watched, event)
+
+    def _is_over_scrollbar(self, global_position):
+        position = self._scroll_area.mapFromGlobal(global_position)
+        for scrollbar, orientation, _extent, _object_name in self._scrollbars:
+            scrollbar_position = scrollbar.mapFrom(self._scroll_area, position)
+            hit_area = scrollbar.rect()
+            if orientation == Qt.Orientation.Vertical:
+                hit_area.adjust(-self.HIT_TOLERANCE, 0, self.HIT_TOLERANCE, 0)
+            else:
+                hit_area.adjust(0, -self.HIT_TOLERANCE, 0, self.HIT_TOLERANCE)
+            if hit_area.contains(scrollbar_position):
+                return True
+        return False
+
+    def _show(self, *_args):
+        self._timer.start()
+        if self._collapsed:
+            self._collapsed = False
+            self._apply_extents()
+
+    def _schedule_hide(self, *_args):
+        self._timer.start()
+
+    def _hide(self):
+        if not self._collapsed:
+            self._collapsed = True
+            self._apply_extents()
+
+
+def enable_auto_hide_scrollbars(scroll_area):
+    scroll_area._auto_hide_scrollbars = _AutoHideScrollBars(scroll_area)
+
+
+class _ClickDebouncer(QObject):
+    """短时间内忽略对同一按钮的重复点击，避免双击或按钮将消失时的重复操作"""
+
+    def __init__(self, application):
+        super().__init__(application)
+        self._last_button = None
+        self._last_time = 0.0
+        application.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonDblClick:
+            # QWidget 默认把双击转成按下，按钮会因此触发两次；直接吞掉整个双击
+            if self._resolve_button(watched) is not None:
+                return True
+        elif event_type == QEvent.Type.MouseButtonPress:
+            button = self._resolve_button(watched)
+            if button is not None:
+                now = time.monotonic()
+                if (
+                    button is self._last_button
+                    and (now - self._last_time) * 1000 < CLICK_DEBOUNCE_MS
+                ):
+                    return True
+                self._last_button = button
+                self._last_time = now
+        return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _resolve_button(watched):
+        widget = watched if isinstance(watched, QWidget) else None
+        while widget is not None:
+            if isinstance(widget, QAbstractButton):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+
+class _ContentWidthScrollArea(QScrollArea):
+    """QScrollArea 让内部 widget 仅水平跟随视口宽度，高度由 widget 自身决定
+
+    Qt 默认的 ``setWidgetResizable(True)`` 会在视口缩放时把内部 widget 强制
+    resize 到与视口同高，当内部是 QStackedWidget 且各页内容多少不同步时，
+    会把短页面也撑到视口高度，滚动条拖到底出现大片空白
+    该子类只对内部 widget 设置宽度，让其高度保持自己的 sizeHint，
+    这样滚动条总高度才会与实际内容高度一致
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._height_refresh = None
+
+    def setHeightRefreshCallback(self, callback):
+        """设置视口宽度变化后需要同步刷新内容高度的回调"""
+        self._height_refresh = callback
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        widget = self.widget()
+        if widget is not None:
+            # 仅同步宽度，高度交给 widget 自身的 sizePolicy / fixedSize
+            widget.setFixedWidth(self.viewport().width())
+            widget.updateGeometry()
+            # 等事件循环空闲时 layout 已根据新宽度重新算过，再刷新高度
+            if self._height_refresh is not None:
+                QTimer.singleShot(0, self._height_refresh)
+
+
+RESTART_REQUIRED_CONFIG_KEYS = (
+    "open_action",
+    "tray_click_action",
+    "tray_menu_action_order",
+    "tray_menu_visible_actions",
+)
+
+# 动画参数的界面元数据：标签、滑块范围、单位后缀、行说明
+ANIMATION_PARAMETER_UI = {
+    "scroll_start_delay": (
+        "首次滚动前停顿", 1, 5000, " ms",
+        "开始滚动前的等待时长，数值越大启动越慢",
+    ),
+    "scroll_step_interval": (
+        "滚动间隔", 1, 200, " ms",
+        "两步滚动之间的时间间隔，数值越小滚动越流畅",
+    ),
+    "scroll_step_size": (
+        "每次滚动幅度", 1, 30, " px",
+        "每一步滚动的距离，数值越大滚动越快",
+    ),
+    "scroll_end_pause": (
+        "滚动到末尾停留", 1, 5000, " ms",
+        "滚动到末尾后停留的时长",
+    ),
+    "restart_pause": (
+        "回到顶部后停留", 1, 5000, " ms",
+        "回到顶部后重新开始前的等待时长",
+    ),
+    "fade_interval": (
+        "淡入淡出间隔", 1, 200, " ms",
+        "淡入、淡出每一步之间的时间间隔",
+    ),
+    "fade_step": (
+        "淡入淡出步长", 1, 100, " %",
+        "每一步变化的不透明度，数值越大过渡越快",
+    ),
+    "seamless_start_delay": (
+        "首次滚动前停顿", 1, 5000, " ms",
+        "开始滚动前的等待时长，数值越大启动越慢",
+    ),
+    "seamless_step_interval": (
+        "滚动间隔", 1, 200, " ms",
+        "两步滚动之间的时间间隔，数值越小滚动越流畅",
+    ),
+    "seamless_step_size": (
+        "每次滚动幅度", 1, 30, " px",
+        "每一步滚动的距离，数值越大滚动越快",
+    ),
+    "seamless_loop_pause": (
+        "循环重置停顿", 0, 5000, " ms",
+        "一轮内容滚完后重置前的停顿",
+    ),
+    "seamless_loop_gap_permill": (
+        "循环间留空", 1, 300, " ‰",
+        "两轮内容之间的空白间距，数值越大间隔越明显",
+    ),
+}
+
+TITLE_THEME_PARAMETER_UI = {
+    "title_outline_opacity": (
+        "描边透明度", 0, 100, " %",
+        "数值越高，色块描边越接近主题颜色",
+    ),
+    "title_guide_line_width_permill": (
+        "标题引导线宽度", 1, 1000, " ‰",
+        "相对于显示器宽度设置标题右侧色块宽度",
+    ),
+}
+
+
+def compute_ui_scale(screen):
+    if screen is None:
+        return 1.0
+    resolution = screen.geometry()
+    if resolution.width() <= 0 or resolution.height() <= 0:
+        return 1.0
+    # Scale from both axes while respecting usable screen area; the clamp keeps
+    # compact displays legible and prevents oversized controls on 4K panels.
+    ratio = min(resolution.width() / REFERENCE_WIDTH, resolution.height() / REFERENCE_HEIGHT)
+    return max(MIN_UI_SCALE, min(MAX_UI_SCALE, ratio))
+
+
+def _target_screen():
+    return QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+
+
+def _font_glyph_icon(glyph, color, size):
+    """用 MDL2 字体单独绘制图标，避免与界面文字共用字体"""
+    size = max(1, round(size))
+    device_pixel_ratio = 2
+    pixmap = QPixmap(size * device_pixel_ratio, size * device_pixel_ratio)
+    pixmap.setDevicePixelRatio(device_pixel_ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    font = QFont("Segoe MDL2 Assets")
+    font.setPixelSize(max(1, round(size * 0.85)))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    painter.setFont(font)
+    painter.setPen(QColor(color))
+    painter.drawText(
+        QRectF(0, 0, size, size),
+        Qt.AlignmentFlag.AlignCenter,
+        glyph,
+    )
+    painter.end()
+    return QIcon(pixmap)
+
+
+class ShutdownBridge(QObject):
+    requested = Signal()
+
+
+class PageRequestBridge(QObject):
+    requested = Signal(str)
+
+
+class PressScaleEffect(QGraphicsEffect):
+    def __init__(self):
+        super().__init__()
+        self._press_scale = 1.0
+
+    @Property(float)
+    def pressScale(self):
+        return self._press_scale
+
+    @pressScale.setter
+    def pressScale(self, value):
+        self._press_scale = value
+        self.update()
+
+    def draw(self, painter):
+        offset = QPoint()
+        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, offset)
+        center = self.boundingRect().center()
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.translate(center)
+        painter.scale(self._press_scale, self._press_scale)
+        painter.translate(-center)
+        painter.drawPixmap(offset, pixmap)
+        painter.restore()
+
+
+class PressScaleController(QObject):
+    """按压反馈：鼠标靠按住时长，触屏靠最小可见时长补足"""
+
+    MIN_VISIBLE_PRESS_MS = 90
+
+    def __init__(self, widget):
+        super().__init__(widget)
+        self._effect = PressScaleEffect()
+        widget.setGraphicsEffect(self._effect)
+        self._effect.setEnabled(False)
+        self._animation = QPropertyAnimation(self._effect, b"pressScale", self)
+        self._animation.finished.connect(self._on_animation_finished)
+        self._press_clock = QElapsedTimer()
+        self._press_position = QPoint()
+        self._pressed = False
+        self._release_timer = QTimer(self)
+        self._release_timer.setSingleShot(True)
+        self._release_timer.timeout.connect(self._release)
+        widget.installEventFilter(self)
+
+    def _animate_to(self, scale, duration):
+        self._animation.stop()
+        self._effect.setEnabled(True)
+        self._animation.setStartValue(self._effect.pressScale)
+        self._animation.setEndValue(scale)
+        self._animation.setDuration(duration)
+        self._animation.start()
+
+    def _on_animation_finished(self):
+        if abs(self._effect.pressScale - 1.0) < 0.001:
+            self._effect.setEnabled(False)
+
+    def _notify_pressed(self, pressed):
+        """按压态开始/结束（含最小可见时长补足后）的回调"""
+
+    def _begin_press(self, position):
+        self._release_timer.stop()
+        self._press_clock.restart()
+        self._press_position = position
+        self._pressed = True
+        self._animate_to(0.97, 30)
+        self._notify_pressed(True)
+
+    def _release(self, duration=60):
+        self._pressed = False
+        self._animate_to(1.0, duration)
+        self._notify_pressed(False)
+
+    def _cancel_press(self):
+        self._release_timer.stop()
+        self._release(30)
+
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._begin_press(event.globalPosition().toPoint())
+        elif event_type == QEvent.Type.MouseButtonRelease:
+            if event.button() == Qt.MouseButton.LeftButton and self._pressed:
+                # 触屏点击的 press/release 间隔只有几毫秒，补足到可感知时长再回弹
+                remaining = self.MIN_VISIBLE_PRESS_MS - self._press_clock.elapsed()
+                if remaining > 0:
+                    self._pressed = False
+                    self._release_timer.start(remaining)
+                else:
+                    self._release()
+        elif event_type == QEvent.Type.MouseMove and self._pressed:
+            # 触屏合成的移动不算拖动，避免手指轻微滑动就吃掉点击反馈
+            real_mouse = event.source() == Qt.MouseEventSource.MouseEventNotSynthesized
+            moved = (
+                event.globalPosition().toPoint() - self._press_position
+            ).manhattanLength()
+            if real_mouse and moved >= QApplication.startDragDistance():
+                # 判定为拖动/滚动，撤销这次按压反馈
+                self._cancel_press()
+        return super().eventFilter(watched, event)
+
+
+class PageRevealOverlay(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._backdrop = QPixmap()
+        self._snapshot = QPixmap()
+        self._reveal_scale = 1.0
+        self._reveal_opacity = 1.0
+        self.hide()
+
+    def set_images(self, backdrop, snapshot):
+        self._backdrop = backdrop
+        self._snapshot = snapshot
+        self.update()
+
+    def clear_images(self):
+        self._backdrop = QPixmap()
+        self._snapshot = QPixmap()
+
+    @Property(float)
+    def revealScale(self):
+        return self._reveal_scale
+
+    @revealScale.setter
+    def revealScale(self, value):
+        self._reveal_scale = value
+        self.update()
+
+    @Property(float)
+    def revealOpacity(self):
+        return self._reveal_opacity
+
+    @revealOpacity.setter
+    def revealOpacity(self, value):
+        self._reveal_opacity = value
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if not self._backdrop.isNull():
+            painter.drawPixmap(0, 0, self._backdrop)
+        if self._snapshot.isNull():
+            painter.end()
+            return
+        painter.setOpacity(self._reveal_opacity)
+        center = QPointF(self.rect().center())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.translate(center)
+        painter.scale(self._reveal_scale, self._reveal_scale)
+        painter.translate(-center)
+        painter.drawPixmap(0, 0, self._snapshot)
+        painter.end()
+
+
+class InputGuard(QWidget):
+    """短时覆盖窗口的透明遮罩，只负责吞掉鼠标误触，不绘制任何内容"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+
+    def paintEvent(self, event):
+        pass
+
+
+class CaptionButton(QPushButton):
+    def __init__(self, glyph, object_name, parent=None):
+        super().__init__(glyph, parent)
+        self.setObjectName(object_name)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def apply_scale(self, scale, height):
+        self.setFixedSize(max(1, round(CAPTION_BUTTON_WIDTH * scale)), height)
+        font = QFont("Segoe MDL2 Assets")
+        font.setPixelSize(max(8, round(10 * scale)))
+        self.setFont(font)
+
+    def set_glyph(self, glyph):
+        self.setText(glyph)
+
+
+class TitleBar(QWidget):
+    """自绘标题栏：承载标题和最小化/最大化/关闭按钮"""
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent or window)
+        self.setObjectName("titleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._window = window
+        self._settings_mode = False
+
+        self._title = QLabel("仪表盘")
+        self._title.setObjectName("captionTitle")
+        self._title.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self._leading_area = QWidget()
+        self._leading_area.setObjectName("titleBarLeading")
+        self._leading_layout = QHBoxLayout(self._leading_area)
+        self._leading_layout.setContentsMargins(0, 0, 0, 0)
+        self._leading_layout.setSpacing(0)
+        self._back = CaptionButton("\uE72B", "settingsBackCaption")
+        self._back.clicked.connect(self._window._navigate_back)
+        self._back.hide()
+        self._leading_layout.addWidget(self._back)
+        self._leading_layout.addWidget(self._title, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._caption_title_spacer = QWidget(self)
+        self._caption_title_spacer.setFixedWidth(0)
+
+        self._minimize = CaptionButton("\uE921", "captionButton")
+        self._maximize = CaptionButton("\uE922", "captionButton")
+        self._close = CaptionButton("\uE8BB", "captionClose")
+        self._minimize.setToolTip("最小化")
+        self._maximize.setToolTip("最大化")
+        self._close.setToolTip("关闭")
+        self._minimize.clicked.connect(self._window.showMinimized)
+        self._maximize.clicked.connect(self._toggle_maximize)
+        self._close.clicked.connect(self._window.close)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._leading_area, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
+        layout.addWidget(self._minimize)
+        layout.addWidget(self._maximize)
+        layout.addWidget(self._close)
+        self._layout = layout
+
+        self.apply_scale(1.0)
+
+    def _toggle_maximize(self):
+        if self._window.isMaximized():
+            self._window.showNormal()
+        else:
+            self._window.showMaximized()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_offset = (
+                event.globalPosition().toPoint()
+                - self._window.frameGeometry().topLeft()
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            getattr(self, "_drag_offset", None) is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self._window.move(
+                event.globalPosition().toPoint() - self._drag_offset
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def apply_scale(self, scale):
+        height = max(24, round(CAPTION_HEIGHT * scale))
+        margin_x = max(4, round(12 * scale))
+
+        self.setFixedHeight(height)
+        self._layout.setContentsMargins(0 if self._settings_mode else margin_x, 0, 0, 0)
+        self._leading_layout.setSpacing(round(12 * scale))
+
+        title_font = QFont()
+        title_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        title_font.setPixelSize(max(9, round(12 * scale)))
+        self._title.setFont(title_font)
+
+        for button in (self._back, self._minimize, self._maximize, self._close):
+            button.apply_scale(scale, height)
+
+    def set_settings_mode(self, enabled, sidebar_width=None):
+        self._back.setVisible(enabled)
+        if enabled:
+            self._layout.setContentsMargins(0, 0, 0, 0)
+            if sidebar_width is not None:
+                self._leading_area.setFixedWidth(max(1, sidebar_width))
+            current_page = self._window._stack.currentWidget()
+            collapsed = bool(getattr(current_page, "_sidebar_collapsed", False))
+            if collapsed:
+                self._leading_layout.removeWidget(self._title)
+                self._layout.removeWidget(self._caption_title_spacer)
+                self._caption_title_spacer.setFixedWidth(
+                    round(24 * self._window._scale)
+                )
+                self._layout.insertWidget(
+                    self._layout.indexOf(self._leading_area) + 1,
+                    self._caption_title_spacer,
+                )
+                self._layout.insertWidget(
+                    self._layout.indexOf(self._caption_title_spacer) + 1,
+                    self._title,
+                    0,
+                    Qt.AlignmentFlag.AlignVCenter,
+                )
+            else:
+                self._layout.removeWidget(self._title)
+                self._layout.removeWidget(self._caption_title_spacer)
+                self._title.setParent(self._leading_area)
+                self._leading_layout.addWidget(
+                    self._title, 0, Qt.AlignmentFlag.AlignVCenter
+                )
+        else:
+            self._layout.removeWidget(self._title)
+            self._layout.removeWidget(self._caption_title_spacer)
+            self._title.setParent(self._leading_area)
+            self._leading_layout.addWidget(
+                self._title, 0, Qt.AlignmentFlag.AlignVCenter
+            )
+            self._leading_area.setMinimumWidth(0)
+            self._leading_area.setMaximumWidth(16777215)
+            self._layout.setContentsMargins(max(4, round(12 * self._window._scale)), 0, 0, 0)
+        self._settings_mode = enabled
+        self._position_overlay()
+
+    def _position_overlay(self):
+        self.setGeometry(
+            0, 0, self.parentWidget().width(), self.height()
+        )
+        self.raise_()
+
+    def set_maximized(self, maximized):
+        self._maximize.set_glyph("\uE923" if maximized else "\uE922")
+        self._maximize.setToolTip("还原" if maximized else "最大化")
+
+class WindowResizeHandler(QObject):
+    def __init__(self, window, shell):
+        super().__init__(window)
+        self._window = window
+        self._shell = shell
+        self._resize_start = None
+        self._cursor_override = False
+        QApplication.instance().installEventFilter(self)
+
+    def _resize_edges(self, position):
+        edges = Qt.Edges()
+        if position.x() < RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.LeftEdge
+        if position.x() >= self._shell.width() - RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.RightEdge
+        if position.y() < RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.TopEdge
+        if position.y() >= self._shell.height() - RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _is_caption_button(self, widget):
+        return any(
+            widget is button or button.isAncestorOf(widget)
+            for button in (
+                self._window._title_bar._back,
+                self._window._title_bar._minimize,
+                self._window._title_bar._maximize,
+                self._window._title_bar._close,
+            )
+        )
+
+    def _update_resize_cursor(self, edges):
+        if edges in (
+            Qt.Edge.LeftEdge | Qt.Edge.TopEdge,
+            Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
+        ):
+            cursor = Qt.CursorShape.SizeFDiagCursor
+        elif edges in (
+            Qt.Edge.RightEdge | Qt.Edge.TopEdge,
+            Qt.Edge.LeftEdge | Qt.Edge.BottomEdge,
+        ):
+            cursor = Qt.CursorShape.SizeBDiagCursor
+        elif edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge):
+            cursor = Qt.CursorShape.SizeHorCursor
+        elif edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge):
+            cursor = Qt.CursorShape.SizeVerCursor
+        else:
+            if self._cursor_override:
+                QApplication.restoreOverrideCursor()
+                self._cursor_override = False
+            return
+        if self._cursor_override:
+            QApplication.changeOverrideCursor(QCursor(cursor))
+        else:
+            QApplication.setOverrideCursor(QCursor(cursor))
+            self._cursor_override = True
+
+    def _resize_manually(self, position):
+        edges, start_position, start_geometry = self._resize_start
+        delta = position - start_position
+        left, top = start_geometry.left(), start_geometry.top()
+        right, bottom = start_geometry.right(), start_geometry.bottom()
+        minimum_width = self._window.minimumWidth()
+        minimum_height = self._window.minimumHeight()
+
+        if edges & Qt.Edge.LeftEdge:
+            left = min(left + delta.x(), right - minimum_width + 1)
+        elif edges & Qt.Edge.RightEdge:
+            right = max(right + delta.x(), left + minimum_width - 1)
+        if edges & Qt.Edge.TopEdge:
+            top = min(top + delta.y(), bottom - minimum_height + 1)
+        elif edges & Qt.Edge.BottomEdge:
+            bottom = max(bottom + delta.y(), top + minimum_height - 1)
+
+        self._window.setGeometry(QRect(QPoint(left, top), QPoint(right, bottom)))
+
+    def eventFilter(self, watched, event):
+        if not isinstance(watched, QWidget) or watched.window() is not self._window:
+            return super().eventFilter(watched, event)
+
+        if (
+            watched is self._window._stack
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._window._position_title_bar()
+
+        if (
+            watched is self._window.home_exit_button.parentWidget()
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._window._position_home_exit()
+
+        if event.type() == QEvent.Type.Leave:
+            if not self._shell.rect().contains(
+                self._shell.mapFromGlobal(QCursor.pos())
+            ):
+                self._update_resize_cursor(Qt.Edges())
+            return super().eventFilter(watched, event)
+
+        if event.type() not in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseMove,
+        ):
+            return super().eventFilter(watched, event)
+
+        position = self._shell.mapFromGlobal(event.globalPosition().toPoint())
+        edges = self._resize_edges(position)
+        if self._is_caption_button(watched):
+            edges = Qt.Edges()
+        if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and edges
+            and not (self._window.isMaximized() or self._window.isFullScreen())
+        ):
+            self._resize_start = (
+                edges,
+                event.globalPosition().toPoint(),
+                self._window.frameGeometry(),
+            )
+            event.accept()
+            return True
+
+        if (
+            event.type() == QEvent.Type.MouseMove
+            and self._resize_start is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self._resize_manually(event.globalPosition().toPoint())
+            event.accept()
+            return True
+
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._resize_start is not None
+        ):
+            self._resize_start = None
+            event.accept()
+            return True
+
+        if event.type() == QEvent.Type.MouseMove and self._resize_start is None:
+            if self._window.isMaximized() or self._window.isFullScreen():
+                self._update_resize_cursor(Qt.Edges())
+            else:
+                self._update_resize_cursor(edges)
+        return super().eventFilter(watched, event)
+
+
+def _paint_pixel_border(
+    widget,
+    painter,
+    color,
+    border_width,
+    *,
+    left_border=True,
+    right_border=True,
+    force_single_pixel=False,
+):
+    dpr = widget.devicePixelRatioF()
+    if dpr <= 0:
+        return None
+    # Keep the outer edge on the widget's actual logical boundary. Rounding
+    # width * DPR and converting it back can place the far edge fractionally
+    # outside the widget, where Qt clips away its last physical pixel.
+    width = float(widget.width())
+    height = float(widget.height())
+    thickness_px = 1 if force_single_pixel else max(1, int(border_width * dpr + 0.5))
+    thickness = thickness_px / dpr
+    if width <= 0 or height <= 0 or width <= 2 * thickness or height <= 2 * thickness:
+        return None
+
+    painter.fillRect(QRectF(0, 0, width, thickness), color)
+    painter.fillRect(
+        QRectF(0, height - thickness, width, thickness),
+        color,
+    )
+    if left_border:
+        painter.fillRect(
+            QRectF(
+                0,
+                thickness,
+                thickness,
+                height - 2 * thickness,
+            ),
+            color,
+        )
+    if right_border:
+        painter.fillRect(
+            QRectF(
+                width - thickness,
+                thickness,
+                thickness,
+                height - 2 * thickness,
+            ),
+            color,
+        )
+    return thickness
+
+
+class SearchLineEdit(QLineEdit):
+    BORDER_WIDTH = 2
+    MAX_WIDTH = 520
+
+    def configure_responsive(self, scale=1.0):
+        self.setMinimumWidth(0)
+        limit = round(self.MAX_WIDTH * scale)
+        self.setMaximumWidth(limit)
+        self.setFixedHeight(self.fontMetrics().height() + round(12 * scale))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.set_border_width(self.BORDER_WIDTH * scale)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._border_width = self.BORDER_WIDTH
+
+    def set_border_width(self, width):
+        width = max(1, round(width))
+        if width != self._border_width:
+            self._border_width = width
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Paint the outline as one surface. The left extension is only used
+        # for the animated reveal; the editor always owns its right edge.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        border = _paint_pixel_border(self, painter, QColor(ACCENT), self._border_width)
+        if border is None:
+            painter.end()
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._draw_magnifier(painter, border)
+        painter.end()
+
+    def _draw_magnifier(self, painter, border):
+        height = self.height()
+        diameter = max(7.0, height * 0.24)
+        handle = diameter * 0.9
+        margin = max(4.0, height * 0.19)
+        center_x = self.width() - border - margin - handle * 0.4 - diameter / 2
+        center_y = height / 2 - handle * 0.3
+        pen = QPen(QColor("#6e6a72"))
+        pen.setWidthF(max(0.8, height * 0.035))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(
+            QRectF(
+                center_x - diameter / 2,
+                center_y - diameter / 2,
+                diameter,
+                diameter,
+            )
+        )
+        diagonal = 0.70710678
+        offset = diameter / 2 * diagonal
+        start = QPointF(center_x - offset, center_y + offset)
+        end = QPointF(start.x() - handle * diagonal, start.y() + handle * diagonal)
+        painter.drawLine(start, end)
+
+
+class GlobalSearchPopup(QListWidget):
+    activated = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setObjectName("globalSearchResults")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setMouseTracking(True)
+        self.itemClicked.connect(self._activate_item)
+        self.itemActivated.connect(self._activate_item)
+        self._source = None
+        self._row_height = 40
+        self._icon_size = 20
+
+    def show_for(self, source, entries, scale):
+        self._source = source
+        self._row_height = max(32, round(42 * scale))
+        self._icon_size = max(16, round(20 * scale))
+        self.setIconSize(QSize(self._icon_size, self._icon_size))
+        self.setStyleSheet(
+            f"""
+            QListWidget#globalSearchResults {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                border-radius: 0px;
+                padding: 0px;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(10, round(14 * scale))}px;
+            }}
+            QListWidget#globalSearchResults::item {{
+                padding: 0px {max(6, round(10 * scale))}px;
+                border: none;
+            }}
+            QListWidget#globalSearchResults::item:hover {{
+                background: #e4e4e4;
+            }}
+            QListWidget#globalSearchResults::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            QListWidget#globalSearchResults::item:disabled {{
+                color: #777777;
+            }}
+            """
+        )
+        self.clear()
+        for entry in entries:
+            if entry is None:
+                separator = QListWidgetItem()
+                separator.setFlags(Qt.ItemFlag.NoItemFlags)
+                separator.setSizeHint(
+                    QSize(source.width(), max(7, round(9 * scale)))
+                )
+                self.addItem(separator)
+                line_host = QWidget(self)
+                line_host.setAttribute(
+                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+                )
+                line_layout = QHBoxLayout(line_host)
+                margin_x = max(6, round(10 * scale))
+                margin_y = max(3, round(4 * scale))
+                line_layout.setContentsMargins(
+                    margin_x, margin_y, margin_x, margin_y
+                )
+                line_layout.setSpacing(0)
+                line = QFrame(line_host)
+                line.setFixedHeight(max(1, round(scale)))
+                line.setStyleSheet("background: #cdcdcd; border: none;")
+                line_layout.addWidget(line)
+                self.setItemWidget(separator, line_host)
+                continue
+            item = QListWidgetItem(
+                _font_glyph_icon(entry["glyph"], "#25252a", self._icon_size),
+                entry["title"],
+            )
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            item.setToolTip(entry["description"])
+            item.setSizeHint(QSize(source.width(), self._row_height))
+            self.addItem(item)
+        if not entries:
+            item = QListWidgetItem("未找到匹配的结果")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            item.setSizeHint(QSize(source.width(), self._row_height))
+            self.addItem(item)
+
+        visible_rows = max(1, min(7, self.count()))
+        width = max(160, source.width())
+        height = sum(
+            self.item(row).sizeHint().height() for row in range(visible_rows)
+        ) + 2
+        self.setFixedSize(width, height)
+        position = source.mapToGlobal(QPoint(0, source.height()))
+        screen = QApplication.screenAt(position) or source.window().screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            source_top = source.mapToGlobal(QPoint(0, 0)).y()
+            if position.y() + height > available.bottom() + 1:
+                above = source_top - height
+                if above >= available.top():
+                    position.setY(above)
+            position.setX(
+                max(
+                    available.left(),
+                    min(position.x(), available.right() - width + 1),
+                )
+            )
+        self.move(position)
+        self.show()
+        self.raise_()
+
+    def activate_current(self):
+        self._activate_item(self.currentItem())
+
+    def _activate_item(self, item):
+        if item is None:
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if entry is not None:
+            self.activated.emit(entry)
+
+
+class GlobalSearchController(QObject):
+    def __init__(self, dashboard, sources):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self.sources = tuple(sources)
+        self.popup = GlobalSearchPopup(dashboard)
+        self.popup.activated.connect(self._activate)
+        self._active_source = None
+        self._ime_composing = False
+        for source in self.sources:
+            source.installEventFilter(self)
+            source.textChanged.connect(self._text_changed)
+
+    def register_source(self, source):
+        if source in self.sources:
+            return
+        self.sources = self.sources + (source,)
+        source.installEventFilter(self)
+        source.textChanged.connect(self._text_changed)
+
+    def _text_changed(self, _text):
+        self._update(self.sender())
+
+    def _update(self, source):
+        if source not in self.sources:
+            return
+        self._active_source = source
+        for other in self.sources:
+            if other is source:
+                continue
+            blocked = other.blockSignals(True)
+            other.setText(source.text())
+            other.blockSignals(blocked)
+
+        query = source.text().strip().casefold()
+        if not query:
+            self.popup.hide()
+            return
+        terms = query.split()
+        ranked = []
+        for order, entry in enumerate(self.dashboard._global_search_entries()):
+            title = entry["title"].casefold()
+            haystack = " ".join(
+                (entry["title"], entry["description"])
+            ).casefold()
+            if not all(term in haystack for term in terms):
+                continue
+            target = entry["target"]
+            if target[0] in ("home", "component"):
+                group = 0
+            elif target[2] is None:
+                group = 1
+            else:
+                group = 2
+            if title == query:
+                rank = 0
+            elif title.startswith(query):
+                rank = 1
+            elif query in title:
+                rank = 2
+            else:
+                rank = 3
+            ranked.append((group, rank, order, entry))
+        ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+        results = []
+        previous_group = None
+        for group, _rank, _order, entry in ranked:
+            if previous_group is not None and group != previous_group:
+                results.append(None)
+            results.append(entry)
+            previous_group = group
+        self.popup.show_for(source, results, self.dashboard._scale)
+
+    def refresh(self):
+        if self.popup.isVisible() and self._active_source is not None:
+            self._update(self._active_source)
+
+    def eventFilter(self, watched, event):
+        if watched in self.sources:
+            if event.type() == QEvent.Type.InputMethod:
+                self._ime_composing = bool(event.preeditString())
+        if self.popup.isVisible():
+            if event.type() == QEvent.Type.ApplicationDeactivate:
+                self.popup.hide()
+            elif event.type() == QEvent.Type.WindowActivate and isinstance(
+                watched, QWidget
+            ):
+                if watched.window() not in (self.dashboard, self.popup):
+                    self.popup.hide()
+            elif (
+                watched is self.dashboard
+                and event.type() == QEvent.Type.WindowDeactivate
+            ):
+                active_window = QApplication.activeWindow()
+                if active_window is not None and active_window is not self.popup:
+                    self.popup.hide()
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                widget = watched if isinstance(watched, QWidget) else None
+                inside_popup = (
+                    widget is not None
+                    and (widget is self.popup or self.popup.isAncestorOf(widget))
+                ) or self.popup.frameGeometry().contains(QCursor.pos())
+                if not inside_popup:
+                    self.popup.hide()
+            elif watched is self.dashboard and event.type() in (
+                QEvent.Type.Move,
+                QEvent.Type.Resize,
+                QEvent.Type.Hide,
+            ):
+                self.popup.hide()
+        if watched in self.sources:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                if watched.text().strip() and not self.popup.isVisible():
+                    self._update(watched)
+        return super().eventFilter(watched, event)
+
+    def _activate(self, entry):
+        self.popup.hide()
+        self.dashboard._activate_search_entry(entry)
+
+
+def _interpolate_color(start, end, progress):
+    """线性插值两个 QColor"""
+    return QColor(
+        int(start.red() + (end.red() - start.red()) * progress),
+        int(start.green() + (end.green() - start.green()) * progress),
+        int(start.blue() + (end.blue() - start.blue()) * progress),
+    )
+
+
+class TouchComboBoxItemDelegate(QStyledItemDelegate):
+    """Paint combo-box items without the keyboard focus rectangle."""
+
+    def paint(self, painter, option, index):
+        option = QStyleOptionViewItem(option)
+        option.state &= ~QStyle.StateFlag.State_HasFocus
+        super().paint(painter, option, index)
+
+
+class SettingsComboBox(QComboBox):
+    BORDER_WIDTH = 2
+    BACKGROUND = QColor("#ffffff")
+    NORMAL_BORDER_COLOR = QColor("#c8c8c8")
+    HOVER_BORDER_COLOR = QColor("#9a9a9a")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._border_width = self.BORDER_WIDTH
+        self._hover_progress = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
+        self._hover_animation.setDuration(180)
+        self._popup_animation = None
+        self._text_padding = 10
+        self._arrow_width = 26
+        self._arrow_font = QFont("Segoe MDL2 Assets")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setStyleSheet(
+            """
+            QComboBox {
+                background: transparent;
+                border: none;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 0px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                width: 0px;
+                height: 0px;
+            }
+            """
+        )
+        self.view().setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.apply_scale(1.0)
+
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.update()
+
+    def apply_scale(self, scale):
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        self._text_padding = max(6, round(10 * scale))
+        self._arrow_width = max(20, round(26 * scale))
+        self._arrow_font.setPixelSize(max(8, round(12 * scale)))
+        font = QFont(self.font())
+        font.setPixelSize(max(10, round(16 * scale)))
+        self.setFont(font)
+        self.view().setFont(font)
+        self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
+        self.view().setStyleSheet(
+            f"""
+            QAbstractItemView {{
+                background: #e8e8e8;
+                color: #242328;
+                border: 1px solid #9a9a9a;
+                padding: 2px 0px;
+                selection-background-color: {ACCENT};
+                selection-color: #ffffff;
+            }}
+            QAbstractItemView::item {{
+                min-height: {max(24, round(34 * scale))}px;
+                padding: 0px {max(6, round(10 * scale))}px;
+                border: none;
+            }}
+            QAbstractItemView::item:selected {{
+                background: {ACCENT};
+                color: #ffffff;
+                border: none;
+            }}
+            QAbstractItemView::item:focus {{
+                border: none;
+                outline: none;
+            }}
+            """
+        )
+        self.update()
+
+    def enterEvent(self, event):
+        if self.isEnabled():
+            self._hover_animation.stop()
+            self._hover_animation.setStartValue(self._hover_progress)
+            self._hover_animation.setEndValue(1.0)
+            self._hover_animation.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(0.0)
+        self._hover_animation.start()
+        super().leaveEvent(event)
+
+    def showPopup(self):
+        super().showPopup()
+        popup = self.view().window()
+        final_geometry = popup.geometry()
+        if final_geometry.height() <= 1:
+            self._restore_popup_scrollbar()
+            return
+
+        combo_top = self.mapToGlobal(QPoint(0, 0)).y()
+        start_geometry = QRect(final_geometry)
+        start_geometry.setHeight(1)
+        if final_geometry.bottom() <= combo_top:
+            start_geometry.moveTop(final_geometry.bottom())
+
+        if self._popup_animation is not None:
+            self._popup_animation.stop()
+        # 滑动展开期间隐藏滚动条，避免滚动条在动画中途闪现或挤压选项宽度
+        self.view().setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        # Short popups are prone to geometry/layout feedback during a two-stage
+        # animation (especially when the view's size hint or scrollbar changes).
+        # Use one animation for them to avoid the visible micro-rebound.
+        if final_geometry.height() <= 160:
+            self._popup_animation = QPropertyAnimation(popup, b"geometry", self)
+            self._popup_animation.setDuration(105)
+            self._popup_animation.setStartValue(start_geometry)
+            self._popup_animation.setEndValue(final_geometry)
+            self._popup_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        else:
+            intermediate_geometry = QRect(start_geometry)
+            intermediate_geometry.setHeight(max(1, round(final_geometry.height() * 0.72)))
+            self._popup_animation = QSequentialAnimationGroup(self)
+            fast = QPropertyAnimation(popup, b"geometry", self._popup_animation)
+            fast.setDuration(55)
+            fast.setStartValue(start_geometry)
+            fast.setEndValue(intermediate_geometry)
+            fast.setEasingCurve(QEasingCurve.Type.OutCubic)
+            slow = QPropertyAnimation(popup, b"geometry", self._popup_animation)
+            slow.setDuration(150)
+            slow.setStartValue(intermediate_geometry)
+            slow.setEndValue(final_geometry)
+            slow.setEasingCurve(QEasingCurve.Type.OutQuart)
+            self._popup_animation.addAnimation(fast)
+            self._popup_animation.addAnimation(slow)
+
+        self._popup_animation.finished.connect(self._restore_popup_scrollbar)
+        self._popup_animation.start()
+
+    def _restore_popup_scrollbar(self):
+        """展开动画结束后恢复按需显示的滚动条。"""
+        self.view().setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+    def hidePopup(self):
+        super().hidePopup()
+        self._restore_popup_scrollbar()
+
+    def paintEvent(self, event):
+        border_color = _interpolate_color(
+            self.NORMAL_BORDER_COLOR, self.HOVER_BORDER_COLOR, self._hover_progress
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(self.rect(), self.BACKGROUND)
+        border = _paint_pixel_border(self, painter, border_color, self._border_width)
+        if border is None:
+            border = 0.0
+
+        text_left = border + self._text_padding
+        text_right = self.width() - border - self._arrow_width
+        text_rect = QRectF(
+            text_left, 0, max(0.0, text_right - text_left), self.height()
+        )
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(self.font())
+        painter.setPen(QColor("#242328" if self.isEnabled() else "#8a8a8a"))
+        text = self.fontMetrics().elidedText(
+            self.currentText(), Qt.TextElideMode.ElideRight, int(text_rect.width())
+        )
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            text,
+        )
+
+        arrow_rect = QRectF(text_right, 0, self._arrow_width, self.height())
+        painter.setFont(self._arrow_font)
+        painter.setPen(QColor("#5f5f5f" if self.isEnabled() else "#a0a0a0"))
+        painter.drawText(arrow_rect, Qt.AlignmentFlag.AlignCenter, "\uE70D")
+        painter.end()
+
+
+class SettingsLineEdit(QLineEdit):
+    # 文本框边框与下拉选择框保持同一宽度
+    BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
+    NORMAL_BORDER_COLOR = SettingsComboBox.NORMAL_BORDER_COLOR
+    HOVER_BORDER_COLOR = SettingsComboBox.HOVER_BORDER_COLOR
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._border_width = self.BORDER_WIDTH
+        self._hover_progress = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
+        self._hover_animation.setDuration(180)
+        self.setStyleSheet("QLineEdit { background: #ffffff; border: none; }")
+
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.update()
+
+    def _border_color(self):
+        return _interpolate_color(
+            self.NORMAL_BORDER_COLOR,
+            self.HOVER_BORDER_COLOR,
+            self._hover_progress,
+        )
+
+    def set_border_width(self, width):
+        # `width` is already scaled by the caller. Preserve it here; subtracting
+        # a pixel made every settings line edit thinner than its configured size.
+        self._border_width = max(1, round(width))
+        self.update()
+
+    def apply_scale(self, scale):
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(max(10, round(14 * scale)))
+        self.setFont(font)
+        self.setFixedHeight(max(28, round(36 * scale)))
+        self.setStyleSheet(
+            "QLineEdit {{ background: #ffffff; border: none; "
+            "padding: 0px {}px; }}".format(max(5, round(8 * scale)))
+        )
+        self.update()
+
+    def enterEvent(self, event):
+        if self.isEnabled():
+            self._hover_animation.stop()
+            self._hover_animation.setStartValue(self._hover_progress)
+            self._hover_animation.setEndValue(1.0)
+            self._hover_animation.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(0.0)
+        self._hover_animation.start()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(
+            self,
+            painter,
+            self._border_color(),
+            self._border_width,
+            left_border=True,
+            right_border=True,
+        )
+        painter.end()
+
+
+class LongTextEdit(QPlainTextEdit):
+    """A full-width, wrapping text editor that grows to fit its document."""
+
+    BORDER_WIDTH = SettingsLineEdit.BORDER_WIDTH
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._scale = 1.0
+        self._border_width = self.BORDER_WIDTH
+        self._text_padding = max(6, round(8 * self._scale))
+        self._height_update_pending = False
+        self.setObjectName("longTextEdit")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        self.document().documentLayout().documentSizeChanged.connect(
+            self._queue_height_update
+        )
+        self.textChanged.connect(self._queue_height_update)
+        self.apply_scale(1.0)
+        if text:
+            self.setPlainText(str(text))
+        self._queue_height_update()
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(max(10, round(14 * scale)))
+        self.setFont(font)
+        self.document().setDocumentMargin(max(2, round(5 * scale)))
+        self._text_padding = max(6, round(8 * scale))
+        self.setViewportMargins(
+            self._text_padding,
+            self._text_padding,
+            self._text_padding,
+            self._text_padding,
+        )
+        self.setStyleSheet(
+            "QPlainTextEdit#longTextEdit {{ background: #ffffff; "
+            "color: #242328; border: {}px solid {}; }}"
+            "QPlainTextEdit#longTextEdit:hover {{ border-color: {}; }}".format(
+                self._border_width,
+                SettingsLineEdit.NORMAL_BORDER_COLOR.name(),
+                SettingsLineEdit.HOVER_BORDER_COLOR.name(),
+            )
+        )
+        self._queue_height_update()
+
+    def _minimum_document_height(self):
+        margins = self.contentsMargins()
+        return (
+            self.fontMetrics().lineSpacing() * 3
+            + self.document().documentMargin() * 2
+            + self._border_width * 2
+            + self._text_padding * 2
+            + margins.top()
+            + margins.bottom()
+        )
+
+    def _document_content_height(self):
+        height = 0.0
+        block = self.document().begin()
+        while block.isValid():
+            layout = block.layout()
+            block_height = sum(
+                layout.lineAt(index).height()
+                for index in range(layout.lineCount())
+            )
+            height += max(block_height, self.fontMetrics().lineSpacing())
+            block = block.next()
+        return height
+
+    def _queue_height_update(self, *_args):
+        if self._height_update_pending:
+            return
+        self._height_update_pending = True
+        QTimer.singleShot(0, self._update_height)
+
+    def _update_height(self):
+        self._height_update_pending = False
+        if not self.isVisible() and self.width() <= 0:
+            return
+        document_height = self._document_content_height()
+        margins = self.contentsMargins()
+        height = max(
+            self._minimum_document_height(),
+            round(document_height)
+            + self._border_width * 2
+            + self._text_padding * 2
+            + margins.top()
+            + margins.bottom(),
+        )
+        if self.height() != height:
+            self.setFixedHeight(height)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._queue_height_update()
+
+class AnimatedActionMenu(QMenu):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._popup_animation = QPropertyAnimation(self, b"geometry", self)
+        self._popup_animation.setDuration(105)
+        self._popup_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def popup(self, position, action=None):
+        self._popup_animation.stop()
+        super().popup(position, action)
+        final_geometry = self.geometry()
+        if final_geometry.height() <= 1:
+            return
+        start_geometry = QRect(final_geometry)
+        start_geometry.setHeight(1)
+        start_geometry.moveTop(final_geometry.bottom())
+        self._popup_animation.setStartValue(start_geometry)
+        self._popup_animation.setEndValue(final_geometry)
+        self._popup_animation.start()
+
+
+class SettingsColorButton(QPushButton):
+    colorChanged = Signal(str)
+    BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
+
+    def __init__(self, color="#000000", parent=None):
+        super().__init__(parent)
+        parsed = QColor(color)
+        self._color = parsed if parsed.isValid() else QColor("#000000")
+        self._scale = 1.0
+        self._border_width = self.BORDER_WIDTH
+        self._hover_progress = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
+        self._hover_animation.setDuration(180)
+        self.clicked.connect(self._choose_color)
+        self._refresh()
+
+    def color(self):
+        return self._color.name().upper()
+
+    def setColor(self, color):
+        # QColor 的 str() 在 PySide6 中是 "QColor.fromRgbF(...)"，无法被
+        # QColor(str) 解析，因此对象需直接复制，只有字符串才走文本解析
+        parsed = QColor(color) if isinstance(color, QColor) else QColor(str(color))
+        if parsed.isValid() and parsed != self._color:
+            self._color = parsed
+            self._refresh()
+            self.colorChanged.emit(self.color())
+
+    def _refresh(self):
+        size = max(14, round(18 * self._scale))
+        swatch = QPixmap(size, size)
+        swatch.fill(self._color)
+        painter = QPainter(swatch)
+        painter.setPen(QColor("#b8b8b8"))
+        painter.drawRect(0, 0, size - 1, size - 1)
+        painter.end()
+        self.setIcon(QIcon(swatch))
+        self.setIconSize(QSize(size, size))
+        self.setText(self.color())
+        self.setFixedSize(round(260 * self._scale), round(32 * self._scale))
+        self.setStyleSheet("""
+            QPushButton { background: #ffffff; color: #242328;
+                border: none; border-radius: 0px;
+                text-align: left; padding: 0px 9px; }
+            QPushButton:hover { background: #f7f7f7; }
+            QPushButton:pressed { background: #eeeeee; }
+        """)
+
+    def _choose_color(self):
+        dashboard = self.window()
+        if not hasattr(dashboard, "show_color_picker"):
+            raise RuntimeError("颜色选择器需要由现代仪表盘弹窗承载")
+        dashboard.show_color_picker(self._color, self.setColor)
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        self._refresh()
+
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.update()
+
+    def enterEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(1.0)
+        self._hover_animation.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(0.0)
+        self._hover_animation.start()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        border_color = _interpolate_color(
+            SettingsComboBox.NORMAL_BORDER_COLOR,
+            SettingsComboBox.HOVER_BORDER_COLOR,
+            self._hover_progress,
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(self, painter, border_color, self._border_width)
+        painter.end()
+
+
+class DashboardColorButton(QPushButton):
+    """Flat color action button with search-style hover border and press feedback."""
+
+    DEFAULT_COLOR = QColor("#C8C8C8")
+    BORDER_WIDTH = SearchLineEdit.BORDER_WIDTH
+
+    def __init__(
+        self, text="", color="#C8C8C8", parent=None, *,
+        disabled_color=None, disabled_text_color=None, customizable_color=True
+    ):
+        super().__init__(text, parent)
+        self._color = QColor(color)
+        if not self._color.isValid():
+            self._color = QColor(self.DEFAULT_COLOR)
+        self._disabled_color = (
+            QColor(disabled_color) if disabled_color is not None else None
+        )
+        self._disabled_text_color = disabled_text_color
+        self._customizable_color = customizable_color
+        self._hover_progress = 0.0
+        self._press_progress = 0.0
+        self._border_width = self.BORDER_WIDTH
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_scale(1.0)
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress", self)
+        self._hover_animation.setDuration(180)
+        self._press_animation = QPropertyAnimation(self, b"pressProgress", self)
+        self._press_animation.setDuration(20)
+
+    def color(self):
+        return self._color.name().upper()
+
+    def setColor(self, color):
+        parsed = QColor(color) if isinstance(color, QColor) else QColor(str(color))
+        if parsed.isValid() and parsed != self._color:
+            self._color = parsed
+            self.update()
+
+    def apply_scale(self, scale):
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        self.setMinimumHeight(
+            max(round(28 * scale), self.fontMetrics().height() + round(12 * scale))
+        )
+        self.setMinimumWidth(
+            max(1, self.fontMetrics().horizontalAdvance(self.text()) + round(20 * scale))
+        )
+
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.update()
+
+    @Property(float)
+    def pressProgress(self):
+        return self._press_progress
+
+    @pressProgress.setter
+    def pressProgress(self, value):
+        self._press_progress = value
+        self.update()
+
+    def enterEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(1.0)
+        self._hover_animation.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(0.0)
+        self._hover_animation.start()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_animation.stop()
+            self._press_animation.setDuration(20)
+            self._press_animation.setStartValue(self._press_progress)
+            self._press_animation.setEndValue(1.0)
+            self._press_animation.start()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_animation.stop()
+            self._press_animation.setDuration(80)
+            self._press_animation.setStartValue(self._press_progress)
+            self._press_animation.setEndValue(0.0)
+            self._press_animation.start()
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        if not self._customizable_color:
+            event.ignore()
+            return
+        menu = QMenu(self)
+        choose_color = menu.addAction("自定义颜色")
+        if menu.exec(event.globalPos()) is choose_color:
+            dashboard = self.window()
+            if not hasattr(dashboard, "show_color_picker"):
+                raise RuntimeError("颜色选择器需要由现代仪表盘弹窗承载")
+            dashboard.show_color_picker(self._color, self.setColor)
+        event.accept()
+
+    def paintEvent(self, _event):
+        pressed_color = QColor(self._color)
+        hue, saturation, value, alpha = pressed_color.getHsv()
+        pressed_color = QColor.fromHsv(
+            hue, saturation, max(0, value - 18), alpha
+        )
+        background = _interpolate_color(
+            self._color, pressed_color, self._press_progress
+        )
+        if not self.isEnabled() and self._disabled_color is not None:
+            background = QColor(self._disabled_color)
+        border_color = _interpolate_color(
+            self._color.darker(115),
+            self._color.darker(130),
+            self._hover_progress * (1.0 - self._press_progress),
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(self.rect(), background)
+        if self.isEnabled() and self._hover_progress > 0 and self._press_progress < 1:
+            _paint_pixel_border(self, painter, border_color, self._border_width)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(self.font())
+        text_color = "#242328" if background.lightness() >= 128 else "#ffffff"
+        if not self.isEnabled() and self._disabled_text_color is not None:
+            text_color = self._disabled_text_color
+        elif not self.isEnabled():
+            text_color = "#777777"
+        painter.setPen(QColor(text_color))
+        icon = self.icon()
+        if not icon.isNull():
+            icon_size = self.iconSize()
+            if icon_size.width() <= 0 or icon_size.height() <= 0:
+                icon_size = QSize(16, 16)
+            if self.text():
+                icon_rect = QRect(
+                    8,
+                    (self.height() - icon_size.height()) // 2,
+                    icon_size.width(),
+                    icon_size.height(),
+                )
+                text_rect = self.rect().adjusted(
+                    icon_rect.right() + 6, 0, -8, 0
+                )
+                alignment = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            else:
+                icon_rect = QRect(
+                    (self.width() - icon_size.width()) // 2,
+                    (self.height() - icon_size.height()) // 2,
+                    icon_size.width(),
+                    icon_size.height(),
+                )
+                text_rect = QRect()
+                alignment = Qt.AlignmentFlag.AlignCenter
+            icon.paint(
+                painter,
+                icon_rect,
+                Qt.AlignmentFlag.AlignCenter,
+                QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled,
+                QIcon.State.Off,
+            )
+        else:
+            text_rect = self.rect().adjusted(8, 0, -8, 0)
+            alignment = Qt.AlignmentFlag.AlignCenter
+        painter.drawText(text_rect, alignment, self.text())
+        painter.end()
+
+
+class DashboardPopupLayer(QWidget):
+    """In-window modal host for a primary popup and centered detail pages."""
+
+    closed = Signal()
+
+    def __init__(
+        self, dashboard, title, entries=None, description="", custom_content=None
+    ):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self._pages = []
+        self._shade_opacity = 0.0
+        self._closing_popup = False
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._scale = max(0.9, getattr(dashboard, "_scale", 1.0))
+
+        self.panel = QWidget(self)
+        self.panel.setObjectName("dashboardPopupPanel")
+        self.panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        panel_layout = QVBoxLayout(self.panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(0)
+
+        header = QWidget(self.panel)
+        header.setObjectName("dashboardPopupHeader")
+        header_layout = QHBoxLayout(header)
+        scale = self._scale
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(0)
+        header.setFixedHeight(max(40, round(46 * scale)))
+        self.back_button = CaptionButton("\uE72B", "dashboardPopupBack", header)
+        self.back_button.apply_scale(scale, header.height())
+        self.back_button.setMinimumWidth(0)
+        self.back_button.setMaximumWidth(16777215)
+        self.back_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.setAccessibleName("返回")
+        self.back_button.setToolTip("返回")
+        self.back_button.clicked.connect(self._handle_back_clicked)
+        header_layout.addWidget(self.back_button)
+        panel_layout.addWidget(header)
+
+        self.stack = QStackedWidget(self.panel)
+        self.stack.setObjectName("dashboardPopupStack")
+        panel_layout.addWidget(self.stack, 1)
+        self.setStyleSheet(
+            f"""
+            QWidget#dashboardPopupPanel {{
+                background: #ffffff;
+                border: 1px solid #a0a0a0;
+            }}
+            QWidget#dashboardPopupHeader {{
+                background: #ffffff;
+            }}
+            QPushButton#dashboardPopupBack {{
+                background: #ffffff;
+                color: #242328;
+                border: none;
+                text-align: left;
+                padding-left: {round(18 * scale)}px;
+                min-height: {round(46 * scale)}px;
+            }}
+            QPushButton#dashboardPopupBack:hover {{
+                background: {ACCENT};
+                color: #ffffff;
+            }}
+            QPushButton#dashboardPopupBack[popupClosing="true"] {{
+                background: {ACCENT};
+                color: #ffffff;
+            }}
+            QStackedWidget#dashboardPopupStack {{
+                background: #ffffff;
+            }}
+            QWidget#dashboardPopupPage {{
+                background: #ffffff;
+                color: #242328;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QWidget#dashboardPopupPageHeader {{
+                background: #ffffff;
+            }}
+            QLabel#dashboardPopupPageTitle {{
+                color: #201d24;
+                font-size: {max(20, round(28 * scale))}px;
+            }}
+            QLabel#dashboardPopupPageDescription {{
+                color: #77747b;
+                font-size: {max(10, round(14 * scale))}px;
+            }}
+            QLabel#settingsSectionTitle {{
+                font-size: {max(15, round(21 * scale))}px;
+            }}
+            QLabel#settingsRowLabel {{
+                font-size: {max(10, round(15 * scale))}px;
+            }}
+            QLabel#settingsPageDescription, QLabel#settingsRowDescription {{
+                color: #77747b;
+                font-size: {max(9, round(13 * scale))}px;
+            }}
+            QLabel#settingsValue, QLineEdit#settingsValueEditor {{
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QScrollArea#dashboardPopupScroll {{
+                background: #ffffff;
+                border: none;
+            }}
+            """
+        )
+        self._push_page(title, entries, description, custom_content)
+        self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
+        self._shade_animation.setDuration(170)
+        self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._close_animation = QPropertyAnimation(self.panel, b"pos", self)
+        self._close_animation.setDuration(200)
+        self._close_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._close_animation.finished.connect(self._finish_close)
+        self._position_contents()
+
+    def _handle_back_clicked(self):
+        if len(self._pages) > 1:
+            self.go_back()
+            return
+        self.close_popup()
+
+    @Property(float)
+    def shadeOpacity(self):
+        return self._shade_opacity
+
+    @shadeOpacity.setter
+    def shadeOpacity(self, value):
+        self._shade_opacity = value
+        self.update()
+
+    def start(self):
+        self.show()
+        self.raise_()
+        self.panel.raise_()
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+        self.shadeOpacity = 0.0
+        QTimer.singleShot(40, self._start_shade)
+
+    def _start_shade(self):
+        if not self.isVisible():
+            return
+        self._shade_animation.setStartValue(0.0)
+        self._shade_animation.setEndValue(1.0)
+        self._shade_animation.start()
+
+    def _build_standard_page(self, title, entries, description, custom_content):
+        wrapper = QWidget(self.stack)
+        wrapper.setObjectName("dashboardPopupPage")
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(wrapper)
+        header.setObjectName("dashboardPopupPageHeader")
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(
+            round(24 * self._scale),
+            round(14 * self._scale),
+            round(30 * self._scale),
+            round(8 * self._scale),
+        )
+        header_layout.setSpacing(round(6 * self._scale))
+        title_label = QLabel(title, header)
+        title_label.setObjectName("dashboardPopupPageTitle")
+        title_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        header_layout.addWidget(title_label)
+        description_label = QLabel(description, header)
+        description_label.setObjectName("dashboardPopupPageDescription")
+        description_label.setWordWrap(True)
+        description_label.setVisible(bool(description))
+        if description:
+            header_layout.addWidget(description_label)
+        layout.addWidget(header)
+
+        scroll = QScrollArea(wrapper)
+        scroll.setObjectName("dashboardPopupScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(
+            round(24 * self._scale),
+            round(4 * self._scale),
+            round(30 * self._scale),
+            round(24 * self._scale),
+        )
+        content_layout.setSpacing(round(8 * self._scale))
+        if custom_content is not None:
+            custom_content.setParent(content)
+            content_layout.addWidget(custom_content)
+        else:
+            build_page_content(content_layout, entries or (), self)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        enable_auto_hide_scrollbars(scroll)
+        layout.addWidget(scroll, 1)
+        return wrapper
+
+    def _push_page(self, title, entries=None, description="", custom_content=None):
+        if entries is not None and custom_content is not None:
+            raise ValueError("声明式 entries 与 custom_content 不能同时提供")
+        if entries is None:
+            entries = ()
+        if not isinstance(entries, (list, tuple)):
+            raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
+        if custom_content is not None and not isinstance(custom_content, QWidget):
+            raise TypeError("顶层浮窗 custom_content 必须是 QWidget")
+        stack_page = self._build_standard_page(
+            title, entries, description, custom_content
+        )
+        self.stack.addWidget(stack_page)
+        self.stack.setCurrentWidget(stack_page)
+        self._pages.append((title, stack_page))
+        self._position_contents()
+
+    def push_page(
+        self, title, entries=None, description="", custom_content=None
+    ):
+        self._push_page(title, entries, description, custom_content)
+
+    def replace_current_page(self, title, entries, description=""):
+        if not self._pages:
+            raise RuntimeError("顶层浮窗没有可替换的当前页面")
+        if not isinstance(entries, (list, tuple)):
+            raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
+        _old_title, old_page = self._pages[-1]
+        page = self._build_standard_page(title, entries, description, None)
+        self.stack.addWidget(page)
+        self.stack.setCurrentWidget(page)
+        self.stack.removeWidget(old_page)
+        old_page.deleteLater()
+        self._pages[-1] = (title, page)
+        self._position_contents()
+
+    def go_back(self):
+        if len(self._pages) > 1:
+            _title, page = self._pages.pop()
+            self.stack.removeWidget(page)
+            page.deleteLater()
+            _previous_title, previous_page = self._pages[-1]
+            self.stack.setCurrentWidget(previous_page)
+            self._position_contents()
+            return
+        self.close_popup()
+
+    def close_popup(self):
+        if self._closing_popup:
+            return
+        self._closing_popup = True
+        # 关闭动画期间仍需屏蔽点击：面板滑出时按钮尚未消失，点击会造成重复操作
+        self.dashboard._lock_input()
+        self.back_button.setProperty("popupClosing", True)
+        self.back_button.style().unpolish(self.back_button)
+        self.back_button.style().polish(self.back_button)
+        self.back_button.update()
+        start = self.panel.pos()
+        self._close_animation.setStartValue(start)
+        self._close_animation.setEndValue(
+            QPoint(-self.panel.width(), start.y())
+        )
+        self._close_animation.start()
+
+    def _finish_close(self):
+        self._shade_animation.stop()
+        self.hide()
+        self.closed.emit()
+        self.deleteLater()
+
+    def closeEvent(self, event):
+        event.ignore()
+        self.close_popup()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_contents()
+
+    def _position_contents(self):
+        if not hasattr(self, "panel"):
+            return
+        self.setGeometry(self.dashboard.rect())
+        if self._closing_popup:
+            return
+        width = min(max(360, round(self.width() * 0.86)), max(360, self.width() - 48))
+        height = min(max(280, round(self.height() * 0.84)), max(280, self.height() - 48))
+        self.panel.setGeometry(
+            (self.width() - width) // 2,
+            (self.height() - height) // 2,
+            width,
+            height,
+        )
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        shade = QColor(95, 95, 95, round(150 * self._shade_opacity))
+        painter.fillRect(self.rect(), shade)
+        painter.end()
+
+
+class SettingsSwitch(QCheckBox):
+    def __init__(
+        self, text="", parent=None, show_state_text=True, compact=False
+    ):
+        super().__init__(text, parent)
+        self._show_state_text = show_state_text
+        self._compact = compact
+        self._scale = 1.0
+        self._track_width = 46
+        self._track_height = 24
+        self._text_gap = 10
+        self.apply_scale(1.0)
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self._track_width = max(
+            28, round((36 if self._compact else 46) * scale)
+        )
+        self._track_height = max(
+            18, round((20 if self._compact else 24) * scale)
+        )
+        self._text_gap = max(
+            4, round((6 if self._compact else 10) * scale)
+        )
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(
+            max(9, round((12 if self._compact else 14) * scale))
+        )
+        self.setFont(font)
+        text = (
+            ("开" if self.isChecked() else "关")
+            if self._show_state_text else self.text()
+        )
+        text_width = self.fontMetrics().horizontalAdvance(text)
+        self.setFixedSize(
+            (
+                max(68, round(82 * scale))
+                if self._show_state_text
+                else self._track_width + self._text_gap + text_width
+            ),
+            max(24, round(30 * scale)),
+        )
+        self.update()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        checked = self.isChecked()
+        track_rect = QRectF(
+            0,
+            (self.height() - self._track_height) / 2,
+            self._track_width,
+            self._track_height,
+        )
+        if checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(ACCENT))
+        else:
+            border_width = max(1.0, 1.4 * self._scale)
+            track_rect.adjust(
+                border_width / 2,
+                border_width / 2,
+                -border_width / 2,
+                -border_width / 2,
+            )
+            border = QPen(QColor("#5c5c5c"))
+            border.setWidthF(border_width)
+            painter.setPen(border)
+            painter.setBrush(QColor("#ffffff"))
+        radius = track_rect.height() / 2
+        painter.drawRoundedRect(track_rect, radius, radius)
+
+        thumb_diameter = max(8.0, self._track_height - 8 * self._scale)
+        thumb_margin = (self._track_height - thumb_diameter) / 2
+        thumb_x = (
+            track_rect.right() - thumb_margin - thumb_diameter
+            if checked
+            else track_rect.left() + thumb_margin
+        )
+        thumb_rect = QRectF(
+            thumb_x,
+            track_rect.center().y() - thumb_diameter / 2,
+            thumb_diameter,
+            thumb_diameter,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#ffffff" if checked else "#4d4d4d"))
+        painter.drawEllipse(thumb_rect)
+
+        painter.setPen(QColor("#242328"))
+        painter.setFont(self.font())
+        text_left = self._track_width + self._text_gap
+        painter.drawText(
+            QRectF(text_left, 0, max(0, self.width() - text_left), self.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            (
+                ("开" if checked else "关")
+                if self._show_state_text else self.text()
+            ),
+        )
+        painter.end()
+
+
+class SliderValueLabel(QLabel):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class NumberSlider(QWidget):
+    valueChanged = Signal(int)
+
+    SLIDER_WIDTH = 260
+    VALUE_WIDTH = 58
+
+    def __init__(self, minimum, maximum, suffix="", parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._minimum = minimum
+        self._maximum = maximum
+        self._suffix = suffix
+        self._value = minimum
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self._slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._slider.setRange(minimum, maximum)
+        self._slider.setPageStep(max(1, (maximum - minimum) // 10))
+        self._slider.valueChanged.connect(self._on_slider_value)
+        layout.addWidget(self._slider)
+
+        self._value_label = SliderValueLabel(self)
+        self._value_label.setObjectName("settingsValue")
+        self._value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._value_label.setToolTip("单击以输入数值")
+        self._value_label.clicked.connect(self._begin_edit)
+        layout.addWidget(self._value_label)
+
+        self._editor = SettingsLineEdit(parent=self)
+        self._editor.setObjectName("settingsValueEditor")
+        self._editor.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._editor.hide()
+        self._editor.editingFinished.connect(self._commit_edit)
+        layout.addWidget(self._editor)
+
+        self._refresh()
+        self.apply_scale(1.0)
+
+    def value(self):
+        return self._value
+
+    def setValue(self, value):
+        value = max(self._minimum, min(self._maximum, int(value)))
+        changed = value != self._value
+        self._value = value
+        self._slider.blockSignals(True)
+        self._slider.setValue(value)
+        self._slider.blockSignals(False)
+        self._refresh()
+        if changed:
+            self.valueChanged.emit(value)
+
+    def _on_slider_value(self, value):
+        if value == self._value:
+            return
+        self._value = value
+        self._refresh()
+        self.valueChanged.emit(value)
+
+    def _refresh(self):
+        self._value_label.setText("{}{}".format(self._value, self._suffix))
+
+    def _begin_edit(self):
+        self._value_label.hide()
+        self._editor.setText(str(self._value))
+        self._editor.show()
+        self._editor.setFocus()
+        self._editor.selectAll()
+
+    def _commit_edit(self):
+        if not self._editor.isVisible():
+            return
+        text = self._editor.text().strip()
+        try:
+            value = int(round(float(text)))
+        except ValueError:
+            value = self._value
+        self._editor.hide()
+        self._value_label.show()
+        self.setValue(value)
+
+    def apply_scale(self, scale):
+        value_width = round(self.VALUE_WIDTH * scale)
+        self._slider.setFixedWidth(round(self.SLIDER_WIDTH * scale))
+        self._slider.setMinimumHeight(max(24, round(28 * scale)))
+        groove_height = max(2, round(4 * scale))
+        handle_size = max(12, round(16 * scale))
+        handle_margin = max(4, round((handle_size - groove_height) / 2))
+        handle_hover_color = QColor(ACCENT).darker(120).name()
+        self._slider.setStyleSheet(
+            f"""
+            QSlider::groove:horizontal {{
+                height: {groove_height}px;
+                background: #d8d8d8;
+                border: none;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {ACCENT};
+            }}
+            QSlider::add-page:horizontal {{
+                background: #d8d8d8;
+            }}
+            QSlider::handle:horizontal {{
+                width: {handle_size}px;
+                margin: -{handle_margin}px 0px;
+                background: {ACCENT};
+                border: none;
+                border-radius: {handle_size // 2}px;
+            }}
+            QSlider::handle:horizontal:hover {{
+                background: {handle_hover_color};
+            }}
+            QSlider::handle:horizontal:pressed {{
+                background: #69C8D0;
+            }}
+            """
+        )
+        self._value_label.setFixedWidth(value_width)
+        self._editor.setFixedWidth(value_width)
+        self._editor.set_border_width(self._editor.BORDER_WIDTH * scale)
+
+
+class FlowLayout(QLayout):
+
+    def __init__(self, parent=None, spacing=14, center=True):
+        super().__init__(parent)
+        self._items = []
+        self._center = center
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, apply=True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        margins = self.contentsMargins()
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size + QSize(
+            margins.left() + margins.right(), margins.top() + margins.bottom()
+        )
+
+    def _arrange(self, rect, apply):
+        margins = self.contentsMargins()
+        left = rect.x() + margins.left()
+        width = rect.width() - margins.left() - margins.right()
+        gap = self.spacing()
+
+        rows = []
+        row = []
+        row_width = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            item_width = item.sizeHint().width()
+            if row and row_width + gap + item_width > width:
+                rows.append((row, row_width))
+                row = []
+                row_width = 0
+            row_width += (gap if row else 0) + item_width
+            row.append(item)
+        if row:
+            rows.append((row, row_width))
+
+        if not rows:
+            return margins.top() + margins.bottom()
+
+        block_width = max(total_width for _row_items, total_width in rows)
+        if self._center:
+            block_left = left + max(0, (width - block_width) // 2)
+        else:
+            block_left = left
+
+        y = rect.y() + margins.top()
+        for row_items, total_width in rows:
+            x = block_left
+            row_height = 0
+            for item in row_items:
+                size = item.sizeHint()
+                row_height = max(row_height, size.height())
+                if apply:
+                    item.setGeometry(QRect(QPoint(x, y), size))
+                x += size.width() + gap
+            y += row_height + gap
+        return y - rect.y() - gap + margins.bottom()
+
+
+class _ActionFlowHost(QWidget):
+    """动作按钮容器：宽度不足时换行，并在宽度变化时通知刷新卡片高度"""
+
+    def __init__(self, parent=None, spacing=8):
+        super().__init__(parent)
+        self.flow = FlowLayout(self, spacing, center=False)
+        self._height_refresh = None
+        self._last_width = -1
+
+    def setHeightRefreshCallback(self, callback):
+        self._height_refresh = callback
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.flow.heightForWidth(width)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        width = self.width() if self.width() > 0 else hint.width()
+        return QSize(
+            hint.width(), max(hint.height(), self.flow.heightForWidth(width))
+        )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.width()
+        if width != self._last_width:
+            self._last_width = width
+            if callable(self._height_refresh):
+                QTimer.singleShot(0, self._height_refresh)
+
+
+class FeatureCard(QPushButton):
+    BASE_WIDTH = 260
+    BASE_HEIGHT = 84
+
+    def __init__(self, title, description, glyph, parent=None):
+        super().__init__(parent)
+        self.setObjectName("featureCard")
+        self.setAccessibleName(title)
+
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(10)
+
+        self._icon = QLabel(glyph)
+        self._icon.setObjectName("featureIcon")
+        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._icon.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._text_layout = QVBoxLayout()
+        self._text_layout.setSpacing(4)
+        self._heading = QLabel(title)
+        self._heading.setObjectName("featureTitle")
+        self._heading.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._detail = QLabel(description)
+        self._detail.setObjectName("featureDescription")
+        self._detail.setWordWrap(True)
+        self._detail.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._text_layout.addWidget(self._heading)
+        self._text_layout.addWidget(self._detail)
+        self._text_layout.addStretch(1)
+        self._layout.addLayout(self._text_layout, 1)
+
+        self.apply_scale(1.0)
+        self._press_scale = PressScaleController(self)
+
+    def apply_scale(self, scale):
+        self.setFixedSize(
+            max(1, round(self.BASE_WIDTH * scale)),
+            max(1, round(self.BASE_HEIGHT * scale)),
+        )
+        margin_x = max(4, round(12 * scale))
+        margin_y = max(4, round(10 * scale))
+        self._layout.setContentsMargins(margin_x, margin_y, margin_x, margin_y)
+        self._layout.setSpacing(max(4, round(10 * scale)))
+
+        icon_size = max(21, round(42 * scale))
+        self._icon.setFixedSize(icon_size, icon_size)
+        icon_font = QFont("Segoe MDL2 Assets")
+        icon_font.setPointSizeF(max(10.0, 21.5 * scale))
+        self._icon.setFont(icon_font)
+
+        self._text_layout.setSpacing(max(1, round(4 * scale)))
+
+
+class SidebarButton(QToolButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press_scale = PressScaleController(self)
+
+
+class AnimatedSidebar(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+    @Property(int)
+    def animatedWidth(self):
+        return self.width()
+
+    @animatedWidth.setter
+    def animatedWidth(self, width):
+        self.setFixedWidth(max(1, width))
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().activate()
+
+
+class SidebarToggleSlot(QWidget):
+    def __init__(self, button, parent=None):
+        super().__init__(parent)
+        self._button = button
+        self._slide_offset = 0
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.setParent(self)
+        button.setGeometry(self.rect())
+
+    @Property(int)
+    def slideOffset(self):
+        return self._slide_offset
+
+    @slideOffset.setter
+    def slideOffset(self, offset):
+        self._slide_offset = offset
+        self._position_button()
+
+    def sizeHint(self):
+        return self._button.sizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_button()
+
+    def _position_button(self):
+        self._button.setGeometry(
+            self._slide_offset, 0, self.width(), self.height()
+        )
+
+
+def build_standard_dashboard_page(page, categories):
+    """构建现代仪表盘的双栏界面标准
+
+    ``categories`` 中的每项必须写明 ``display_name``（侧边栏与大标题）和
+    ``content``（小标题/分类说明）；另可提供 ``glyph`` 与 ``builder``标准固定
+    提供侧边栏的外观容器与行距、折叠按钮、搜索框，以及大标题、小标题、内容和
+    备注四种内容格式页面特有的页脚由调用方追加到返回的右侧布局中
+    """
+    page.setObjectName("settingsPage")
+    layout = QHBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+
+    page.sidebar = AnimatedSidebar()
+    page.sidebar.setObjectName("settingsSidebar")
+    sidebar_layout = QVBoxLayout(page.sidebar)
+    sidebar_layout.setContentsMargins(0, 0, 0, 0)
+    sidebar_layout.setSpacing(0)
+    layout.addWidget(page.sidebar)
+
+    # Sidebar composition is schema-driven. The three core controls remain fixed
+    # widgets, while their positions and the dynamic category region are described
+    # by this layout schema.
+    sidebar_schema = (
+        {"type": "fixed", "key": "toggle"},
+        {"type": "fixed", "key": "home"},
+        {"type": "fixed", "key": "search"},
+        {"type": "group", "label": getattr(page, "SIDEBAR_GROUP_LABEL", "设置")},
+        {"type": "categories"},
+    )
+    page._sidebar_top_gap = QSpacerItem(
+        0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+    )
+    sidebar_layout.addItem(page._sidebar_top_gap)
+
+    # Fixed: collapse control.
+    page.sidebar_toggle = SidebarButton()
+    page.sidebar_toggle.setObjectName("settingsNav")
+    page.sidebar_toggle.setIcon(_font_glyph_icon("\uE700", "#25252a", 22))
+    page.sidebar_toggle.setIconSize(QSize(22, 22))
+    page.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
+    page.sidebar_toggle.setToolTip("折叠侧边栏")
+    page.sidebar_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    page.sidebar_toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    page.sidebar_toggle.clicked.connect(page._toggle_sidebar)
+    page.sidebar_toggle_slot = SidebarToggleSlot(page.sidebar_toggle)
+
+    # Fixed: home control.
+    page.home_button = SidebarButton()
+    page.home_button.setObjectName("settingsNav")
+    page.home_button.setText("\u00a0\u00a0主页")
+    page.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
+    page.home_button.setIconSize(QSize(22, 22))
+    page.home_button.setAccessibleName("主页")
+    page.home_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    page.home_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    page.home_button.clicked.connect(page.dashboard._show_home)
+    page._nav_icons.append((page.home_button, "\uE80F"))
+
+    # Fixed: search control.
+    page.search = SearchLineEdit()
+    page.search.setObjectName("settingsSearch")
+    page.search.setPlaceholderText("查找项目和功能")
+    page.search.setClearButtonEnabled(True)
+    page.search.configure_responsive()
+    page.search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    page.search_container = QWidget()
+    search_layout = QHBoxLayout(page.search_container)
+    search_layout.setContentsMargins(0, 0, 0, 0)
+    search_layout.addWidget(page.search)
+
+    page.group_container = QWidget()
+    group_layout = QHBoxLayout(page.group_container)
+    group_layout.setContentsMargins(0, 0, 0, 0)
+    page.group_label = QLabel()
+    page.group_label.setObjectName("settingsGroupLabel")
+    group_layout.addWidget(page.group_label)
+
+    page.category_header = QWidget()
+    page.category_header.setObjectName("settingsContentHeader")
+    header_layout = QVBoxLayout(page.category_header)
+    header_layout.setContentsMargins(0, 0, 0, 0)
+    header_layout.setSpacing(0)
+    page.category_title = QLabel()
+    page.category_title.setObjectName("settingsPageTitle")
+    page._align_label(page.category_title)
+    header_layout.addWidget(page.category_title)
+    page.category_description = QLabel()
+    page.category_description.setObjectName("settingsPageDescription")
+    page._align_label(page.category_description)
+    page.category_description.setWordWrap(True)
+    header_layout.addWidget(page.category_description)
+
+    page.category_stack = QStackedWidget()
+    page.category_stack.setObjectName("settingsCategoryStack")
+    # 垂直方向不强制扩张，让高度跟随当前分类页面的 sizeHint，
+    # 避免短页面被撑到视口高度从而滚动到空白区域
+    page.category_stack.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+
+    # Create category controls/pages once, then place schema slots.
+    category_widgets = []
+    for category in categories:
+        display_name = category["display_name"]
+        content = category["content"]
+        glyph = category.get("glyph", "")
+        page._current_category_glyph = glyph
+        page._current_category_index = len(page._categories)
+        button = SidebarButton()
+        button.setObjectName("settingsNav")
+        button.setText("\u00a0\u00a0" + display_name)
+        button.setIcon(_font_glyph_icon(glyph, "#25252a", 22))
+        button.setIconSize(QSize(22, 22))
+        button.setAccessibleName(display_name)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setCheckable(True)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.clicked.connect(
+            lambda _checked=False, index=len(page._categories): page._select_category(index)
+        )
+        page._nav_icons.append((button, glyph))
+        page._category_buttons.append((button, display_name, content))
+        category_widgets.append(button)
+        category_page = getattr(page, category["builder"])()
+        page.category_stack.addWidget(category_page)
+        page._categories.append((display_name, content, category_page))
+        page._category_glyphs.append(glyph)
+
+    page.category_nav_scroll = QScrollArea()
+    page.category_nav_scroll.setObjectName("settingsSidebarScroll")
+    page.category_nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    page.category_nav_scroll.setWidgetResizable(True)
+    page.category_nav_scroll.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    page.category_nav_scroll.setVerticalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    )
+    page.category_nav_scroll.viewport().setObjectName(
+        "settingsSidebarScrollViewport"
+    )
+    page.category_nav_scroll.viewport().setAutoFillBackground(False)
+    page.category_nav_content = QWidget()
+    page.category_nav_content.setObjectName("settingsSidebarScrollContent")
+    page.category_nav_content.setAutoFillBackground(False)
+    category_nav_layout = QVBoxLayout(page.category_nav_content)
+    category_nav_layout.setContentsMargins(0, 0, 0, 0)
+    category_nav_layout.setSpacing(0)
+    for widget in category_widgets:
+        category_nav_layout.addWidget(widget)
+    category_nav_layout.addStretch(1)
+    page.category_nav_scroll.setWidget(page.category_nav_content)
+    enable_auto_hide_scrollbars(page.category_nav_scroll)
+    enable_touch_scrolling(page.category_nav_scroll)
+
+    fixed_widgets = {"toggle": page.sidebar_toggle_slot, "home": page.home_button,
+                     "search": page.search_container}
+    for slot in sidebar_schema:
+        kind = slot["type"]
+        if kind == "fixed":
+            sidebar_layout.addWidget(fixed_widgets[slot["key"]])
+        elif kind == "group":
+            page.group_label.setText(slot["label"])
+            sidebar_layout.addWidget(page.group_container)
+        elif kind == "categories":
+            sidebar_layout.addWidget(page.category_nav_scroll, 1)
+        else:
+            raise ValueError(f"未知侧栏 Schema 类型: {kind!r}")
+
+    right = QWidget()
+    right.setObjectName("settingsRight")
+    right_layout = QVBoxLayout(right)
+    right_layout.setContentsMargins(0, 0, 0, 0)
+    right_layout.setSpacing(0)
+    right_layout.addWidget(page.category_header)
+    page.category_scroll = _ContentWidthScrollArea()
+    page.category_scroll.setObjectName("settingsScroll")
+    page.category_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    enable_touch_scrolling(page.category_scroll)
+    page.category_scroll.setWidget(page.category_stack)
+    enable_auto_hide_scrollbars(page.category_scroll)
+    # 视口宽度变化时需要按当前分类页面重新锁定高度
+    page.category_scroll.setHeightRefreshCallback(
+        page._refresh_category_stack_height
+    )
+    right_layout.addWidget(page.category_scroll, 1)
+    return layout, right, right_layout
+
+
+def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_right):
+    """返回双栏标准中侧边栏和页面标题的统一外观"""
+    return f"""
+        QWidget#dashboardSchemaListCard {{
+            background: transparent;
+            border: 1px solid transparent;
+            border-bottom: 1px solid #e5e5e5;
+            color: #25252a;
+            font-family: "Segoe UI", "Microsoft YaHei UI";
+            font-size: {max(10, round(14 * scale))}px;
+        }}
+        QWidget#dashboardSchemaListCard:hover {{
+            background: rgba(255, 255, 255, 100);
+        }}
+        QWidget#dashboardSchemaListCard[selected="true"] {{
+            background: rgba(255, 255, 255, 180);
+            color: #25252a;
+            border: 1px solid #315E7D;
+        }}
+        QLabel#dashboardSchemaListEmpty {{
+            color: #8a8f98;
+            padding: {max(12, round(16 * scale))}px 0px;
+        }}
+        QWidget#settingsPage {{
+            background: #315E7D;
+            font-family: "Segoe UI", "Microsoft YaHei UI";
+        }}
+        QWidget#settingsSidebar {{
+            background-color: rgba(235, 239, 242, 218);
+        }}
+        QWidget#settingsRight, QScrollArea#settingsScroll,
+        QWidget#settingsContentHeader {{
+            background: #ffffff;
+        }}
+        QLabel#settingsPageTitle {{
+            color: #201d24;
+            font-size: {max(24, round(36 * scale))}px;
+        }}
+        QLabel#settingsPageDescription {{
+            color: #77747b;
+            font-size: {max(10, round(14 * scale))}px;
+        }}
+        QToolButton#settingsNav {{
+            text-align: left;
+            color: #25252a;
+            background: transparent;
+            border: none;
+            border-left: {round(3 * scale)}px solid transparent;
+            min-height: {round(48 * scale)}px;
+            padding-left: {round(14 * scale)}px;
+            font-size: {max(10, round(16 * scale))}px;
+        }}
+        QToolButton#settingsNav:hover {{
+            background: rgba(255, 255, 255, 48);
+        }}
+        QToolButton#settingsNav[sidebarCollapsed="true"] {{
+            text-align: center;
+            padding-left: 0px;
+        }}
+        QScrollArea#settingsSidebarScroll {{
+            background: transparent;
+            border: none;
+        }}
+        QWidget#settingsSidebarScrollViewport,
+        QWidget#settingsSidebarScrollContent {{
+            background: transparent;
+        }}
+        QToolButton#settingsNav:checked {{
+            background: rgba(255, 255, 255, 64);
+            border-left-color: #315E7D;
+        }}
+        QLabel#settingsGroupLabel {{
+            color: #34343a;
+            font-size: {max(10, round(14 * scale))}px;
+            font-weight: 600;
+            padding-top: {round(12 * scale)}px;
+            padding-bottom: {round(4 * scale)}px;
+        }}
+        QLineEdit#settingsSearch {{
+            background: #ffffff;
+            border: none;
+            border-radius: 0px;
+            color: #25252a;
+            padding: 0px {search_pad_right}px 0px {search_pad_left}px;
+            font-size: {max(10, round(16 * scale))}px;
+        }}
+    """
+
+
+
+class DashboardListTitle(QLabel):
+    clicked = Signal()
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class DashboardListCard(QWidget):
+    """整张名片可点击；内部按钮会自行接收鼠标事件，不会触发名片点击"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class DashboardSchemaList(QWidget):
+    """声明式卡片列表：卡片直接平铺在自身垂直布局中，不自带滚动区
+
+    高度随内容自然增长，由外层页面滚动区统一滚动，避免出现嵌套滚动
+    和被人为截断的列表长度
+    """
+
+    selectionChanged = Signal(object)
+
+    def __init__(self, schema, data=(), parent=None):
+        super().__init__(parent)
+        self.schema = schema
+        self._data = list(data or [])
+        self._selected_key = None
+        self._selected_index = None
+        self._expanded_index = None
+        self._row_widgets = {}
+        self._add_widget = None
+        self._placeholder = None
+        self._refreshing_height = False
+        self._height_notify_pending = False
+        self._stack_base_height = None
+        self._stack_base_actions = 0
+        self._drag_source = None
+        self._drag_target = None
+        self._drag_start_position = None
+        self._drag_global_position = None
+        self._drag_active = False
+        self._drop_indicator = QFrame(self)
+        self._drop_indicator.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._drop_indicator.setStyleSheet(
+            "background-color: #315E7D; border: none;"
+        )
+        self._drop_indicator.hide()
+        self._drag_scroll_timer = QTimer(self)
+        self._drag_scroll_timer.setInterval(45)
+        self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        self.set_data(self._data)
+
+    def _key(self, data, index):
+        field = self.schema.get("key")
+        return data.get(field, index) if field else index
+
+    def _value(self, data, field):
+        if not field:
+            return ""
+        if isinstance(field, (list, tuple)):
+            return " · ".join(str(data.get(f, "") or "") for f in field if data.get(f))
+        return str(data.get(field, "") or "")
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.LeftButton:
+                index = self._row_index_for_widget(watched)
+                if index is not None:
+                    self._drag_source = index
+                    self._drag_target = index
+                    self._drag_start_position = event.globalPosition().toPoint()
+                    self._drag_global_position = self._drag_start_position
+                    self._drag_active = False
+            return super().eventFilter(watched, event)
+
+        if event.type() == QEvent.Type.MouseMove and self._drag_source is not None:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._drag_global_position = event.globalPosition().toPoint()
+                if (
+                    not self._drag_active
+                    and self._drag_start_position is not None
+                    and (
+                        self._drag_global_position
+                        - self._drag_start_position
+                    ).manhattanLength() >= QApplication.startDragDistance()
+                ):
+                    self._drag_active = True
+                    self.select(self._drag_source)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self._drag_scroll_timer.start()
+                if self._drag_active:
+                    self._update_drop_target(self._drag_global_position)
+                    return True
+
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            if (
+                self._drag_source is not None
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                dragging = self._drag_active
+                if dragging:
+                    self._drag_global_position = event.globalPosition().toPoint()
+                    self._update_drop_target(self._drag_global_position)
+                source = self._drag_source
+                target = self._drag_target
+                self._clear_drag_state()
+                if dragging and target is not None:
+                    self._reorder_data(source, target)
+                    return True
+                return super().eventFilter(watched, event)
+        return super().eventFilter(watched, event)
+
+    def _row_index_for_widget(self, widget):
+        for index, (card, _action_host) in self._row_widgets.items():
+            if widget is card or card.isAncestorOf(widget):
+                return index
+        return None
+
+    def _find_scroll_area(self):
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _update_drop_target(self, global_position):
+        if not self._data:
+            self._drop_indicator.hide()
+            self._drag_target = None
+            return
+        position = self.mapFromGlobal(global_position)
+        target = len(self._data)
+        indicator_y = self.height()
+        for index in range(len(self._data)):
+            info = self._row_widgets.get(index)
+            if info is None:
+                continue
+            card = info[0]
+            top = card.y()
+            bottom = top + card.height()
+            if position.y() < top:
+                target = index
+                indicator_y = top
+                break
+            if position.y() < bottom:
+                if position.y() < top + card.height() / 2.0:
+                    target = index
+                    indicator_y = top
+                else:
+                    target = index + 1
+                    indicator_y = bottom + 1
+                break
+        target = max(0, min(target, len(self._data)))
+        self._drag_target = target
+        height = max(2, round(2 * getattr(self.window(), "_scale", 1.0)))
+        indicator_y = max(
+            0, min(indicator_y - height // 2, max(0, self.height() - height))
+        )
+        self._drop_indicator.setGeometry(0, indicator_y, self.width(), height)
+        self._drop_indicator.raise_()
+        self._drop_indicator.show()
+
+    def _auto_scroll_drag(self):
+        if self._drag_global_position is None:
+            return
+        scale = getattr(self.window(), "_scale", 1.0)
+        step = max(1, round(8 * scale))
+        margin = max(18, round(24 * scale))
+        area = self._find_scroll_area()
+        if area is not None:
+            viewport = area.viewport()
+            y = viewport.mapFromGlobal(self._drag_global_position).y()
+            bar = area.verticalScrollBar()
+            if y < margin:
+                bar.setValue(bar.value() - step)
+            elif y > viewport.height() - margin:
+                bar.setValue(bar.value() + step)
+        self._update_drop_target(self._drag_global_position)
+
+    def _clear_drag_state(self):
+        self._drag_scroll_timer.stop()
+        self._drop_indicator.hide()
+        self.unsetCursor()
+        self._drag_source = None
+        self._drag_target = None
+        self._drag_start_position = None
+        self._drag_global_position = None
+        self._drag_active = False
+
+    def _reorder_data(self, source, target):
+        count = len(self._data)
+        if not (0 <= source < count):
+            return
+        order = list(range(count))
+        moved_index = order.pop(source)
+        if target > source:
+            target -= 1
+        target = max(0, min(target, len(order)))
+        order.insert(target, moved_index)
+        if order == list(range(count)):
+            return
+
+        old_data = list(self._data)
+        expanded_index = self._expanded_index
+        self._expanded_index = (
+            order.index(expanded_index)
+            if expanded_index is not None and expanded_index in order
+            else None
+        )
+        reordered = [old_data[index] for index in order]
+        self.set_data(reordered)
+
+        callback = self.schema.get("reorder_callback")
+        if callable(callback):
+            callback(reordered, order)
+
+    def _show_options(self, index, global_position):
+        if not (0 <= index < len(self._data)):
+            return
+        expandable = self.schema.get("expandable") or {}
+        actions = expandable.get("actions", [])
+        if not actions:
+            return
+        record = self._data[index]
+        # 与首页“退出”选单共用同一形式的菜单（Fluent 样式与弹出动画）
+        dashboard = self.window()
+        build_menu = getattr(dashboard, "_new_action_menu", None)
+        menu = build_menu() if callable(build_menu) else QMenu(self)
+        previous = getattr(self, "_options_menu", None)
+        if previous is not None:
+            previous.close()
+        self._options_menu = menu
+        menu.aboutToHide.connect(
+            lambda current=menu:
+            setattr(self, "_options_menu", None)
+            if getattr(self, "_options_menu", None) is current else None
+        )
+        for action in actions:
+            label = action.get("label", "操作")
+            if callable(label):
+                label = label(record)
+            menu_action = menu.addAction(str(label))
+            callback = action.get("callback")
+            enabled = action.get("enabled")
+            if callable(enabled):
+                enabled = enabled(record)
+            if enabled is not None:
+                menu_action.setEnabled(bool(enabled))
+            tool_tip = action.get("tool_tip", "")
+            if callable(tool_tip):
+                tool_tip = tool_tip(record)
+            if tool_tip:
+                menu_action.setToolTip(str(tool_tip))
+            menu_action.triggered.connect(
+                lambda _checked=False, cb=callback, rec=record, idx=index:
+                cb(rec, idx) if callable(cb) else None
+            )
+        menu.popup(global_position)
+
+    def _title_clicked(self, index):
+        self.select(index)
+        self.toggle_expanded(index)
+
+    def selected_data(self):
+        index = self._selected_index
+        return self._data[index] if index is not None and 0 <= index < len(self._data) else None
+
+    def selected_index(self):
+        return self._selected_index if self._selected_index is not None else -1
+
+    def select(self, index):
+        if not (0 <= index < len(self._data)):
+            self.clear_selection()
+            return
+        changed = index != self._selected_index
+        self._selected_index = index
+        self._selected_key = self._key(self._data[index], index)
+        self._refresh_selection_styles()
+        if changed:
+            self.selectionChanged.emit(self.selected_data())
+
+    def clear_selection(self):
+        if self._selected_index is None and self._selected_key is None:
+            return
+        self._selected_index = None
+        self._selected_key = None
+        self._refresh_selection_styles()
+        self.selectionChanged.emit(None)
+
+    def _refresh_selection_styles(self):
+        for index, (card, _action_host) in self._row_widgets.items():
+            selected = index == self._selected_index
+            if card.property("selected") == selected:
+                continue
+            card.setProperty("selected", selected)
+            style = card.style()
+            style.unpolish(card)
+            style.polish(card)
+            card.update()
+
+    def _make_icon(self, icon_spec, record, size):
+        if isinstance(icon_spec, dict):
+            field = icon_spec.get("field", "enabled")
+            icon_spec = icon_spec.get("enabled" if (record or {}).get(field, True) is not False else "disabled", "")
+        if not icon_spec:
+            return None
+        # Icons are glyphs from Segoe MDL2 Assets, not ordinary text symbols.
+        if isinstance(icon_spec, dict):
+            glyph = icon_spec.get("glyph", "")
+        else:
+            glyph = str(icon_spec)
+        if not glyph:
+            return None
+        size = max(1, round(size))
+        icon_host = QWidget()
+        icon_host.setObjectName("dashboardSchemaListIconHost")
+        icon_host.setFixedSize(size, size)
+        if isinstance(icon_spec, dict) and icon_spec.get("overlay"):
+            base = QLabel(glyph, icon_host)
+            base.setObjectName("dashboardSchemaListIcon")
+            base.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            base.setGeometry(0, 0, size, size)
+            base_font = QFont("Segoe MDL2 Assets")
+            base_font.setPixelSize(max(1, round(size * 0.55)))
+            base.setFont(base_font)
+            overlay = QLabel(str(icon_spec["overlay"]), icon_host)
+            overlay.setObjectName("dashboardSchemaListIconOverlay")
+            overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            overlay_offset = size // 2
+            overlay_size = size - overlay_offset
+            overlay.setGeometry(overlay_offset, overlay_offset, overlay_size, overlay_size)
+            overlay_font = QFont("Segoe MDL2 Assets")
+            overlay_font.setPixelSize(max(1, round(size * 0.32)))
+            overlay.setFont(overlay_font)
+        else:
+            label = QLabel(glyph, icon_host)
+            label.setObjectName("dashboardSchemaListIcon")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setGeometry(0, 0, size, size)
+            font = QFont("Segoe MDL2 Assets")
+            font.setPixelSize(max(1, round(size * 0.55)))
+            label.setFont(font)
+        return icon_host
+
+    def _make_row(self, record, index, add_entry=False):
+        spec = self.schema
+        item_spec = spec.get("item", {})
+        host = DashboardListCard()
+        host.setObjectName("dashboardSchemaListCard")
+        host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        host.setProperty("selected", False)
+        host_layout = QVBoxLayout(host)
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        icon_spec = spec.get("add_icon") if add_entry else spec.get("icon")
+        text_host = QWidget()
+        text_layout = QVBoxLayout(text_host)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        title = DashboardListTitle(
+            str(spec.get("add_title", "添加账户") if add_entry else self._value(record, item_spec.get("title")))
+        )
+        title.setObjectName("settingsRowLabel")
+        if add_entry:
+            text_layout.addStretch(1)
+        text_layout.addWidget(title)
+        if add_entry:
+            text_layout.addStretch(1)
+        if not add_entry:
+            # The standardized list permits exactly one subtitle line; cards
+            # without a subtitle keep an empty line so all cards share a height.
+            val = self._value(record, item_spec.get("subtitle"))
+            lbl = QLabel(val or " ")
+            lbl.setObjectName("settingsRowDescription")
+            text_layout.addWidget(lbl)
+
+        # 所有名片内部尺寸均由最终字体的行高推导，不用固定像素限制文字
+        line_height = title.fontMetrics().height()
+        text_gap = max(1, round(line_height * 0.2))
+        card_margin = max(1, round(line_height * 0.5))
+        text_layout.setSpacing(text_gap)
+        host_layout.setContentsMargins(card_margin, card_margin, card_margin, card_margin)
+        host_layout.setSpacing(text_gap * 2)
+        header_layout.setSpacing(max(1, round(line_height * 0.6)))
+        if add_entry:
+            text_host.setMinimumHeight(line_height * 2 + text_gap)
+
+        # 右侧文字区域的总高度同时决定正方形图标区域和名片的自然高度
+        text_height = text_host.sizeHint().height()
+        icon = self._make_icon(icon_spec, record, text_height)
+        if icon:
+            header_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(text_host, 1, Qt.AlignmentFlag.AlignVCenter)
+        host_layout.addLayout(header_layout)
+
+        action_host = None
+        expandable = spec.get("expandable") or {}
+        if not add_entry and expandable.get("actions"):
+            action_host = _ActionFlowHost(host, header_layout.spacing())
+            action_layout = action_host.flow
+            text_offset = (icon.width() if icon else 0) + header_layout.spacing()
+            action_layout.setContentsMargins(text_offset, text_gap, 0, 0)
+            action_layout.setSpacing(header_layout.spacing())
+            for action in expandable["actions"]:
+                if action.get("menu_only"):
+                    continue
+                action_label = action.get("label", "操作")
+                if callable(action_label):
+                    action_label = action_label(record)
+                btn = DashboardColorButton(
+                    str(action_label), action.get("color", "#C8C8C8"), action_host
+                )
+                btn.setObjectName("dashboardActionButton")
+                btn.apply_scale(getattr(self.window(), "_scale", 1.0))
+                callback = action.get("callback")
+                enabled = action.get("enabled")
+                if callable(enabled):
+                    enabled = enabled(record)
+                if enabled is not None:
+                    btn.setEnabled(bool(enabled))
+                tool_tip = action.get("tool_tip", "")
+                if callable(tool_tip):
+                    tool_tip = tool_tip(record)
+                if tool_tip:
+                    btn.setToolTip(str(tool_tip))
+                if action.get("pass_button"):
+                    btn.clicked.connect(
+                        lambda checked=False, cb=callback, rec=record,
+                        idx=index, button=btn:
+                        cb(rec, idx, button) if callable(cb) else None
+                    )
+                else:
+                    btn.clicked.connect(
+                        lambda checked=False, cb=callback, rec=record, idx=index:
+                        cb(rec, idx) if callable(cb) else None
+                    )
+                action_layout.addWidget(btn)
+            host_layout.addWidget(action_host)
+            # 展开/收起动画：动作区高度在 0（收起）与自然高度（展开）之间过渡
+            action_host.setMinimumHeight(0)
+            action_host._expanded_height = action_host.sizeHint().height()
+            # 动作区可见时，名片布局会在头部与动作区之间插入间距；该间距
+            # 不属于 maximumHeight，必须单独记录才能与容器高度同步
+            action_host._row_spacing = host_layout.spacing()
+            action_host.setMaximumHeight(
+                action_host._expanded_height if self._expanded_index == index else 0
+            )
+            action_host.setVisible(self._expanded_index == index)
+        if add_entry:
+            callback = self.schema.get("add_callback")
+            if callable(callback):
+                title.clicked.connect(callback)
+                host.clicked.connect(callback)
+        else:
+            title.clicked.connect(lambda row=index: self._title_clicked(row))
+            host.clicked.connect(lambda row=index: self._title_clicked(row))
+            for watched in (host, *host.findChildren(QWidget)):
+                if isinstance(watched, DashboardColorButton):
+                    continue
+                watched.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                watched.customContextMenuRequested.connect(
+                    lambda position, widget=watched, row=index:
+                    self._show_options(row, widget.mapToGlobal(position))
+                )
+                if (
+                    action_host is None
+                    or watched is not action_host
+                    and not action_host.isAncestorOf(watched)
+                ):
+                    watched.installEventFilter(self)
+
+        self._layout.addWidget(host)
+        if add_entry:
+            self._add_widget = host
+        else:
+            self._row_widgets[index] = (host, action_host)
+            if action_host is not None:
+                action_host.setHeightRefreshCallback(
+                    lambda row=index: self._refresh_action_height(row)
+                )
+                QTimer.singleShot(
+                    0, lambda row=index: self._refresh_action_height(row)
+                )
+        return host
+
+    def set_data(self, data):
+        previous_key = self._selected_key
+        previous_expanded = self._expanded_index
+        self._data = list(data or [])
+        self._expanded_index = previous_expanded if previous_expanded is not None and previous_expanded < len(self._data) else None
+        self._clear_rows()
+        if self.schema.get("add_entry"):
+            self._make_row({}, -1, add_entry=True)
+        self._selected_index = None
+        if not self._data:
+            self._make_placeholder()
+            self._selected_key = None
+        else:
+            for index, record in enumerate(self._data):
+                self._make_row(record, index)
+            if previous_key is not None:
+                for index, record in enumerate(self._data):
+                    if self._key(record, index) == previous_key:
+                        self._selected_index = index
+                        break
+            if self._selected_index is None and self.schema.get("selection") == "first":
+                self._selected_index = 0
+            if self._selected_index is not None:
+                self._selected_key = self._key(
+                    self._data[self._selected_index], self._selected_index
+                )
+            else:
+                self._selected_key = None
+            self._refresh_selection_styles()
+        self._layout.activate()
+        self.updateGeometry()
+        self._notify_height_changed()
+
+    def _clear_rows(self):
+        self._row_widgets = {}
+        self._add_widget = None
+        self._placeholder = None
+        while self._layout.count():
+            entry = self._layout.takeAt(0)
+            widget = entry.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _make_placeholder(self):
+        placeholder = QLabel(str(self.schema.get("empty_text", "暂无项目")))
+        placeholder.setObjectName("dashboardSchemaListEmpty")
+        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._layout.addWidget(placeholder)
+        self._placeholder = placeholder
+
+    def refresh(self):
+        self.set_data(self._data)
+
+    def toggle_expanded(self, index):
+        if not (0 <= index < len(self._data)):
+            return
+        self._expanded_index = None if self._expanded_index == index else index
+        stack = self._category_stack()
+        if stack is not None:
+            self._stack_base_height = stack.height()
+            self._stack_base_actions = self._total_action_height()
+        for row, (_card, action_host) in self._row_widgets.items():
+            if action_host is None:
+                continue
+            target = (
+                action_host._expanded_height
+                if row == self._expanded_index
+                else 0
+            )
+            self._animate_row_height(action_host, target)
+        # 动作区转为可见时布局会立即多出一段间距，需立刻同步容器高度，
+        # 否则首帧名片会被压缩，展开结束时才恢复
+        self._sync_container_height()
+
+    def _animate_row_height(self, action_host, target):
+        """动作区高度在 0（收起）与自然高度（展开）间过渡
+
+        展开先快后慢（OutCubic），收起先慢后快（InCubic）；只改变
+        maximumHeight，交由 Qt 在下一轮事件循环统一重排，避免逐帧强制
+        activate() 触发重复布局
+        """
+        previous = getattr(action_host, "_height_animation", None)
+        if previous is not None:
+            previous.stop()
+        if target > 0:
+            action_host.setVisible(True)
+        animation = QPropertyAnimation(action_host, b"maximumHeight", action_host)
+        animation.setDuration(200)
+        animation.setStartValue(action_host.maximumHeight())
+        animation.setEndValue(target)
+        animation.setEasingCurve(
+            QEasingCurve.Type.OutCubic
+            if target > 0
+            else QEasingCurve.Type.InCubic
+        )
+
+        def finish():
+            if target == 0:
+                action_host.setVisible(False)
+            self._notify_height_changed()
+
+        animation.valueChanged.connect(self._sync_container_height)
+        animation.finished.connect(finish)
+        action_host._height_animation = animation
+        animation.start()
+
+    def _category_stack(self):
+        host = self._height_host()
+        return getattr(host, "category_stack", None) if host is not None else None
+
+    def _total_action_height(self):
+        total = 0
+        for _card, action_host in self._row_widgets.values():
+            if action_host is None:
+                continue
+            total += action_host.maximumHeight()
+            # 动作区未隐藏时，名片布局会额外保留头部与动作区之间的间距，
+            # 与 maximumHeight 一起构成该行对容器高度的真实贡献
+            if not action_host.isHidden():
+                total += getattr(action_host, "_row_spacing", 0)
+        return total
+
+    def _sync_container_height(self):
+        """按各卡片动作区的实时高度同步外层分类容器高度
+
+        逐帧读取实际展开高度，而非另设一条插值动画，因此展开/收起
+        使用不同缓动曲线时容器仍能精确跟随，且不会逐帧重算整页
+        sizeHint
+        """
+        if self._stack_base_height is None:
+            return
+        stack = self._category_stack()
+        if stack is None:
+            return
+        height = self._stack_base_height + self._total_action_height() - self._stack_base_actions
+        stack.setFixedHeight(round(height))
+
+    def _refresh_action_height(self, index):
+        """按列表可视宽度重算换行后的展开高度与卡片高度"""
+        if self._refreshing_height:
+            return
+        row_info = self._row_widgets.get(index)
+        if row_info is None:
+            return
+        card, action_host = row_info
+        if action_host is None:
+            return
+        width = self.width()
+        layout = card.layout()
+        if layout is not None:
+            margins = layout.contentsMargins()
+            width -= margins.left() + margins.right()
+        if width <= 0:
+            return
+        self._refreshing_height = True
+        try:
+            action_host._expanded_height = action_host.flow.heightForWidth(width)
+            if self._expanded_index == index:
+                animation = getattr(action_host, "_height_animation", None)
+                if (
+                    animation is None
+                    or animation.state() != QPropertyAnimation.State.Running
+                ):
+                    action_host.setMaximumHeight(action_host._expanded_height)
+            if layout is not None:
+                layout.activate()
+            card.updateGeometry()
+            self._layout.activate()
+            self.updateGeometry()
+        finally:
+            self._refreshing_height = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for index in list(self._row_widgets):
+            self._refresh_action_height(index)
+
+    def _height_host(self):
+        """向上查找持有 category_stack 的分类页面"""
+        widget = self.parentWidget()
+        while widget is not None:
+            if callable(getattr(widget, "_refresh_category_stack_height", None)):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _notify_height_changed(self):
+        """内容高度变化后，通知外层页面重新锁定分类容器高度"""
+        if self._height_notify_pending:
+            return
+        self._height_notify_pending = True
+        QTimer.singleShot(0, self._apply_height_notify)
+
+    def _apply_height_notify(self):
+        self._height_notify_pending = False
+        self.updateGeometry()
+        host = self._height_host()
+        if host is not None:
+            host._refresh_category_stack_height()
+
+
+def build_page_content(content, entries, page=None):
+    """Build settings/dashboard content from a small declarative schema.
+
+    Schema rules:
+      title: label/text, note, children=[item|link|text]
+      item: label, note, control (QWidget)
+      link: label, note, action or mode/action; action callable or URL
+      text: text, links=[link specs]
+      actions: buttons=[{label, callback, color}]
+
+    All typography, spacing, and colors are defined by the page stylesheet.
+    """
+    if not isinstance(entries, (list, tuple)):
+        raise TypeError("entries 必须是 list 或 tuple")
+
+    scale = getattr(page, "_scale", 1.0)
+
+    def note_label(note):
+        if note is None or str(note).strip() == "":
+            return None
+        label = QLabel(str(note))
+        label.setObjectName("settingsRowDescription")
+        label.setWordWrap(True)
+        DashboardSettingsPage._align_label(label)
+        return label
+
+    def dispatch_link(spec):
+        action = spec.get("action")
+        mode = spec.get("mode", "auto")
+        if mode in ("goto", "select"):
+            if not callable(action):
+                raise TypeError(f"{mode} 链接的 action 必须是 callable")
+            action()
+        elif mode == "browser":
+            if not isinstance(action, str) or not action.strip():
+                raise ValueError("browser 链接必须提供非空 URL")
+            QDesktopServices.openUrl(QUrl(action))
+        elif mode == "auto":
+            if callable(action):
+                action()
+            elif isinstance(action, str) and action.strip():
+                QDesktopServices.openUrl(QUrl(action))
+            else:
+                raise ValueError("link 项必须提供 callable 或 URL action")
+        else:
+            raise ValueError(f"未知 link mode: {mode!r}")
+
+    def add_link(layout, spec):
+        if not isinstance(spec, dict) or not spec.get("label"):
+            raise ValueError("link 必须是包含 label 的字典")
+        label = QLabel()
+        label.setObjectName("settingsLink")
+        label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+        )
+        label.setText(f'<a href="page-action" style="color: {ACCENT}; text-decoration: underline;">{html.escape(str(spec["label"]))}</a>')
+        label.linkActivated.connect(lambda _href, item=spec: dispatch_link(item))
+        spec["widget"] = label
+        layout.addWidget(label)
+        n = note_label(spec.get("note"))
+        if n is not None:
+            layout.addWidget(n)
+        return label
+
+    def add_item(layout, spec):
+        control = spec.get("control")
+        if control is None and page is not None and spec.get("control_type"):
+            control = page._create_page_control(spec)
+            spec["control"] = control
+        if not isinstance(control, QWidget):
+            raise TypeError("item 必须提供 QWidget control 或合法 control_type")
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        pad = round(12 * scale)
+        row_layout.setContentsMargins(0, pad, 0, pad)
+        row_layout.setSpacing(max(4, round(8 * scale)))
+        text_host = QWidget()
+        text_layout = QVBoxLayout(text_host)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(max(3, round(6 * scale)))
+        name = QLabel(str(spec.get("label", "")))
+        name.setObjectName("settingsRowLabel")
+        text_layout.addWidget(name)
+        n = note_label(spec.get("note"))
+        if n is not None:
+            text_layout.addWidget(n)
+        row_layout.addWidget(text_host)
+        # 控件紧跟在说明文本下方；默认左对齐，full_width 时占满整行
+        if spec.get("full_width"):
+            row_layout.addWidget(control)
+        else:
+            row_layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(row)
+        # 记录整行容器，便于调用方按条件显示/隐藏该行
+        spec["row"] = row
+        if page is not None and hasattr(page, "_search_items"):
+            page._search_items.append({
+                "title": spec.get("label", ""),
+                "description": spec.get("note", ""),
+                "category_index": getattr(page, "_current_category_index", 0),
+                "glyph": getattr(page, "_current_category_glyph", ""),
+                "row": row,
+            })
+        return row
+
+    def add_text(layout, spec):
+        host = QWidget()
+        vl = QVBoxLayout(host)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(0)
+        label = QLabel(str(spec.get("text", "")))
+        label.setObjectName("settingsPageDescription")
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        vl.addWidget(label)
+        for link_spec in spec.get("links", []):
+            add_link(vl, link_spec)
+        layout.addWidget(host)
+        # 暴露文字标签，便于调用方在数据到达后原地更新内容
+        spec["widget"] = label
+        return host
+
+    def add_actions(layout, spec):
+        actions = spec.get("buttons")
+        if not isinstance(actions, (list, tuple)) or not actions:
+            raise ValueError("actions 必须提供非空 buttons")
+        host = QWidget()
+        row = QHBoxLayout(host)
+        row.setContentsMargins(0, round(8 * scale), 0, round(8 * scale))
+        row.setSpacing(round(8 * scale))
+        row.addStretch(1)
+        for action in actions:
+            if not isinstance(action, dict) or not action.get("label"):
+                raise ValueError("actions.buttons 项必须提供 label")
+            callback = action.get("callback")
+            if not callable(callback):
+                raise TypeError("actions.buttons 项必须提供 callable callback")
+            button = DashboardColorButton(
+                str(action["label"]),
+                action.get("color", _standard_button_color()),
+                host,
+            )
+            button.apply_scale(scale)
+            button.clicked.connect(
+                lambda _checked=False, callback=callback: callback()
+            )
+            action["button"] = button
+            row.addWidget(button)
+        layout.addWidget(host)
+        return host
+
+    def add_entry(layout, spec, nested=False):
+        if not isinstance(spec, dict):
+            raise TypeError("页面条目必须是字典")
+        kind = spec.get("type")
+        if kind == "title":
+            host = QWidget()
+            vl = QVBoxLayout(host)
+            vl.setContentsMargins(0, 0, 0, 0)
+            vl.setSpacing(0)
+            label = QLabel(str(spec.get("label", spec.get("text", ""))))
+            label.setObjectName("settingsSectionTitle")
+            DashboardSettingsPage._align_label(label)
+            vl.addWidget(label)
+            n = note_label(spec.get("note"))
+            if n is not None:
+                vl.addWidget(n)
+            for child in spec.get("children", []):
+                if child.get("type") not in ("item", "link", "text"):
+                    raise ValueError("title children 仅支持 item/link/text")
+                add_entry(vl, child, nested=True)
+            layout.addWidget(host)
+            return host
+        if kind == "item":
+            # The same renderer handles top-level and nested declarative items.
+            return add_item(layout, spec)
+        if kind == "list":
+            schema = spec.get("schema")
+            if not isinstance(schema, dict):
+                raise TypeError("list entry 必须提供 schema 字典")
+            data = spec.get("data", [])
+            list_widget = DashboardSchemaList(schema, data, page)
+            list_widget.setObjectName(spec.get("object_name", "dashboardSchemaListHost"))
+            layout.addWidget(list_widget)
+            if callable(spec.get("on_selection_changed")):
+                list_widget.selectionChanged.connect(spec["on_selection_changed"])
+            spec["widget"] = list_widget
+            return list_widget
+        if kind == "link":
+            return add_link(layout, spec)
+        if kind == "text":
+            return add_text(layout, spec)
+        if kind == "actions":
+            return add_actions(layout, spec)
+        raise ValueError(f"未知页面内容类型: {kind!r}")
+
+    for entry in entries:
+        add_entry(content, entry)
+    return content
+
+
+class DashboardSettingsPage(QWidget):
+    """设置页以内嵌双栏布局呈现，并直接编辑应用配置"""
+
+    SIDEBAR_GROUP_LABEL = "设置"
+
+    CATEGORY_DEFINITIONS = (
+        {
+            "display_name": "作业浮窗",
+            "content": "亮度和颜色、缩放与布局、显示区域",
+            "glyph": "\uE7F4",
+            "builder": "_build_display_category",
+        },
+        {
+            "display_name": "作业显示",
+            "content": "标题、作业文字和显示样式",
+            "glyph": "\uE790",
+            "builder": "_build_appearance_category",
+        },
+        {
+            "display_name": "自定义信息",
+            "content": "学校、班级",
+            "glyph": "\uE77B",
+            "builder": "_build_custom_info_category",
+        },
+        {
+            "display_name": "程序",
+            "content": "启动、打开方式和窗口尺寸",
+            "glyph": "\uE71D",
+            "builder": "_build_preferences_category",
+        },
+    )
+
+    OPEN_ACTIONS = (
+        ("fluent_dashboard", "现代仪表盘"),
+        ("assignment_edit", "编辑作业"),
+        ("assignment_editor", "作业编辑器（旧版）"),
+    )
+    TRAY_ACTIONS = TRAY_MENU_ACTIONS + (("menu", "托盘菜单"),)
+
+    def __init__(self, dashboard):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self._scale = max(
+            MIN_UI_SCALE,
+            min(MAX_UI_SCALE, getattr(dashboard, "_scale", 1.0)),
+        )
+        self._loading = True
+        self._dirty = False
+        self._config = load_config(CONFIG_FILE)
+        self._animation_params = {}
+        self._title_theme_params = {}
+        self._title_theme_params_link = None
+        self._title_theme_params_link_spec = None
+        self._tray_menu_prefs = None
+        self._controls = {}
+        self._category_buttons = []
+        self._categories = []
+        self._category_glyphs = []
+        self._search_items = []
+        self._nav_icons = []
+        self._row_layouts = []
+        self._row_text_layouts = []
+        self._sidebar_transitioning = False
+        self._sidebar_width_animation = None
+        self._sidebar_toggle_animation = None
+        self._settings_footer = None
+        self._build_ui()
+        self._load_values()
+        self._loading = False
+        self.apply_scale(self._scale)
+
+    def _build_ui(self):
+        layout, right, right_layout = build_standard_dashboard_page(
+            self, self.CATEGORY_DEFINITIONS
+        )
+
+        footer = QWidget()
+        footer.setObjectName("settingsFooter")
+        self._settings_footer = footer
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(0, 0, 0, 0)
+        self.status = QLabel("更改会在保存后生效")
+        self.status.setObjectName("settingsStatus")
+        footer_layout.addWidget(self.status, 1)
+        action_layout = QHBoxLayout()
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.setSpacing(0)
+        self.cancel_button = DashboardColorButton("×", "#ECECEC")
+        self.cancel_button.setObjectName("settingsCancelButton")
+        self.cancel_button.setAccessibleName("取消更改")
+        self.cancel_button.setToolTip("取消更改")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self._show_cancel_menu)
+        action_layout.addWidget(self.cancel_button)
+        self.cancel_menu = AnimatedActionMenu(self.cancel_button)
+        self.cancel_menu.setObjectName("settingsCancelMenu")
+        self.cancel_confirm_action = self.cancel_menu.addAction(
+            "\u00a0\u00a0确定取消更改"
+        )
+        self.cancel_confirm_action.triggered.connect(self._cancel_changes)
+        self.save_button = DashboardColorButton(
+            "保存更改", "#315E7D", disabled_color="#AAB8C1",
+            disabled_text_color="#FFFFFF",
+        )
+        self.save_button.setObjectName("settingsSave")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self._save)
+        action_layout.addWidget(self.save_button)
+        footer_layout.addLayout(action_layout)
+        right_layout.addWidget(footer)
+        layout.addWidget(right, 1)
+        self._select_category(0)
+
+    def _new_category(self):
+        page = QWidget()
+        page.setObjectName("settingsCategory")
+        content = QVBoxLayout(page)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        return page, content
+
+    @staticmethod
+    def _align_label(label):
+        label.setIndent(0)
+        label.setMargin(0)
+        label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+
+    def _new_form_layout(self):
+        layout = QFormLayout()
+        layout.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+        layout.setHorizontalSpacing(round(18 * self._scale))
+        layout.setVerticalSpacing(round(12 * self._scale))
+        return layout
+
+    def _add_form_row(self, layout, label, control):
+        title = QLabel(label)
+        title.setObjectName("settingsRowLabel")
+        self._align_label(title)
+        layout.addRow(title, control)
+        return title
+
+    def _create_page_control(self, spec):
+        """Create/register a control from the declarative page schema."""
+        kind = spec.get("control_type")
+        key = spec.get("key")
+        if not key:
+            raise ValueError("声明式 item control 必须提供 key")
+        if key in self._controls:
+            raise ValueError(f"重复的声明式控件 key: {key!r}")
+        if kind == "slider":
+            control = NumberSlider(spec.get("minimum", 0), spec.get("maximum", 100), spec.get("suffix", ""))
+            signal = control.valueChanged
+            name = "settingsSliderControl"
+        elif kind == "combo":
+            control = SettingsComboBox()
+            choices = spec.get("choices")
+            if not isinstance(choices, (list, tuple)) or not choices:
+                raise ValueError(f"{key}: combo 必须提供非空 choices")
+            for value, label in choices:
+                control.addItem(str(label), value)
+            signal = control.currentIndexChanged
+            name = "settingsControl"
+        elif kind == "text":
+            control = SettingsLineEdit()
+            signal = control.textChanged
+            name = "settingsControl"
+        elif kind == "color":
+            control = SettingsColorButton()
+            signal = control.colorChanged
+            name = "settingsControl"
+        elif kind == "switch":
+            control = SettingsSwitch(spec.get("control_label", ""))
+            signal = control.stateChanged
+            name = "settingsControl"
+        else:
+            raise ValueError(f"{key}: 不支持的 control_type {kind!r}")
+        control.setObjectName(name)
+        self._controls[key] = control
+        signal.connect(lambda *_args, field=key: self._mark_dirty(field))
+        return control
+
+    def _render_schema(self, page, entries):
+        content = page.layout()
+        build_page_content(content, entries, self)
+        content.addStretch(1)
+        return page
+
+    # Settings rows, sections, links and controls are rendered exclusively by
+    # build_page_content() from declarative entries. Legacy _add_* row builders
+    # were removed to avoid parallel imperative construction paths.
+
+    def _build_display_category(self):
+        page, content = self._new_category()
+        entries = [
+            {"type":"title", "label":"显示区域", "note":"使用屏幕百分比定位作业浮窗", "children":[
+                {"type":"item", "key":"display_range_left_percent", "control_type":"slider", "label":"左侧", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
+                {"type":"item", "key":"display_range_right_percent", "control_type":"slider", "label":"右侧", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
+                {"type":"item", "key":"display_range_top_percent", "control_type":"slider", "label":"顶部", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
+                {"type":"item", "key":"display_range_bottom_percent", "control_type":"slider", "label":"底部", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
+            ]},
+            {"type":"title", "label":"外观", "children":[
+                {"type":"item", "key":"window_alpha", "control_type":"slider", "label":"窗口透明度", "note":"调整作业浮窗的不透明程度", "minimum":10,"maximum":100,"suffix":" %"},
+                {"type":"item", "key":"section_spacing_permill", "control_type":"slider", "label":"科目间距", "note":"调整不同科目之间的留白", "minimum":1,"maximum":300,"suffix":" ‰"},
+                {"type":"item", "key":"display_animation", "control_type":"combo", "label":"显示动画", "note":"选择作业浮窗的循环动画", "choices":tuple((k,v["label"]) for k,v in DISPLAY_ANIMATION_REGISTRY.items())},
+                {"type":"link", "label":"编辑动画参数", "mode":"goto", "action":self._edit_animation_parameters},
+            ]},
+        ]
+        self._animation_params_link = None
+        self._render_schema(page, entries)
+        return page
+
+    def _build_appearance_category(self):
+        page, content = self._new_category()
+        alignments = (("靠左", "靠左"), ("靠右", "靠右"))
+        theme_params_link = {
+            "type": "link",
+            "label": "编辑标题主题参数",
+            "mode": "goto",
+            "action": self._edit_title_theme_parameters,
+        }
+        entries = [
+            {"type":"title", "label":"标题", "children":[
+                {"type":"item","key":"title_theme","control_type":"combo","label":"标题主题","note":"选择科目标题的显示样式","choices":tuple((key,spec["label"]) for key,spec in TITLE_THEME_REGISTRY.items())},
+                theme_params_link,
+                {"type":"item","key":"title_width_permill","control_type":"slider","label":"标题宽度","note":"标题区域宽度","minimum":1,"maximum":300,"suffix":" ‰"},
+                {"type":"item","key":"title_length_permill","control_type":"slider","label":"标题高度","note":"标题区域高度","minimum":1,"maximum":300,"suffix":" ‰"},
+                {"type":"item","key":"title_font_size","control_type":"slider","label":"标题字号","note":"标题文字大小","minimum":1,"maximum":200,"suffix":" px"},
+                {"type":"item","key":"title_alignment","control_type":"combo","label":"标题排版","note":"设置标题文字对齐方式","choices":alignments},
+            ]},
+            {"type":"title", "label":"作业文字", "children":[
+                {"type":"item","key":"assignment_font_size","control_type":"slider","label":"作业字号","note":"主要作业文字大小","minimum":1,"maximum":200,"suffix":" px"},
+                {"type":"item","key":"assignment_alignment","control_type":"combo","label":"作业排版","note":"设置作业文字对齐方式","choices":alignments},
+                {"type":"item","key":"assignment_font_color","control_type":"color","label":"作业字体颜色","note":"点击色块选择颜色"},
+                {"type":"item","key":"secondary_assignment_font_size","control_type":"slider","label":"次要作业字号","note":"次要作业文字大小","minimum":1,"maximum":200,"suffix":" px"},
+                {"type":"item","key":"secondary_assignment_font_color","control_type":"color","label":"次要作业颜色","note":"点击色块选择颜色"},
+                {"type":"item","key":"assignment_prefix","control_type":"text","label":"作业前缀","note":"显示在每项作业前"},
+                {"type":"item","key":"assignment_suffix","control_type":"text","label":"作业后缀","note":"显示在每项作业后"},
+            ]},
+        ]
+        self._render_schema(page, entries)
+        self._title_theme_params_link_spec = theme_params_link
+        self._title_theme_params_link = theme_params_link["widget"]
+        self._controls["title_theme"].currentIndexChanged.connect(
+            self._update_title_theme_parameters_link
+        )
+        self._update_title_theme_parameters_link()
+        return page
+
+    def _build_preferences_category(self):
+        page, content = self._new_category()
+        entries = [
+            {"type":"title","label":"启动与操作","children":[
+                {"type":"item","key":"auto_start_display","control_type":"switch","label":"开机启动","note":"随 Windows 启动 Homework Manager"},
+                {"type":"item","key":"open_action","control_type":"combo","label":"打开应用时","note":"选择打开 Homework Manager 时显示的页面","choices":self.OPEN_ACTIONS},
+                {"type":"item","key":"tray_click_action","control_type":"combo","label":"点击托盘图标时","note":"选择单击系统托盘图标的操作","choices":tuple((value,label) for value,label in self.TRAY_ACTIONS)},
+                {"type":"link","label":"选择哪些选项显示在托盘菜单上","mode":"select","action":self._edit_tray_menu},
+            ]},
+            {"type":"title","label":"窗口大小","children":[
+                {"type":"item","key":"editor_width_percent","control_type":"slider","label":"编辑器宽度","note":"作业编辑器（旧版）的初始宽度","minimum":10,"maximum":100,"suffix":" %"},
+                {"type":"item","key":"editor_height_percent","control_type":"slider","label":"编辑器高度","note":"作业编辑器（旧版）的初始高度","minimum":10,"maximum":100,"suffix":" %"},
+            ]},
+        ]
+        self._render_schema(page, entries)
+        return page
+
+    def _build_custom_info_category(self):
+        page, content = self._new_category()
+        entries = [{"type":"title","label":"信息","children":[
+            {"type":"item","key":"school","control_type":"text","label":"学校","note":"将会用于推送邮件中的发件标识"},
+            {"type":"item","key":"class","control_type":"text","label":"班级","note":"将会用于推送邮件中的发件标识"},
+        ]}]
+        self._render_schema(page, entries)
+        return page
+
+    def _load_values(self):
+        self._loading = True
+        for key, control in self._controls.items():
+            value = self._config.get(key)
+            if isinstance(control, QCheckBox):
+                control.setChecked(bool(value))
+            elif isinstance(control, QComboBox):
+                index = control.findData(value)
+                if index < 0:
+                    control.addItem(str(value), value)
+                    index = control.count() - 1
+                control.setCurrentIndex(index)
+            elif isinstance(control, NumberSlider):
+                control.setValue(int(value))
+            elif isinstance(control, SettingsColorButton):
+                control.setColor(str(value if value is not None else "#000000"))
+            else:
+                control.setText(str(value if value is not None else ""))
+        self._loading = False
+        self._dirty = False
+        self.cancel_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.status.setText("更改会在保存后生效")
+
+    def _mark_dirty(self, _key):
+        if self._loading:
+            return
+        self._dirty = True
+        self.cancel_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self.status.setText("有尚未保存的更改")
+
+    def _show_cancel_menu(self):
+        if not self._dirty:
+            return
+        self.cancel_menu.adjustSize()
+        menu_size = self.cancel_menu.sizeHint()
+        position = self.cancel_button.mapToGlobal(
+            QPoint(
+                self.cancel_button.width() - menu_size.width(),
+                -menu_size.height() - max(2, round(4 * self._scale)),
+            )
+        )
+        self.cancel_menu.popup(position)
+
+    def _cancel_changes(self):
+        if not self._dirty:
+            return
+        self.cancel_menu.close()
+        self._animation_params.clear()
+        self._title_theme_params.clear()
+        self._tray_menu_prefs = None
+        self._load_values()
+        self.status.setText("更改已取消")
+
+    def _edit_animation_parameters(self, _link=None):
+        animation = self._controls["display_animation"].currentData()
+        specification = DISPLAY_ANIMATION_REGISTRY.get(animation)
+        if specification is None:
+            self.dashboard.show_message_popup(
+                "动画参数", "所选动画没有可编辑的参数"
+            )
+            return
+
+        fields = specification["parameters"]
+        if not fields:
+            self.dashboard.show_message_popup(
+                "动画参数", "该动画没有可调整的参数"
+            )
+            return
+
+        try:
+            params = dict(
+                self._animation_params.get(animation)
+                or load_display_animation_params(APPLICATION_DIR, animation)
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("加载动画参数失败", str(error))
+            return
+
+        sliders = {}
+        children = []
+        for key, _label, _kind in fields:
+            ui = ANIMATION_PARAMETER_UI.get(key)
+            if ui is None:
+                raise KeyError("动画参数缺少界面配置: {}".format(key))
+            label, minimum, maximum, suffix, note = ui
+            try:
+                current = int(params.get(key, minimum))
+            except (TypeError, ValueError):
+                current = minimum
+            control = NumberSlider(minimum, maximum, suffix, self)
+            control.apply_scale(self._scale)
+            control.setValue(current)
+            sliders[key] = control
+            children.append({
+                "type": "item",
+                "label": label,
+                "note": note,
+                "control": control,
+            })
+
+        def commit():
+            self._animation_params[animation] = {
+                key: control.value() for key, control in sliders.items()
+            }
+            self._mark_dirty("display_animation")
+            self.dashboard.close_popup_page()
+
+        content_entries = [
+            {
+                "type": "title",
+                "label": specification["label"],
+                "children": children,
+            },
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "取消",
+                        "callback": self.dashboard.close_popup_page,
+                    },
+                    {
+                        "label": "确定",
+                        "callback": commit,
+                        "color": ACCENT,
+                    },
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup(
+            "动画参数",
+            entries=content_entries,
+        )
+
+    def _update_title_theme_parameters_link(self, *_args):
+        if self._title_theme_params_link is None:
+            return
+        theme = self._controls["title_theme"].currentData()
+        specification = TITLE_THEME_REGISTRY.get(theme, {})
+        enabled = bool(specification.get("parameters"))
+        label = self._title_theme_params_link_spec["label"]
+        color = ACCENT if enabled else "#99969d"
+        self._title_theme_params_link.setEnabled(enabled)
+        self._title_theme_params_link.setText(
+            '<a href="page-action" style="color: {}; text-decoration: underline;">{}</a>'.format(
+                color, html.escape(label)
+            )
+        )
+
+    def _edit_title_theme_parameters(self, _link=None):
+        theme = self._controls["title_theme"].currentData()
+        specification = TITLE_THEME_REGISTRY.get(theme)
+        if specification is None or not specification["parameters"]:
+            return
+
+        try:
+            params = self._title_theme_params.get(theme)
+            if params is None:
+                params = load_title_theme_params(APPLICATION_DIR, theme)
+            params = dict(params)
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("加载标题主题参数失败", str(error))
+            return
+
+        controls = {}
+        children = []
+        for key, label, kind in specification["parameters"]:
+            value = params.get(key, specification["defaults"][key])
+            if kind == "color":
+                control = SettingsColorButton(str(value), self)
+                control.apply_scale(self._scale)
+            else:
+                ui = TITLE_THEME_PARAMETER_UI.get(key)
+                if ui is None:
+                    raise KeyError("标题主题参数缺少界面配置: {}".format(key))
+                minimum, maximum, suffix, note = ui[1:]
+                try:
+                    current = int(value)
+                except (TypeError, ValueError):
+                    current = minimum
+                control = NumberSlider(minimum, maximum, suffix, self)
+                control.apply_scale(self._scale)
+                control.setValue(current)
+            controls[key] = control
+            children.append({
+                "type": "item",
+                "label": label,
+                "note": (
+                    TITLE_THEME_PARAMETER_UI[key][4]
+                    if kind != "color" else "点击色块选择颜色"
+                ),
+                "control": control,
+            })
+
+        def commit():
+            self._title_theme_params[theme] = {
+                key: (
+                    control.color()
+                    if isinstance(control, SettingsColorButton)
+                    else control.value()
+                )
+                for key, control in controls.items()
+            }
+            self._mark_dirty("title_theme")
+            self.dashboard.close_popup_page()
+
+        content_entries = [
+            {
+                "type": "title",
+                "label": specification["label"],
+                "children": children,
+            },
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "取消",
+                        "callback": self.dashboard.close_popup_page,
+                    },
+                    {
+                        "label": "确定",
+                        "callback": commit,
+                        "color": ACCENT,
+                    },
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup(
+            "标题主题参数",
+            entries=content_entries,
+        )
+
+    def _edit_tray_menu(self, _link=None):
+        if self._tray_menu_prefs is not None:
+            order, visible = self._tray_menu_prefs
+            order = list(order)
+            visible = set(visible)
+        else:
+            order, visible = normalize_tray_menu_preferences(self._config)
+            order = list(order)
+            visible = set(visible)
+        action_labels = dict(TRAY_MENU_ACTIONS)
+
+        def commit():
+            self._tray_menu_prefs = (
+                list(order), [key for key in order if key in visible]
+            )
+            self._mark_dirty("tray_menu")
+            self.dashboard.close_popup_page()
+
+        def set_visibility(key, checked):
+            if checked:
+                visible.add(key)
+            else:
+                visible.discard(key)
+
+        def move(key, offset):
+            position = order.index(key)
+            target = position + offset
+            if target < 0 or target >= len(order):
+                return
+            order[position], order[target] = order[target], order[position]
+            rebuild()
+
+        def build_entries():
+            entries = []
+            for key in order:
+                position = order.index(key)
+                row = QWidget()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(round(4 * self._scale))
+                up_button = DashboardColorButton(
+                    "\u2191", _standard_button_color(), row
+                )
+                up_button.apply_scale(self._scale)
+                up_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
+                up_button.setEnabled(position > 0)
+                up_button.clicked.connect(
+                    lambda _=False, action_key=key: move(action_key, -1)
+                )
+                row_layout.addWidget(up_button)
+                down_button = DashboardColorButton(
+                    "\u2193", _standard_button_color(), row
+                )
+                down_button.apply_scale(self._scale)
+                down_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
+                down_button.setEnabled(position < len(order) - 1)
+                down_button.clicked.connect(
+                    lambda _=False, action_key=key: move(action_key, 1)
+                )
+                row_layout.addWidget(down_button)
+                switch = SettingsSwitch(row)
+                switch.apply_scale(self._scale)
+                switch.setChecked(key in visible)
+                switch.toggled.connect(
+                    lambda checked, action_key=key: set_visibility(action_key, checked)
+                )
+                row_layout.addWidget(switch)
+                entries.append({
+                    "type": "item",
+                    "label": action_labels[key],
+                    "control": row,
+                })
+            entries.append({
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "取消",
+                        "callback": self.dashboard.close_popup_page,
+                    },
+                    {
+                        "label": "确定",
+                        "callback": commit,
+                        "color": ACCENT,
+                    },
+                ],
+            })
+            return entries
+
+        def rebuild():
+            popup = self.dashboard._popup_layer
+            if popup is not None:
+                popup.replace_current_page(
+                    "托盘菜单",
+                    build_entries(),
+                    "调整托盘菜单项的顺序和显示状态",
+                )
+
+        self.dashboard.show_top_level_popup(
+            "托盘菜单",
+            entries=build_entries(),
+            description="调整托盘菜单项的顺序和显示状态",
+        )
+
+    def _refresh_category_stack_height(self):
+        """按当前分类页面的内容高度锁定 category_stack 的高度"""
+        page_widget = self.category_stack.currentWidget()
+        if page_widget is None:
+            return
+        self.category_stack.layout().activate()
+        page_margins = self.category_stack.contentsMargins()
+        self.category_stack.setFixedHeight(
+            page_widget.sizeHint().height()
+            + page_margins.top()
+            + page_margins.bottom()
+        )
+
+    def _select_category(self, index, record=True):
+        current = self.category_stack.currentIndex()
+        if (
+            record
+            and index != current
+            and self.dashboard._stack.currentWidget() is self
+        ):
+            self.dashboard._remember_view()
+        self.category_stack.setCurrentIndex(index)
+        self._refresh_category_stack_height()
+        self.category_scroll.verticalScrollBar().setValue(0)
+        title, description, _page = self._categories[index]
+        self.category_title.setText(title)
+        self.category_description.setText(description)
+        for button_index, (button, _title, _description) in enumerate(self._category_buttons):
+            button.setChecked(button_index == index)
+
+    def _toggle_sidebar(self):
+        if self._sidebar_transitioning:
+            return
+
+        collapsed = not getattr(self, "_sidebar_collapsed", False)
+        self._sidebar_collapsed = collapsed
+        self._sidebar_transitioning = True
+        self._set_expanded_sidebar_button_widths()
+
+        start_width = self.sidebar.width()
+        if collapsed:
+            target_width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+            slide_out = -start_width
+            easing = QEasingCurve.Type.OutCubic
+        else:
+            target_width = max(
+                210,
+                min(round(330 * self._scale), round(self.width() * 0.36)),
+            )
+            slide_out = self.sidebar_toggle_slot.width()
+            easing = QEasingCurve.Type.InCubic
+
+        self._sidebar_width_animation = QPropertyAnimation(
+            self.sidebar, b"animatedWidth", self
+        )
+        self._sidebar_width_animation.setDuration(260)
+        self._sidebar_width_animation.setStartValue(start_width)
+        self._sidebar_width_animation.setEndValue(target_width)
+        self._sidebar_width_animation.setEasingCurve(easing)
+        self._sidebar_width_animation.finished.connect(
+            lambda: self._finish_sidebar_transition(collapsed, easing)
+        )
+
+        self._sidebar_toggle_animation = QPropertyAnimation(
+            self.sidebar_toggle_slot, b"slideOffset", self
+        )
+        self._sidebar_toggle_animation.setDuration(90)
+        self._sidebar_toggle_animation.setStartValue(
+            self.sidebar_toggle_slot.slideOffset
+        )
+        self._sidebar_toggle_animation.setEndValue(slide_out)
+        self._sidebar_toggle_animation.setEasingCurve(easing)
+
+        self._sidebar_width_animation.start()
+        self._sidebar_toggle_animation.start()
+
+    def _finish_sidebar_transition(self, collapsed, easing):
+        style = (
+            Qt.ToolButtonStyle.ToolButtonIconOnly
+            if collapsed
+            else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        for button, _title, _description in self._category_buttons:
+            button.setToolButtonStyle(style)
+        self.home_button.setToolButtonStyle(style)
+        self.sidebar_toggle.setToolButtonStyle(style)
+        for button in [self.sidebar_toggle, self.home_button] + [
+            item[0] for item in self._category_buttons
+        ]:
+            button.setProperty("sidebarCollapsed", collapsed)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+        self.search_container.setVisible(not collapsed)
+        self.group_container.setVisible(not collapsed)
+        self.sidebar_toggle.setToolTip(
+            "展开侧边栏" if collapsed else "折叠侧边栏"
+        )
+        self.apply_sidebar_width(force=True)
+        self.dashboard._sync_settings_titlebar()
+
+        slide_in = (
+            self.sidebar_toggle_slot.width()
+            if collapsed
+            else -self.sidebar_toggle_slot.width()
+        )
+        self.sidebar_toggle_slot.slideOffset = slide_in
+        self._sidebar_toggle_animation = QPropertyAnimation(
+            self.sidebar_toggle_slot, b"slideOffset", self
+        )
+        self._sidebar_toggle_animation.setDuration(90)
+        self._sidebar_toggle_animation.setStartValue(slide_in)
+        self._sidebar_toggle_animation.setEndValue(0)
+        self._sidebar_toggle_animation.setEasingCurve(easing)
+        self._sidebar_toggle_animation.finished.connect(
+            self._complete_sidebar_transition
+        )
+        self._sidebar_toggle_animation.start()
+
+    def _complete_sidebar_transition(self):
+        self._sidebar_transitioning = False
+
+    def _set_expanded_sidebar_button_widths(self):
+        for button, _title, _description in self._category_buttons:
+            button.setMinimumWidth(0)
+            button.setMaximumWidth(16777215)
+            button.setMinimumSize(0, round(48 * self._scale))
+            button.setMaximumHeight(16777215)
+        self.home_button.setMinimumSize(0, round(48 * self._scale))
+        self.home_button.setMinimumWidth(0)
+        self.home_button.setMaximumWidth(16777215)
+        self.home_button.setMaximumHeight(16777215)
+        self.sidebar_toggle.setMinimumWidth(0)
+        self.sidebar_toggle.setMaximumWidth(16777215)
+        self.sidebar_toggle.setMinimumSize(0, round(48 * self._scale))
+        self.sidebar_toggle.setMaximumHeight(16777215)
+
+    def global_search_entries(self):
+        entries = []
+        for index, (title, description, _page) in enumerate(self._categories):
+            entries.append(
+                {
+                    "title": title,
+                    "description": description,
+                    "glyph": self._category_glyphs[index],
+                    "target": ("settings", index, None),
+                }
+            )
+        for item in self._search_items:
+            category_title = self._categories[item["category_index"]][0]
+            entries.append(
+                {
+                    "title": item["title"],
+                    "description": f'{category_title} · {item["description"]}',
+                    "glyph": item["glyph"],
+                    "target": (
+                        "settings",
+                        item["category_index"],
+                        item["row"],
+                    ),
+                }
+            )
+        return entries
+
+    def show_search_result(self, index, row=None):
+        self._select_category(index, record=False)
+        if row is not None:
+            self.category_stack.layout().activate()
+            self.category_scroll.ensureWidgetVisible(
+                row, 0, max(40, round(80 * self._scale))
+            )
+
+    def _save(self):
+        updated = dict(self._config)
+        for key, control in self._controls.items():
+            if isinstance(control, QCheckBox):
+                value = control.isChecked()
+            elif isinstance(control, QComboBox):
+                value = control.currentData()
+            elif isinstance(control, NumberSlider):
+                value = control.value()
+            elif isinstance(control, SettingsColorButton):
+                value = control.color()
+            else:
+                value = control.text()
+            updated[key] = value
+
+        if self._tray_menu_prefs is not None:
+            order, visible = self._tray_menu_prefs
+            updated["tray_menu_action_order"] = list(order)
+            updated["tray_menu_visible_actions"] = list(visible)
+
+        if updated["display_range_left_percent"] >= updated["display_range_right_percent"]:
+            self._show_validation_error("显示区域的左侧必须小于右侧")
+            return
+        if updated["display_range_top_percent"] >= updated["display_range_bottom_percent"]:
+            self._show_validation_error("显示区域的顶部必须小于底部")
+            return
+        for key in ("assignment_font_color", "secondary_assignment_font_color"):
+            if not QColor(str(updated[key])).isValid():
+                self._show_validation_error("{}不是有效的颜色值".format(
+                    "作业字体颜色" if key == "assignment_font_color" else "次要作业颜色"
+                ))
+                return
+
+        try:
+            if self._animation_params or self._title_theme_params:
+                create_custom_backup(APPLICATION_DIR)
+                for name, params in self._animation_params.items():
+                    save_display_animation_params(APPLICATION_DIR, name, params)
+                for name, params in self._title_theme_params.items():
+                    save_title_theme_params(APPLICATION_DIR, name, params)
+            if CONFIG_FILE.is_file():
+                ensure_backup_layout(APPLICATION_DIR)
+                backup = next_backup_path(
+                    backup_directory(APPLICATION_DIR, "config"),
+                    ".json.bak",
+                    automatic=True,
+                )
+                shutil.copy2(CONFIG_FILE, backup)
+            save_config(CONFIG_FILE, updated)
+            update_display_startup(updated["auto_start_display"])
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("保存失败", str(error))
+            self.status.setText("保存失败")
+            return
+
+        restart_required = any(
+            self._config.get(key) != updated.get(key)
+            for key in RESTART_REQUIRED_CONFIG_KEYS
+        )
+        self._config = updated
+        self._animation_params.clear()
+        self._title_theme_params.clear()
+        self._tray_menu_prefs = None
+        self._dirty = False
+        self.cancel_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.status.setText("设置已保存")
+        try:
+            update_stats(APPLICATION_DIR, settings_saved=1)
+        except OSError:
+            pass
+        notify_config_saved()
+        if restart_required:
+            show_restart_notification()
+        else:
+            show_windows_notification("已保存 Homework Manager 配置", "保存完成")
+
+    def _show_validation_error(self, message):
+        self.dashboard.show_message_popup("设置无效", message)
+
+    def apply_sidebar_width(self, width=None, force=False):
+        if self._sidebar_transitioning and not force:
+            return
+        width = self.width() if width is None else width
+        if getattr(self, "_sidebar_collapsed", False):
+            width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+            self.sidebar.setFixedWidth(width)
+            for button, _title, _description in self._category_buttons:
+                button.setFixedSize(width, width)
+            self.home_button.setFixedSize(width, width)
+            self.sidebar_toggle.setFixedSize(width, width)
+            return
+        self.sidebar.setFixedWidth(
+            max(210, min(round(330 * self._scale), round(width * 0.36)))
+        )
+        self._set_expanded_sidebar_button_widths()
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self.apply_sidebar_width()
+        self.sidebar.layout().setContentsMargins(
+            0, round(10 * scale), 0, round(14 * scale)
+        )
+        self.search_container.layout().setContentsMargins(
+            round(16 * scale), round(8 * scale), round(14 * scale), round(8 * scale)
+        )
+        self.group_container.layout().setContentsMargins(
+            round(16 * scale), 0, round(14 * scale), 0
+        )
+        self.search.set_border_width(self.search.BORDER_WIDTH * scale)
+        combo_width = round(260 * scale)
+        for control in self._controls.values():
+            if isinstance(control, SettingsComboBox):
+                control.setFixedWidth(combo_width)
+                control.apply_scale(scale)
+            elif isinstance(control, SettingsLineEdit):
+                control.setFixedWidth(round(260 * scale))
+                control.set_border_width(control.BORDER_WIDTH * scale)
+            elif isinstance(control, SettingsColorButton):
+                control.apply_scale(scale)
+        self.cancel_button.apply_scale(scale)
+        cancel_size = max(32, round(36 * scale))
+        self.cancel_button.setFixedSize(cancel_size, cancel_size)
+        cancel_icon_size = max(15, round(16 * scale))
+        self.cancel_button.setIconSize(QSize(cancel_icon_size, cancel_icon_size))
+        self.save_button.apply_scale(scale)
+        self.save_button.setMinimumWidth(round(92 * scale))
+        self.save_button.setFixedHeight(round(36 * scale))
+        cancel_font = QFont(self.font())
+        cancel_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        cancel_font.setPixelSize(max(9, round(14 * scale)))
+        self.cancel_menu.setFont(cancel_font)
+        self.cancel_menu.setMinimumWidth(self.cancel_button.width())
+        cancel_icon_size = max(15, round(16 * scale))
+        self.cancel_confirm_action.setIcon(
+            _font_glyph_icon("\uE73E", "#25252a", cancel_icon_size)
+        )
+        self.status.setContentsMargins(round(10 * scale), 0, 0, 0)
+        self._sidebar_top_gap.changeSize(
+            0, round(24 * scale), QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        title_bar = getattr(self.dashboard, "_title_bar", None)
+        caption_height = (
+            title_bar.height()
+            if title_bar is not None
+            else max(24, round(CAPTION_HEIGHT * scale))
+        )
+        self.category_header.layout().setContentsMargins(
+            round(24 * scale),
+            caption_height + round(26 * scale),
+            round(30 * scale),
+            round(14 * scale),
+        )
+        self.category_header.layout().setSpacing(round(8 * scale))
+        self.category_stack.setContentsMargins(
+            round(24 * scale),
+            round(4 * scale),
+            round(30 * scale),
+            round(22 * scale),
+        )
+        icon_size = max(14, round(22 * scale))
+        search_size = max(10, round(16 * scale))
+        card_description_size = max(9, round(14 * scale))
+        search_pad_left = max(6, round(12 * scale))
+        search_pad_right = max(10, round(24 * scale))
+        for button, glyph in self._nav_icons:
+            button.setIcon(_font_glyph_icon(glyph, "#25252a", icon_size))
+            button.setIconSize(QSize(icon_size, icon_size))
+        for text_layout in self._row_text_layouts:
+            text_layout.setSpacing(max(3, round(6 * scale)))
+        row_padding = round(12 * scale)
+        for row_layout in self._row_layouts:
+            row_layout.setContentsMargins(0, row_padding, 0, row_padding)
+        for control in self._controls.values():
+            if isinstance(control, (NumberSlider, SettingsSwitch)):
+                control.apply_scale(scale)
+        self.category_stack.setStyleSheet(
+            f"""
+            QStackedWidget#settingsCategoryStack {{
+                background: #ffffff;
+                border: none;
+            }}
+            QWidget#settingsCategory {{
+                background: #ffffff;
+                color: #242328;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QLabel#settingsSectionTitle {{
+                color: #201d24;
+                font-size: {max(15, round(21 * scale))}px;
+                padding-top: {round(22 * scale)}px;
+                padding-bottom: {round(8 * scale)}px;
+            }}
+            QLabel#settingsPageDescription, QLabel#settingsRowDescription {{
+                color: #77747b;
+                font-size: {max(9, round(13 * scale))}px;
+            }}
+            QLabel#settingsRowLabel {{
+                color: #28262b;
+                font-size: {max(10, round(15 * scale))}px;
+            }}
+            QLineEdit#settingsControl {{
+                min-width: {round(200 * scale)}px;
+                background: #ffffff;
+                border: none;
+                padding: 0px {round(8 * scale)}px;
+                color: #242328;
+            }}
+            QCheckBox#settingsControl {{
+                background: transparent;
+                border: none;
+                color: #242328;
+            }}
+            QWidget#settingsSliderControl {{
+                min-height: {round(34 * scale)}px;
+                background: transparent;
+                border: none;
+                padding: 0px;
+            }}
+            QLabel#settingsValue {{
+                color: #242328;
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QLineEdit#settingsValueEditor {{
+                background: #ffffff;
+                border: none;
+                color: #242328;
+                font-size: {max(9, round(14 * scale))}px;
+                padding: 0px {round(4 * scale)}px;
+            }}
+            """
+        )
+        self.setStyleSheet(
+            standard_dashboard_page_chrome_style(
+                scale, search_pad_left, search_pad_right
+            )
+            + f"""
+            QWidget#settingsFooter {{
+                background: #ffffff;
+                border-top: 1px solid #e8e8e8;
+                padding: {round(10 * scale)}px {round(30 * scale)}px;
+            }}
+            QLabel#settingsStatus {{
+                color: #77747b;
+                font-size: {max(9, round(12 * scale))}px;
+            }}
+            QLabel#settingsLink {{
+                font-size: {card_description_size}px;
+            }}
+            QMenu#settingsCancelMenu {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                padding: {max(2, round(3 * scale))}px 0px;
+            }}
+            QMenu#settingsCancelMenu::item {{
+                background: transparent;
+                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::icon {{
+                left: {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            """
+        )
+        # scale 改变后 margins / 字号都变了，等事件循环空闲后 layout 重算完
+        # 再按新的 sizeHint 锁定 category_stack 高度
+        QTimer.singleShot(0, self._refresh_category_stack_height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._scale:
+            self.apply_sidebar_width()
+            self.dashboard._sync_settings_titlebar()
+
+
+ASSIGNMENT_SUBJECT_NAMES = {
+    "chinese": "语文", "maths": "数学", "english": "英语", "history": "历史",
+    "politics": "政治", "physics": "物理", "chemistry": "化学",
+    "biology": "生物", "geography": "地理", "it": "信息", "pe": "体育",
+    "art": "美术", "other": "其他",
+}
+ASSIGNMENT_SUBJECT_GLYPHS = {
+    "chinese": "\uE982", "maths": "\uF151", "english": "\uE97E",
+    "history": "\uE823", "politics": "\uE825", "physics": "\uE781",
+    "chemistry": "\uE71C", "biology": "\uE8BE", "geography": "\uE909",
+    "it": "\uE99A", "pe": "\uE805", "other": "\uECA5",
+}
+
+
+class DashboardAssignmentPage(DashboardSettingsPage):
+    """Subject-based assignment editor embedded in the modern dashboard."""
+
+    SIDEBAR_GROUP_LABEL = "编辑"
+
+    def __init__(self, dashboard):
+        self.assignments = self._load_assignments()
+        self._assignment_lists = {}
+        self._assignment_subjects = list(DEFAULT_SUBJECTS)
+        for subject in self.assignments:
+            if subject not in self._assignment_subjects:
+                self._assignment_subjects.append(subject)
+        self.CATEGORY_DEFINITIONS = (
+            {
+                "display_name": "概述",
+                "content": "按科目管理全部作业",
+                "glyph": "\uE74C",
+                "builder": "_build_assignment_category",
+            },
+            *(
+                {
+                    "display_name": ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
+                    "content": "管理{}的作业".format(
+                        ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
+                    ),
+                    "glyph": ASSIGNMENT_SUBJECT_GLYPHS.get(subject, "\uE8D6"),
+                    "builder": "_build_assignment_category",
+                }
+                for subject in self._assignment_subjects
+            ),
+        )
+        super().__init__(dashboard)
+        self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
+        self.search.setPlaceholderText("查找项目和功能")
+        self._settings_footer.hide()
+        self.status.setText("更改会立即保存")
+        self.cancel_button.hide()
+        self.save_button.hide()
+        self._refresh_assignment_views()
+
+    @staticmethod
+    def _load_assignments():
+        raw_data = load_assignment_data(
+            data_directory(APPLICATION_DIR) / "assignment.json", CONFIG_FILE
+        )
+        assignments = {}
+        for subject_work in raw_data:
+            if not isinstance(subject_work, dict):
+                raise ValueError("每个科目必须是 JSON 对象")
+            for subject, entries in subject_work.items():
+                if not isinstance(subject, str) or not subject.strip():
+                    raise ValueError("科目名称必须是非空字符串")
+                if not isinstance(entries, list):
+                    raise ValueError("科目作业必须是 JSON 数组")
+                normalized = []
+                for entry in entries:
+                    if isinstance(entry, str) and entry.strip():
+                        normalized.append({"assignment": entry.strip(), "hide": False})
+                    elif isinstance(entry, dict):
+                        text = entry.get("assignment")
+                        if not isinstance(text, str) or not text.strip():
+                            raise ValueError("作业项必须是非空字符串")
+                        item = dict(entry)
+                        item["assignment"] = text.strip()
+                        item["hide"] = item.get("hide", False)
+                        if not isinstance(item["hide"], bool):
+                            raise ValueError("作业隐藏状态无效")
+                        schedule = normalize_schedule(item.get("schedule"))
+                        if schedule is None:
+                            item.pop("schedule", None)
+                        else:
+                            item["schedule"] = schedule
+                        normalized.append(item)
+                    else:
+                        raise ValueError("作业项必须是非空字符串")
+                assignments[subject] = normalized
+        return assignments
+
+    def _build_assignment_category(self):
+        index = self._current_category_index
+        subject = None if index == 0 else self._assignment_subjects[index - 1]
+        host = QWidget()
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(round(8 * self._scale))
+        if subject is None:
+            for item_subject in self._assignment_subjects:
+                title = QLabel(
+                    ASSIGNMENT_SUBJECT_NAMES.get(item_subject, item_subject)
+                )
+                title.setObjectName("settingsSectionTitle")
+                host_layout.addWidget(title)
+                self._add_assignment_list(host_layout, index, item_subject)
+        else:
+            self._add_assignment_list(host_layout, index, subject)
+        host_layout.addStretch(1)
+        return host
+
+    def _add_assignment_list(self, layout, category_index, subject):
+        def edit_assignment(_record, row):
+            self._open_assignment_editor(subject, row)
+
+        def toggle_visibility(_record, row):
+            self._toggle_assignment_visibility(subject, row)
+
+        def copy_assignment(_record, row):
+            self._copy_assignment(subject, row)
+
+        def move_assignment(_record, row):
+            self._move_assignment(subject, row)
+
+        def remove_assignment(_record, row, button=None):
+            if button is None:
+                button = assignment_list
+            self._show_remove_assignment_menu(button, subject, row)
+
+        def reorder_assignments(_records, order):
+            entries = self.assignments.get(subject, [])
+            if sorted(order) != list(range(len(entries))):
+                return
+            self.assignments[subject] = [entries[index] for index in order]
+            if self._persist_assignments():
+                self._refresh_assignment_views()
+
+        schema = {
+            "selection": "single",
+            "key": "_dashboard_key",
+            "reorder_callback": reorder_assignments,
+            "add_entry": True,
+            "add_title": "添加作业",
+            "add_icon": "\uE710",
+            "add_callback": lambda _checked=False, key=subject:
+                self._open_assignment_editor(key),
+            "expandable": {"actions": [
+                {"label": "更改", "callback": edit_assignment},
+                {
+                    "label": lambda record:
+                        "显示" if record.get("hide", False) else "隐藏",
+                    "enabled": lambda record: record.get("schedule") is None,
+                    "tool_tip": lambda record:
+                        "此作业的显示状态由计划控制"
+                        if record.get("schedule") is not None else "",
+                    "callback": toggle_visibility,
+                },
+                {
+                    "label": "复制",
+                    "callback": copy_assignment,
+                    "menu_only": True,
+                },
+                {
+                    "label": "移动",
+                    "callback": move_assignment,
+                    "menu_only": True,
+                },
+                {
+                    "label": "移除",
+                    "callback": remove_assignment,
+                    "pass_button": True,
+                },
+            ]},
+            "empty_text": "暂无作业",
+            "item": {"title": "assignment", "subtitle": "_dashboard_status"},
+        }
+        assignment_list = DashboardSchemaList(
+            schema, self._assignment_card_data(subject)
+        )
+        layout.addWidget(assignment_list)
+        self._assignment_lists[(category_index, subject)] = assignment_list
+
+    def _assignment_card_data(self, subject):
+        data = []
+        for index, assignment in enumerate(self.assignments.get(subject, [])):
+            details = []
+            if assignment.get("hide", False):
+                details.append("已隐藏")
+            if assignment.get("secondary", False):
+                details.append("次要作业")
+            if assignment.get("schedule") is not None:
+                details.append("由计划控制")
+            record = dict(assignment)
+            record["_dashboard_key"] = index
+            record["_dashboard_status"] = " · ".join(details)
+            data.append(record)
+        return data
+
+    def _refresh_assignment_views(self):
+        for key, assignment_list in self._assignment_lists.items():
+            _category_index, subject = key
+            assignment_list.set_data(self._assignment_card_data(subject))
+        self._refresh_category_stack_height()
+
+    def apply_scale(self, scale):
+        super().apply_scale(scale)
+        for assignment_list in self._assignment_lists.values():
+            assignment_list.refresh()
+
+    def _show_remove_assignment_menu(self, button, subject, index):
+        self.dashboard.show_confirmation_menu(
+            button,
+            "\u00a0\u00a0确定移除作业",
+            lambda: self._remove_assignment(subject, index),
+            icon="\uE73E",
+        )
+
+    def _persist_assignments(self):
+        data = [{subject: entries} for subject, entries in self.assignments.items()]
+        try:
+            save_assignment_data(
+                data_directory(APPLICATION_DIR) / "assignment.json", data
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("保存作业失败", str(error))
+            self.assignments = self._load_assignments()
+            self._refresh_assignment_views()
+            return False
+        try:
+            from runtime import notify_display_assignments_updated
+            display_updated = notify_display_assignments_updated(data)
+        except (OSError, TimeoutError, ValueError) as error:
+            self.status.setText("作业已保存；显示器热更新失败：{}".format(error))
+            return True
+        self.status.setText(
+            "作业已保存并同步到显示器" if display_updated else "作业已保存"
+        )
+        return True
+
+    def _toggle_assignment_visibility(self, subject, index):
+        entry = self.assignments[subject][index]
+        if entry.get("schedule") is not None:
+            return
+        entry["hide"] = not entry.get("hide", False)
+        if self._persist_assignments():
+            self._refresh_assignment_views()
+
+    def _remove_assignment(self, subject, index):
+        del self.assignments[subject][index]
+        if self._persist_assignments():
+            self._refresh_assignment_views()
+
+    def _copy_assignment(self, subject, index):
+        duplicate = copy.deepcopy(self.assignments[subject][index])
+        duplicate["date_modified"] = datetime.now().isoformat(timespec="seconds")
+        self.assignments[subject].insert(index + 1, duplicate)
+        if self._persist_assignments():
+            self._refresh_assignment_views()
+
+    def _move_assignment(self, subject, index):
+        targets = [key for key in self._assignment_subjects if key != subject]
+        if not targets:
+            self.dashboard.show_message_popup("无法移动", "没有其他科目可供移动")
+            return
+        content = QWidget()
+        form = QVBoxLayout(content)
+        label = QLabel("移动到科目")
+        label.setObjectName("settingsRowLabel")
+        form.addWidget(label)
+        selector = SettingsComboBox()
+        selector.apply_scale(self._scale)
+        selector.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        selector.setFixedHeight(max(28, round(36 * self._scale)))
+        for key in targets:
+            selector.addItem(ASSIGNMENT_SUBJECT_NAMES.get(key, key), key)
+        form.addWidget(selector)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = DashboardColorButton("取消", _standard_button_color())
+        cancel.clicked.connect(self.dashboard.close_popup_page)
+        buttons.addWidget(cancel)
+        confirm = DashboardColorButton("确定", ACCENT)
+        buttons.addWidget(confirm)
+        form.addLayout(buttons)
+
+        def commit():
+            target = selector.currentData()
+            self.dashboard.close_popup_page()
+            if target is None or target == subject:
+                return
+            moved = self.assignments[subject].pop(index)
+            moved["date_modified"] = datetime.now().isoformat(timespec="seconds")
+            self.assignments.setdefault(target, []).append(moved)
+            if self._persist_assignments():
+                self._refresh_assignment_views()
+
+        confirm.clicked.connect(commit)
+        self.dashboard.show_top_level_popup("移动作业", custom_content=content)
+
+    def _open_assignment_editor(self, subject, index=None):
+        editing = index is not None
+        original = dict(self.assignments[subject][index]) if editing else {}
+        content = QWidget()
+        form = QVBoxLayout(content)
+        assignment_label = QLabel("作业内容")
+        assignment_label.setObjectName("settingsRowLabel")
+        form.addWidget(assignment_label)
+        text_editor = LongTextEdit(original.get("assignment", ""))
+        text_editor.apply_scale(self._scale)
+        form.addWidget(text_editor, 1)
+
+        properties = QHBoxLayout()
+        hide = SettingsSwitch("隐藏", show_state_text=False)
+        hide.apply_scale(self._scale)
+        hide.setChecked(original.get("hide", False))
+        ignore_prefix = SettingsSwitch("忽略前缀", show_state_text=False)
+        ignore_prefix.apply_scale(self._scale)
+        ignore_prefix.setChecked(original.get("ignore_prefix", False))
+        ignore_suffix = SettingsSwitch("忽略后缀", show_state_text=False)
+        ignore_suffix.apply_scale(self._scale)
+        ignore_suffix.setChecked(original.get("ignore_suffix", False))
+        secondary = SettingsSwitch("次要作业", show_state_text=False)
+        secondary.apply_scale(self._scale)
+        secondary.setChecked(original.get("secondary", False))
+        for control in (hide, ignore_prefix, ignore_suffix, secondary):
+            properties.addWidget(control)
+        form.addLayout(properties)
+
+        schedule_box = QGroupBox("计划")
+        schedule_layout = self._new_form_layout()
+        schedule_box.setLayout(schedule_layout)
+        schedule_type = SettingsComboBox()
+        schedule_type.apply_scale(self._scale)
+        schedule_type.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        schedule_type.setFixedHeight(max(28, round(36 * self._scale)))
+        schedule_type.addItem("无计划", "none")
+        schedule_type.addItem("每周", "weekly")
+        schedule_type.addItem("日期区间", "date_time")
+        current_schedule = original.get("schedule")
+        if current_schedule:
+            schedule_type.setCurrentIndex(
+                1 if current_schedule.get("type") == "weekly" else 2
+            )
+        self._add_form_row(schedule_layout, "计划类型", schedule_type)
+        weekday_host = QWidget()
+        weekday_layout = QHBoxLayout(weekday_host)
+        weekday_layout.setContentsMargins(0, 0, 0, 0)
+        weekday_checks = {}
+        weekday_label = self._add_form_row(
+            schedule_layout, "星期", weekday_host
+        )
+        selected_days = set(
+            current_schedule.get("weekdays", [])
+            if current_schedule and current_schedule.get("type") == "weekly"
+            else []
+        )
+        for name, day in WEEKDAYS:
+            check = SettingsSwitch(
+                name, show_state_text=False, compact=True
+            )
+            check.apply_scale(self._scale)
+            check.setChecked(day in selected_days)
+            weekday_checks[day] = check
+            weekday_layout.addWidget(check)
+        all_day = SettingsSwitch("全天", show_state_text=False)
+        all_day.apply_scale(self._scale)
+        all_day.setChecked(
+            current_schedule.get("all_day", True)
+            if current_schedule and current_schedule.get("type") == "weekly"
+            else True
+        )
+        schedule_layout.addRow("", all_day)
+        start_time = SettingsLineEdit(
+            current_schedule.get("start_time", "08:00")
+            if current_schedule and current_schedule.get("type") == "weekly"
+            else "08:00"
+        )
+        end_time = SettingsLineEdit(
+            current_schedule.get("end_time", "17:00")
+            if current_schedule and current_schedule.get("type") == "weekly"
+            else "17:00"
+        )
+        for field in (start_time, end_time):
+            field.apply_scale(self._scale)
+            field.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+            field.setMinimumWidth(0)
+        weekly_times = QWidget()
+        weekly_times_layout = QHBoxLayout(weekly_times)
+        weekly_times_layout.setContentsMargins(0, 0, 0, 0)
+        weekly_times_layout.addWidget(QLabel("开始"))
+        weekly_times_layout.addWidget(start_time)
+        weekly_times_layout.addWidget(QLabel("结束"))
+        weekly_times_layout.addWidget(end_time)
+        weekly_times_label = self._add_form_row(
+            schedule_layout, "时间（HH:MM）", weekly_times
+        )
+        range_start = SettingsLineEdit(
+            current_schedule.get("start", "").replace("T", " ")
+            if current_schedule and current_schedule.get("type") == "date_time"
+            else ""
+        )
+        range_end = SettingsLineEdit(
+            current_schedule.get("end", "").replace("T", " ")
+            if current_schedule and current_schedule.get("type") == "date_time"
+            else ""
+        )
+        for field in (range_start, range_end):
+            field.apply_scale(self._scale)
+            field.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+            field.setMinimumWidth(0)
+        range_start_label = self._add_form_row(
+            schedule_layout, "开始日期（可留空）", range_start
+        )
+        range_end_label = self._add_form_row(
+            schedule_layout, "结束日期（可留空）", range_end
+        )
+        form.addWidget(schedule_box)
+
+        date_format_hint = QLabel("日期格式：YYYY-MM-DD HH:MM")
+
+        def update_schedule_controls():
+            kind = schedule_type.currentData()
+            is_weekly = kind == "weekly"
+            is_date_time = kind == "date_time"
+            weekday_host.setVisible(is_weekly)
+            weekday_label.setVisible(is_weekly)
+            all_day.setVisible(is_weekly)
+            weekly_times.setVisible(is_weekly)
+            weekly_times_label.setVisible(is_weekly)
+            start_time.setEnabled(is_weekly and not all_day.isChecked())
+            end_time.setEnabled(is_weekly and not all_day.isChecked())
+            range_start.setVisible(is_date_time)
+            range_start_label.setVisible(is_date_time)
+            range_end.setVisible(is_date_time)
+            range_end_label.setVisible(is_date_time)
+            date_format_hint.setVisible(is_date_time)
+            hide.setEnabled(kind == "none")
+
+        schedule_type.currentIndexChanged.connect(update_schedule_controls)
+        all_day.toggled.connect(update_schedule_controls)
+        update_schedule_controls()
+        form.addWidget(date_format_hint)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = DashboardColorButton("取消", _standard_button_color())
+        cancel.clicked.connect(self.dashboard.close_popup_page)
+        buttons.addWidget(cancel)
+        save = DashboardColorButton("确定", ACCENT)
+        buttons.addWidget(save)
+        form.addLayout(buttons)
+
+        def commit():
+            text = text_editor.toPlainText().strip()
+            if not text:
+                self.dashboard.show_message_popup(
+                    "输入无效", "作业内容不能为空"
+                )
+                text_editor.setFocus()
+                return
+            try:
+                schedule = None
+                kind = schedule_type.currentData()
+                if kind == "weekly":
+                    schedule = normalize_schedule({
+                        "type": "weekly",
+                        "weekdays": [
+                            day for day, control in weekday_checks.items()
+                            if control.isChecked()
+                        ],
+                        "all_day": all_day.isChecked(),
+                        "start_time": start_time.text().strip(),
+                        "end_time": end_time.text().strip(),
+                    })
+                elif kind == "date_time":
+                    values = {}
+                    for field, control in (
+                        ("start", range_start), ("end", range_end)
+                    ):
+                        value = control.text().strip()
+                        if value:
+                            values[field] = datetime.strptime(
+                                value, "%Y-%m-%d %H:%M"
+                            ).isoformat(timespec="minutes")
+                    schedule = normalize_schedule({
+                        "type": "date_time", **values
+                    })
+            except ValueError as error:
+                self.dashboard.show_message_popup("计划无效", str(error))
+                return
+            changed = dict(original)
+            changed.update({
+                "assignment": text,
+                "hide": (
+                    not schedule_is_active(schedule)
+                    if schedule is not None else hide.isChecked()
+                ),
+                "ignore_prefix": ignore_prefix.isChecked(),
+                "ignore_suffix": ignore_suffix.isChecked(),
+                "secondary": secondary.isChecked(),
+                "date_modified": datetime.now().isoformat(timespec="seconds"),
+            })
+            if schedule is None:
+                changed.pop("schedule", None)
+            else:
+                changed["schedule"] = schedule
+            if editing:
+                self.assignments[subject][index] = changed
+            else:
+                self.assignments.setdefault(subject, []).append(changed)
+            if self._persist_assignments():
+                self._refresh_assignment_views()
+                self.dashboard.close_popup_page()
+
+        save.clicked.connect(commit)
+        self.dashboard.show_top_level_popup(
+            "更改作业" if editing else "添加作业",
+            custom_content=content,
+        )
+
+    def global_search_entries(self):
+        return [
+            {
+                "title": title,
+                "description": description,
+                "glyph": glyph,
+                "target": ("assignment", index, None),
+            }
+            for index, (title, description, glyph) in enumerate(
+                (("概述", "按科目浏览所有作业", "\uE80F"),)
+                + tuple(
+                    (
+                        ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
+                        "管理该科目的作业",
+                        ASSIGNMENT_SUBJECT_GLYPHS.get(subject, "\uE8D6"),
+                    )
+                    for subject in self._assignment_subjects
+                )
+            )
+        ]
+
+
+class DashboardPushSignals(QObject):
+    smtp_checked = Signal(object)
+    push_finished = Signal(object)
+
+
+class DashboardPushPage(DashboardSettingsPage):
+    """Native dashboard UI for the existing subscription service."""
+
+    SIDEBAR_GROUP_LABEL = "推送"
+    PUSH_CATEGORIES = (
+        ("订阅账户", "管理作业推送的接收账户", "\uE77B", "添加、编辑和排序订阅账户"),
+        ("定时推送", "设置每日自动推送", "\uE121", "推送计划与通知"),
+        ("推送源", "配置并检测 SMTP 发件服务", "\uE8D4", "发件服务器和连接状态"),
+        ("推送格式", "自定义邮件标题和正文", "\uE790", "模板、预览与测试推送"),
+    )
+    CATEGORY_DEFINITIONS = tuple(
+        {
+            "display_name": title,
+            "content": description,
+            "glyph": glyph,
+            "builder": builder,
+        }
+        for (title, description, glyph, _detail), builder in zip(
+            PUSH_CATEGORIES,
+            ("_build_subscribers", "_build_schedule",
+             "_build_smtp", "_build_format"),
+        )
+    )
+    SALUTATIONS = ("无", "同学", "妈妈", "爸爸", "爷爷", "奶奶", "家长", "老师", "自定义")
+
+    def __init__(self, dashboard):
+        self._animation_link_gap = QSpacerItem(
+            0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._tray_link_gap = QSpacerItem(
+            0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._push_footer_actions = {index: [] for index in range(4)}
+        self._push_footer_action_layout = None
+        from subscriptionService import load_settings
+        self.push_settings = load_settings()
+        self._source_vars = {}
+        self._component_controls = []
+        self._smtp_check_generation = 0
+        self._push_in_progress = False
+        super().__init__(dashboard)
+        self.search.setPlaceholderText("查找项目和功能")
+        self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
+        self.status.setText("推送配置会在保存后生效")
+        self.cancel_button.hide()
+        self.save_button.hide()
+        self._push_footer_action_layout = QHBoxLayout()
+        self._push_footer_action_layout.setContentsMargins(0, 0, 0, 0)
+        self._push_footer_action_layout.setSpacing(0)
+        self._settings_footer.layout().addLayout(
+            self._push_footer_action_layout
+        )
+        for actions in self._push_footer_actions.values():
+            for button in actions:
+                self._push_footer_action_layout.addWidget(button)
+        self._select_category(
+            self.category_stack.currentIndex(), record=False
+        )
+        self._push_signals = DashboardPushSignals(self)
+        self._push_signals.smtp_checked.connect(self._show_smtp_result)
+        self._push_signals.push_finished.connect(self._show_push_result)
+        QTimer.singleShot(150, self._check_smtp_connection)
+
+    def _select_category(self, index, record=True):
+        super()._select_category(index, record)
+        if not hasattr(self, "_settings_footer"):
+            return
+        self._settings_footer.setVisible(True)
+        active_actions = self._push_footer_actions.get(index, ())
+        for actions in self._push_footer_actions.values():
+            for button in actions:
+                button.setVisible(button in active_actions)
+
+    def _add_push_footer_action(self, category_index, label, callback, color=None):
+        button = DashboardColorButton(
+            label, color or _standard_button_color(), self
+        )
+        button.clicked.connect(
+            lambda _checked=False, action=callback: action()
+        )
+        self._push_footer_actions[category_index].append(button)
+        return button
+
+    def _configure_component(self, control, track=True):
+        scale = self._scale
+        if isinstance(control, SettingsLineEdit):
+            control.apply_scale(scale)
+            control.setFixedWidth(round(260 * scale))
+            control.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+            )
+        elif isinstance(control, SettingsComboBox):
+            control.apply_scale(scale)
+            control.setFixedWidth(round(260 * scale))
+            control.setFixedHeight(max(28, round(36 * scale)))
+            control.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+            )
+        elif isinstance(control, LongTextEdit):
+            control.apply_scale(scale)
+        elif isinstance(control, SettingsSwitch):
+            control.apply_scale(scale)
+        if track and control not in self._component_controls:
+            self._component_controls.append(control)
+        return control
+
+    def _build_subscribers(self):
+        page, content = self._new_category()
+        schema = {
+            "selection": "single",
+            "key": "email",
+            "add_entry": True,
+            "add_title": "添加账户",
+            "add_icon": "\uE710",
+            "add_callback": lambda: self._open_subscriber_editor(),
+            "icon": {"field": "enabled", "enabled": "\uE715", "disabled": "\uEA39"},
+            "reorder_callback": self._reorder_subscriber_cards,
+            "expandable": {"actions": [
+                {"label": "更改", "callback": self._edit_subscriber},
+                {
+                    "label": "移除",
+                    "callback": self._remove_subscriber,
+                    "pass_button": True,
+                },
+                {
+                    "label": lambda record:
+                    "启用" if record.get("enabled", True) is False else "禁用",
+                    "callback": self._toggle_subscriber,
+                },
+                {
+                    "label": "上移",
+                    "callback": lambda record, index: self._move_subscriber(index, -1),
+                    "menu_only": True,
+                },
+                {
+                    "label": "下移",
+                    "callback": lambda record, index: self._move_subscriber(index, 1),
+                    "menu_only": True,
+                },
+            ]},
+            "empty_text": "暂无订阅账户",
+            "item": {"title": "nickname", "subtitle": ("salutation", "email")},
+        }
+        list_spec = {
+            "type": "list",
+            "schema": schema,
+            "data": self.push_settings.get("subscribers", []),
+            "object_name": "pushSubscriberList",
+        }
+        entries = [
+            {
+                "type": "title",
+                "label": "账户列表",
+                "note": "禁用的账户不会收到推送",
+            },
+            list_spec,
+        ]
+        self._render_schema(page, entries)
+        self.subscriber_list = list_spec["widget"]
+        self.send_push_button = self._add_push_footer_action(
+            0, "发送推送", self._show_send_push_confirm, ACCENT
+        )
+        self._update_send_push_button()
+        return page
+
+    def _save_push_settings(self):
+        from subscriptionService import save_settings
+        try:
+            save_settings(self.push_settings)
+        except (OSError, ValueError, TypeError) as error:
+            self.status.setText("保存失败：{}".format(error))
+            return False
+        self.status.setText("推送设置已保存")
+        self._update_send_push_button()
+        return True
+
+    def _update_send_push_button(self):
+        button = getattr(self, "send_push_button", None)
+        if button is None:
+            return
+        has_recipients = any(
+            person.get("enabled", True) is not False
+            for person in self.push_settings.get("subscribers", [])
+        )
+        button.setEnabled(has_recipients and not self._push_in_progress)
+
+    def _show_send_push_confirm(self):
+        if self._push_in_progress:
+            return
+        self.dashboard.show_confirmation_menu(
+            self.send_push_button,
+            "\u00a0\u00a0确定发送推送",
+            self._send_push_now,
+        )
+
+    def _send_push_now(self):
+        from subscriptionService import send_push
+
+        recipients = [
+            dict(person)
+            for person in self.push_settings.get("subscribers", [])
+            if person.get("enabled", True) is not False
+        ]
+        if not recipients or self._push_in_progress:
+            self._update_send_push_button()
+            return
+
+        settings = dict(self.push_settings)
+        settings["source"] = dict(self.push_settings.get("source", {}))
+        settings["subscribers"] = recipients
+        self._push_in_progress = True
+        self._update_send_push_button()
+        self.status.setText("正在发送推送…")
+
+        def worker():
+            try:
+                result = (True, send_push(settings))
+            except Exception as error:
+                result = (False, str(error))
+            self._emit_worker_signal("push_finished", result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_push_result(self, result):
+        succeeded, detail = result
+        self._push_in_progress = False
+        self._update_send_push_button()
+        if succeeded:
+            try:
+                update_stats(
+                    APPLICATION_DIR,
+                    push_count=1,
+                    push_emails=int(detail) if str(detail).isdigit() else 0,
+                )
+            except OSError:
+                pass
+            self.status.setText("推送已发送至 {} 个订阅账户".format(detail))
+        else:
+            self.status.setText("推送失败：{}".format(detail))
+
+    def _subscriber_index(self, record):
+        email = record.get("email")
+        return next(
+            (
+                index for index, person in enumerate(
+                    self.push_settings.get("subscribers", [])
+                )
+                if person.get("email") == email
+            ),
+            None,
+        )
+
+    def _edit_subscriber(self, record, _index):
+        index = self._subscriber_index(record)
+        if index is not None:
+            self._open_subscriber_editor(index)
+
+    def _open_subscriber_editor(self, account_index=None):
+        editing = account_index is not None
+        original = (
+            dict(self.push_settings["subscribers"][account_index])
+            if editing else {}
+        )
+        nickname = self._configure_component(
+            SettingsLineEdit(str(original.get("nickname", ""))), track=False
+        )
+        salutation = self._configure_component(
+            SettingsComboBox(), track=False
+        )
+        salutation.addItems(self.SALUTATIONS)
+        current_greeting = str(original.get("salutation", ""))
+        if current_greeting in self.SALUTATIONS:
+            preset = current_greeting
+        elif current_greeting:
+            preset = "自定义"
+        else:
+            preset = "同学"
+        salutation.setCurrentText(preset)
+        custom_salutation = self._configure_component(
+            SettingsLineEdit(
+                "" if preset != "自定义" else current_greeting
+            ),
+            track=False,
+        )
+        address = self._configure_component(
+            SettingsLineEdit(str(original.get("email", ""))), track=False
+        )
+        custom_entry = {
+            "type": "item",
+            "label": "自定义称呼",
+            "control": custom_salutation,
+        }
+
+        def sync_custom_row():
+            row = custom_entry.get("row")
+            if row is not None:
+                row.setVisible(salutation.currentText() == "自定义")
+
+        salutation.currentTextChanged.connect(sync_custom_row)
+
+        def commit():
+            name = nickname.text().strip()
+            email = address.text().strip()
+            greeting = (
+                custom_salutation.text().strip()
+                if salutation.currentText() == "自定义"
+                else ("" if salutation.currentText() == "无" else salutation.currentText())
+            )
+            if not name or (salutation.currentText() == "自定义" and not greeting) or "@" not in email:
+                self.dashboard.show_message_popup(
+                    "信息不完整", "请填写昵称、称呼和有效的电子邮箱地址"
+                )
+                return
+            for index, person in enumerate(self.push_settings.get("subscribers", [])):
+                if index != account_index and person.get("email", "").casefold() == email.casefold():
+                    self.dashboard.show_message_popup(
+                        "账户已存在", "该电子邮箱已添加"
+                    )
+                    return
+            person = {
+                "nickname": name,
+                "salutation": greeting,
+                "email": email,
+                "enabled": original.get("enabled", True),
+            }
+            subscribers = self.push_settings.setdefault("subscribers", [])
+            if editing:
+                subscribers[account_index] = person
+            else:
+                subscribers.append(person)
+            if self._save_push_settings():
+                self.subscriber_list.set_data(subscribers)
+                self.status.setText(
+                    "已{}订阅账户：{}".format("编辑" if editing else "添加", name)
+                )
+                self.dashboard.close_popup_page()
+            elif editing:
+                subscribers[account_index] = original
+            else:
+                subscribers.pop()
+
+        entries = [
+            {"type": "item", "label": "昵称", "control": nickname},
+            {"type": "item", "label": "称呼", "control": salutation},
+            custom_entry,
+            {"type": "item", "label": "电子邮箱", "control": address},
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "取消",
+                        "callback": self.dashboard.close_popup_page,
+                    },
+                    {"label": "确定", "callback": commit, "color": ACCENT},
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup(
+            "编辑订阅账户" if editing else "添加订阅账户",
+            entries=entries,
+        )
+        sync_custom_row()
+
+    def _toggle_subscriber(self, record, _index):
+        index = self._subscriber_index(record)
+        if index is None:
+            return
+        person = self.push_settings["subscribers"][index]
+        previous = person.get("enabled", True)
+        person["enabled"] = previous is False
+        if self._save_push_settings():
+            self.subscriber_list.set_data(self.push_settings["subscribers"])
+        else:
+            person["enabled"] = previous
+
+    def _remove_subscriber(self, record, _index, button=None):
+        index = self._subscriber_index(record)
+        if index is None:
+            return
+        if button is None:
+            button = self.subscriber_list
+        self.dashboard.show_confirmation_menu(
+            button,
+            "\u00a0\u00a0确定移除订阅账户",
+            lambda: self._confirm_remove_subscriber(index),
+            icon="\uE73E",
+        )
+
+    def _confirm_remove_subscriber(self, index):
+        subscribers = self.push_settings.get("subscribers", [])
+        if not 0 <= index < len(subscribers):
+            return
+        removed = self.push_settings["subscribers"].pop(index)
+        if self._save_push_settings():
+            self.subscriber_list.set_data(self.push_settings["subscribers"])
+        else:
+            self.push_settings["subscribers"].insert(index, removed)
+
+    def _move_subscriber(self, index, offset):
+        subscribers = self.push_settings.get("subscribers", [])
+        target = index + offset
+        if not (0 <= index < len(subscribers) and 0 <= target < len(subscribers)):
+            return
+        subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
+        if self._save_push_settings():
+            self.subscriber_list.set_data(subscribers)
+            self.subscriber_list.select(target)
+        else:
+            subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
+
+    def _reorder_subscriber_cards(self, _records, order):
+        subscribers = self.push_settings.get("subscribers", [])
+        if sorted(order) != list(range(len(subscribers))):
+            return
+        original = list(subscribers)
+        reordered = [original[index] for index in order]
+        self.push_settings["subscribers"] = reordered
+        if self._save_push_settings():
+            self.subscriber_list.set_data(reordered)
+        else:
+            self.push_settings["subscribers"] = original
+            self.subscriber_list.set_data(original)
+
+    def _build_schedule(self):
+        page, content = self._new_category()
+        self.schedule_enabled = self._configure_component(SettingsSwitch())
+        self.schedule_enabled.setChecked(bool(self.push_settings.get("schedule_enabled")))
+        self.schedule_notification = self._configure_component(SettingsSwitch())
+        self.schedule_notification.setChecked(
+            bool(self.push_settings.get("schedule_notification_enabled", True))
+        )
+        self.schedule_time = self._configure_component(
+            SettingsLineEdit(
+                str(self.push_settings.get("schedule_time", "18:00:00"))
+            )
+        )
+        self.save_schedule_button = self._add_push_footer_action(
+            1, "保存定时配置", self._save_schedule, ACCENT
+        )
+        entries = [
+            {
+                "type": "title",
+                "label": "推送计划",
+                "note": "每日在指定时间向所有已启用的订阅账户发送作业；"
+                        "仅在 Homework Manager 运行时执行",
+                "children": [
+                    {
+                        "type": "item",
+                        "label": "启用每日定时推送",
+                        "control": self.schedule_enabled,
+                    },
+                    {
+                        "type": "item",
+                        "label": "发送成功通知",
+                        "control": self.schedule_notification,
+                    },
+                    {
+                        "type": "item",
+                        "label": "时间（HH:MM:SS）",
+                        "note": "例如 18:30:00",
+                        "control": self.schedule_time,
+                    },
+                ],
+            },
+        ]
+        self._render_schema(page, entries)
+        return page
+
+    def _save_schedule(self):
+        from subscriptionService import normalize_schedule_time
+        try:
+            value = self.schedule_time.text().strip()
+            normalized = normalize_schedule_time(value)
+            if value != normalized:
+                raise ValueError("请使用 HH:MM:SS 格式（例如 18:30:00）")
+            enabled = self.schedule_enabled.isChecked()
+            if enabled and (
+                not self.push_settings.get("schedule_enabled")
+                or self.push_settings.get("schedule_time") != value
+            ):
+                self.dashboard.show_confirmation_menu(
+                    self.save_schedule_button,
+                    "\u00a0\u00a0确定启用定时推送",
+                    lambda: self._commit_schedule(enabled, normalized),
+                    icon="\uE73E",
+                )
+                return
+            self._commit_schedule(enabled, normalized)
+        except (OSError, ValueError, TypeError) as error:
+            self.dashboard.show_message_popup("保存失败", str(error))
+
+    def _commit_schedule(self, enabled, normalized):
+        old = {
+            key: self.push_settings.get(key)
+            for key in (
+                "schedule_enabled", "schedule_time",
+                "schedule_notification_enabled",
+            )
+        }
+        self.push_settings["schedule_enabled"] = enabled
+        self.push_settings["schedule_time"] = normalized
+        self.push_settings["schedule_notification_enabled"] = (
+            self.schedule_notification.isChecked()
+        )
+        if not self._save_push_settings():
+            self.push_settings.update(old)
+            return
+        show_windows_notification("已保存定时推送配置", "保存成功")
+
+    def _build_smtp(self):
+        page, content = self._new_category()
+        source = self.push_settings.get("source", {})
+        self._source_vars = {}
+        children = []
+        for key, label in (
+            ("host", "SMTP 服务器"), ("port", "端口"),
+            ("email", "发件邮箱"), ("username", "SMTP 用户名"),
+            ("password", "SMTP 密码 / 授权码"),
+        ):
+            field = self._configure_component(
+                SettingsLineEdit(str(source.get(key, "")))
+            )
+            if key == "password":
+                field.setEchoMode(QLineEdit.EchoMode.Password)
+            self._source_vars[key] = field
+            children.append({"type": "item", "label": label, "control": field})
+        self.security = self._configure_component(SettingsComboBox())
+        self.security.addItems(("SSL", "STARTTLS", "无加密"))
+        self.security.setCurrentText(str(source.get("security", "SSL")))
+        children.append({"type": "item", "label": "加密方式", "control": self.security})
+        self.smtp_status_label = QLabel("尚未检测")
+        self.smtp_status_label.setObjectName("settingsRowDescription")
+        children.append({"type": "item", "label": "连接状态", "control": self.smtp_status_label})
+        self.refresh_smtp_button = self._add_push_footer_action(
+            2, "刷新 SMTP 状态", self._check_smtp_connection
+        )
+        self.save_smtp_button = self._add_push_footer_action(
+            2, "保存 SMTP 设置", self._save_smtp, ACCENT
+        )
+        entries = [
+            {
+                "type": "title",
+                "label": "发件服务器",
+                "note": "填写发件服务器和账户，并检查连接状态",
+                "children": children,
+            },
+        ]
+        self._render_schema(page, entries)
+        return page
+
+    def _read_smtp_source(self):
+        source = {
+            key: field.text().strip()
+            for key, field in self._source_vars.items()
+        }
+        source["port"] = int(source["port"] or 465)
+        source["security"] = self.security.currentText()
+        return source
+
+    def _save_smtp(self):
+        try:
+            source = self._read_smtp_source()
+            previous = self.push_settings.get("source", {})
+            self.push_settings["source"] = source
+            if not self._save_push_settings():
+                self.push_settings["source"] = previous
+                return
+            self._check_smtp_connection()
+        except (ValueError, TypeError) as error:
+            self.dashboard.show_message_popup("SMTP 配置无效", str(error))
+
+    def _check_smtp_connection(self):
+        from subscriptionService import check_smtp_connection
+        self._smtp_check_generation += 1
+        generation = self._smtp_check_generation
+        try:
+            source = self._read_smtp_source()
+        except (ValueError, TypeError):
+            source = {
+                key: field.text().strip()
+                for key, field in self._source_vars.items()
+            }
+            source["port"] = ""
+            source["security"] = self.security.currentText()
+        self.smtp_status_label.setText("正在检测 SMTP 连接…")
+        self.smtp_status_label.setStyleSheet("color: #77747b")
+
+        def worker():
+            started = time.monotonic()
+            result = check_smtp_connection(source)
+            elapsed = time.monotonic() - started
+            self._emit_worker_signal(
+                "smtp_checked", (generation, result, elapsed)
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _emit_worker_signal(self, signal_name, result):
+        try:
+            getattr(self._push_signals, signal_name).emit(result)
+        except RuntimeError:
+            # The dashboard can be closed while a network operation is running.
+            return
+
+    def _show_smtp_result(self, result):
+        generation, state, elapsed = result
+        if generation != self._smtp_check_generation:
+            return
+        suffix = "（{:.1f} 秒）".format(elapsed)
+        labels = {
+            "connected": ("已连接到 SMTP 服务器", "#187A3D"),
+            "timeout": ("连接超时", "#B3261E"),
+            "offline": ("无网络连接", "#B3261E"),
+            "invalid": ("请填写完整 SMTP 配置", "#B3261E"),
+        }
+        text, color = labels.get(state, ("无法连接到 SMTP 服务器", "#B3261E"))
+        self.smtp_status_label.setText(text + " " + suffix)
+        self.smtp_status_label.setStyleSheet("color: {}".format(color))
+
+    def _build_format(self):
+        page, content = self._new_category()
+        from subscriptionService import DEFAULTS
+        self.title_template = self._configure_component(
+            SettingsLineEdit()
+        )
+        self.title_template.setText(
+            self.push_settings.get("title_template", DEFAULTS["title_template"])
+        )
+        self.body_template = self._configure_component(LongTextEdit())
+        self.body_template.setPlainText(
+            self.push_settings.get("body_template", DEFAULTS["body_template"])
+        )
+        self.edit_settings_button = self._add_push_footer_action(
+            3, "编辑配置文件", self._open_settings_file
+        )
+        self.preview_push_button = self._add_push_footer_action(
+            3, "预览邮件", self._open_push_preview
+        )
+        self.save_format_button = self._add_push_footer_action(
+            3, "保存格式", self._save_format, ACCENT
+        )
+        entries = [
+            {
+                "type": "title",
+                "label": "邮件模板",
+                "note": "模板支持 HTML变量：%date% 日期、%time% 时间、%n% 昵称、"
+                        "%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容",
+                "children": [
+                    {"type": "item", "label": "标题", "control": self.title_template},
+                    {
+                        "type": "item",
+                        "label": "正文（HTML）",
+                        "control": self.body_template,
+                        "full_width": True,
+                    },
+                ],
+            },
+        ]
+        self._render_schema(page, entries)
+        return page
+
+    def _save_format(self):
+        from subscriptionService import DEFAULTS
+        previous = {
+            key: self.push_settings.get(key, DEFAULTS[key])
+            for key in ("title_template", "body_template")
+        }
+        self.push_settings["title_template"] = self.title_template.text()
+        self.push_settings["body_template"] = self.body_template.toPlainText()
+        if not self._save_push_settings():
+            self.push_settings.update(previous)
+
+    def _open_settings_file(self):
+        from subscriptionService import load_settings, save_settings
+        path = data_directory(APPLICATION_DIR) / "subscriptions.json"
+        try:
+            persisted_settings = load_settings()
+            if not path.is_file():
+                save_settings(persisted_settings)
+            original_text = path.read_text(encoding="utf-8")
+            original_data = json.loads(original_text)
+            if not isinstance(original_data, dict):
+                raise ValueError("配置文件顶层必须是 JSON 对象")
+            editor = self._configure_component(
+                LongTextEdit(), track=False
+            )
+            editor.setPlainText(original_text)
+
+            def commit():
+                try:
+                    document = json.loads(editor.toPlainText())
+                    if not isinstance(document, dict):
+                        raise ValueError("配置文件顶层必须是 JSON 对象")
+                    source = document.get("source")
+                    if not isinstance(source, dict):
+                        raise ValueError("source 必须是 JSON 对象")
+                    if not isinstance(source.get("password", ""), str):
+                        raise ValueError("SMTP 密码必须是字符串")
+                    if not isinstance(document.get("subscribers", []), list):
+                        raise ValueError("subscribers 必须是 JSON 数组")
+                    subscribers = document.get("subscribers", [])
+                    if any(not isinstance(person, dict) for person in subscribers):
+                        raise ValueError("每个订阅账户必须是 JSON 对象")
+                    original_source = original_data.get("source", {})
+                    original_password = (
+                        original_source.get("password", "")
+                        if isinstance(original_source, dict) else ""
+                    )
+                    password = source.get("password", "")
+                    if password == original_password:
+                        source["password"] = persisted_settings.get(
+                            "source", {}
+                        ).get("password", "")
+                    elif password.startswith("dpapi:"):
+                        raise ValueError(
+                            "修改 SMTP 密码时请填写明文密码，"
+                            "或保留原密文并在 SMTP 页面更新密码"
+                        )
+                    save_settings(document)
+                    self.push_settings = load_settings()
+                except (OSError, TypeError, ValueError, KeyError) as error:
+                    self.dashboard.show_message_popup(
+                        "保存配置失败", str(error)
+                    )
+                    return
+
+                self.subscriber_list.set_data(
+                    self.push_settings.get("subscribers", [])
+                )
+                self._update_send_push_button()
+                self.schedule_enabled.setChecked(
+                    bool(self.push_settings.get("schedule_enabled"))
+                )
+                self.schedule_notification.setChecked(
+                    bool(self.push_settings.get("schedule_notification_enabled", True))
+                )
+                self.schedule_time.setText(
+                    str(self.push_settings.get("schedule_time", "18:00:00"))
+                )
+                for key, field in self._source_vars.items():
+                    field.setText(
+                        str(self.push_settings.get("source", {}).get(key, ""))
+                    )
+                self.security.setCurrentText(
+                    str(self.push_settings.get("source", {}).get("security", "SSL"))
+                )
+                self.title_template.setText(
+                    self.push_settings.get("title_template", "")
+                )
+                self.body_template.setPlainText(
+                    self.push_settings.get("body_template", "")
+                )
+                self.status.setText("订阅配置文件已保存")
+                self.dashboard.close_popup_page()
+
+            entries = [
+                {
+                    "type": "item",
+                    "label": "配置文件（JSON）",
+                    "control": editor,
+                    "full_width": True,
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "保存配置", "callback": commit, "color": ACCENT},
+                    ],
+                },
+            ]
+            self.dashboard.show_top_level_popup(
+                "编辑订阅配置",
+                description=(
+                    "密码密文保持不变时会沿用当前密码；"
+                    "如需更改密码，可填写明文后保存"
+                ),
+                entries=entries,
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("无法查看配置文件", str(error))
+
+    def _open_push_preview(self):
+        from subscriptionService import render_push_content
+        person = self.subscriber_list.selected_data()
+        if person is None:
+            person = next(
+                (
+                    item for item in self.push_settings.get("subscribers", [])
+                    if item.get("enabled", True) is not False
+                ),
+                {"nickname": "预览", "salutation": "您好", "email": ""},
+            )
+        preview_person = dict(person)
+        preview_person["nickname"] = "（昵称）"
+        preview_person["salutation"] = "（称呼）"
+        preview_settings = dict(self.push_settings)
+        preview_settings["title_template"] = self.title_template.text()
+        preview_settings["body_template"] = self.body_template.toPlainText()
+        try:
+            title, _body, html_body = render_push_content(
+                preview_settings, preview_person
+            )
+            safe_title = html.escape(title.replace("\r", " ").replace("\n", " "))
+            document = (
+                "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                "<title>{0}</title></head><body>"
+                "<div style=\"font-family:Arial,'Microsoft YaHei',sans-serif;"
+                "margin:0 0 1em;padding-bottom:.75em;border-bottom:1px solid #ccc\">"
+                "<strong>主题：</strong>{0}</div>{1}</body></html>"
+            ).format(safe_title, html_body)
+            preview_file = (
+                Path(tempfile.gettempdir()) / "homework-manager-push-preview.html"
+            )
+            preview_file.write_text(document, encoding="utf-8")
+            if not webbrowser.open(preview_file.as_uri()):
+                raise OSError("未能调起默认浏览器")
+            self.status.setText("已在默认浏览器中打开推送预览")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.dashboard.show_message_popup("无法打开推送预览", str(error))
+
+    def _build_display_category(self):
+        return self._build_subscribers()
+
+    def _build_appearance_category(self):
+        return self._build_schedule()
+
+    def _build_preferences_category(self):
+        return self._build_smtp()
+
+    def _build_custom_info_category(self):
+        return self._build_format()
+
+    def global_search_entries(self):
+        return [
+            {
+                "title": title,
+                "description": description,
+                "glyph": glyph,
+                "target": ("push", index, None),
+            }
+            for index, (title, description, glyph, _detail)
+            in enumerate(self.PUSH_CATEGORIES)
+        ]
+
+    def apply_scale(self, scale):
+        super().apply_scale(scale)
+        for control in self._component_controls:
+            self._configure_component(control, track=False)
+        for actions in self._push_footer_actions.values():
+            for button in actions:
+                button.apply_scale(scale)
+                button.setFixedHeight(round(36 * scale))
+        settings_page = getattr(self.dashboard, "_settings_page", None)
+        if settings_page is not None:
+            margins = settings_page.search_container.layout().contentsMargins()
+            self.search_container.layout().setContentsMargins(
+                margins.left(), margins.top(), margins.right(), margins.bottom()
+            )
+            self.apply_sidebar_width(self.dashboard._stack.width())
+        self.subscriber_list.refresh()
+
+
+class DashboardDataPage(DashboardSettingsPage):
+    """数据页：使用统计与备份管理"""
+
+    SIDEBAR_GROUP_LABEL = "数据"
+    BACKUP_TYPES = (
+        ("config", "配置"),
+        ("custom", "自定义数据"),
+        ("assignment", "作业"),
+    )
+    CATEGORY_DEFINITIONS = (
+        {
+            "display_name": "概览",
+            "content": "使用统计",
+            "glyph": "\uE9D9",
+            "builder": "_build_overview_category",
+        },
+        {
+            "display_name": "备份",
+            "content": "创建、恢复或删除备份",
+            "glyph": "\uE777",
+            "builder": "_build_backup_category",
+        },
+    )
+
+    def __init__(self, dashboard):
+        self._overview_labels = {}
+        self._backup_type = "config"
+        self._backup_type_combo = None
+        self._backup_list = None
+        super().__init__(dashboard)
+        self.search.setPlaceholderText("查找项目和功能")
+        self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
+        self._settings_footer.hide()
+        self._select_category(self.category_stack.currentIndex(), record=False)
+
+    def _backup_type_label(self):
+        return dict(self.BACKUP_TYPES)[self._backup_type]
+
+    def _build_overview_category(self):
+        page, content = self._new_category()
+        labels = {
+            key: {"type": "text", "text": ""}
+            for key in ("first_launch", "settings", "push")
+        }
+        build_page_content(content, [
+            {
+                "type": "title",
+                "label": "使用统计",
+                "note": "统计保存在 data/stats.json",
+                "children": [
+                    labels["first_launch"], labels["settings"], labels["push"],
+                ],
+            },
+        ], self)
+        content.addStretch(1)
+        self._overview_labels = {
+            key: spec.get("widget") for key, spec in labels.items()
+        }
+        self._refresh_overview()
+        return page
+
+    def _refresh_overview(self):
+        stats = load_stats(APPLICATION_DIR)
+        values = {
+            "first_launch": "首次启动时间：{}".format(
+                stats.get("first_launch_at") or "尚未记录"
+            ),
+            "settings": "更改设置次数：{} 次".format(
+                stats.get("settings_saved_count", 0)
+            ),
+            "push": "推送总数：{} 次成功推送，共 {} 封邮件".format(
+                stats.get("push_count", 0), stats.get("push_email_count", 0)
+            ),
+        }
+        for key, label in self._overview_labels.items():
+            if label is not None:
+                label.setText(values[key])
+
+    def _build_backup_category(self):
+        page, content = self._new_category()
+        self._backup_type_combo = SettingsComboBox()
+        self._backup_type_combo.setObjectName("settingsControl")
+        for value, label in self.BACKUP_TYPES:
+            self._backup_type_combo.addItem(label, value)
+        self._backup_type_combo.currentIndexChanged.connect(
+            self._on_backup_type_changed
+        )
+        self._configure_backup_combo(self._scale)
+        build_page_content(content, [
+            {
+                "type": "item",
+                "label": "备份类型",
+                "note": "选择要查看或管理的备份类别",
+                "control": self._backup_type_combo,
+            },
+        ], self)
+
+        self._backup_list = DashboardSchemaList({
+            "key": "path",
+            "item": {"title": "title", "subtitle": "subtitle"},
+            "empty_text": "暂无备份",
+            "icon": "\uE777",
+            "add_entry": True,
+            "add_title": "创建备份",
+            "add_icon": "\uE710",
+            "add_callback": self._create_backup,
+            "reorder_callback": lambda *_args: self._refresh_backups(),
+            "expandable": {
+                "actions": [
+                    {"label": "恢复", "callback": self._restore_backup},
+                    {"label": "删除", "callback": self._delete_backup},
+                ]
+            },
+        })
+        content.addWidget(self._backup_list)
+
+        build_page_content(content, [
+            {
+                "type": "title",
+                "label": "维护",
+                "children": [
+                    {
+                        "type": "link",
+                        "label": "恢复默认配置",
+                        "mode": "goto",
+                        "action": self._reset_config,
+                    },
+                ],
+            },
+        ], self)
+        content.addStretch(1)
+        self._refresh_backups()
+        return page
+
+    def _refresh_backups(self):
+        if self._backup_list is None:
+            return
+        try:
+            paths = list_backups(APPLICATION_DIR, self._backup_type)
+        except (OSError, ValueError):
+            paths = []
+        self._backup_list.set_data([
+            {
+                "path": str(path),
+                "title": backup_display_name(path),
+                "subtitle": "最后修改：{}".format(backup_modified_time(path)),
+            }
+            for path in paths
+        ])
+
+    def _on_backup_type_changed(self, index):
+        value = self._backup_type_combo.itemData(index)
+        if not value:
+            return
+        self._backup_type = value
+        self._refresh_backups()
+
+    def _create_backup(self):
+        name_control = SettingsLineEdit()
+        name_control.setObjectName("settingsControl")
+        name_control.apply_scale(self._scale)
+        name_control.setFixedWidth(round(260 * self._scale))
+        name_control.set_border_width(name_control.BORDER_WIDTH * self._scale)
+
+        def commit():
+            try:
+                backup = create_manual_backup(
+                    APPLICATION_DIR, self._backup_type, name_control.text()
+                )
+            except (OSError, ValueError, tarfile.TarError) as error:
+                self.dashboard.show_message_popup("创建备份失败", str(error))
+                return
+            self.dashboard.close_popup_page()
+            self._refresh_backups()
+            show_windows_notification(
+                "已创建备份：{}".format(backup_display_name(backup)),
+                "备份完成",
+            )
+
+        self.dashboard.show_top_level_popup(
+            "创建备份 - {}".format(self._backup_type_label()),
+            entries=[
+                {
+                    "type": "item",
+                    "label": "备份名称",
+                    "note": "不能为空，也不能以 auto_ 开头",
+                    "control": name_control,
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "创建", "callback": commit, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
+
+    def _restore_backup(self, record, index):
+        def confirm():
+            try:
+                restore_backup(
+                    APPLICATION_DIR, self._backup_type, record["path"]
+                )
+            except (
+                OSError, ValueError, tarfile.TarError, json.JSONDecodeError,
+            ) as error:
+                self.dashboard.show_message_popup("恢复失败", str(error))
+                return
+            self.dashboard.close_popup_page()
+            self._after_restore()
+
+        self.dashboard.show_top_level_popup(
+            "恢复备份",
+            entries=[
+                {
+                    "type": "text",
+                    "text": "确定恢复{}备份“{}”吗？当前数据会先自动备份，"
+                            "然后被此备份覆盖。".format(
+                                self._backup_type_label(), record["title"]
+                            ),
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "恢复", "callback": confirm, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
+
+    def _delete_backup(self, record, index):
+        def confirm():
+            try:
+                Path(record["path"]).unlink()
+            except OSError as error:
+                self.dashboard.show_message_popup("删除失败", str(error))
+                return
+            self.dashboard.close_popup_page()
+            self._refresh_backups()
+
+        self.dashboard.show_top_level_popup(
+            "删除备份",
+            entries=[
+                {
+                    "type": "text",
+                    "text": "确定删除备份“{}”吗？此操作不可恢复。".format(
+                        record["title"]
+                    ),
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "删除", "callback": confirm, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
+
+    def _reset_config(self):
+        def confirm():
+            config = dict(DEFAULT_CONFIG)
+            current = load_config(CONFIG_FILE)
+            for key in ("school", "class"):
+                config[key] = current.get(key, config[key])
+            try:
+                create_config_backup(APPLICATION_DIR)
+                save_config(CONFIG_FILE, config)
+                update_display_startup(
+                    bool(config.get("auto_start_display", True))
+                )
+            except (OSError, ValueError) as error:
+                self.dashboard.show_message_popup("恢复失败", str(error))
+                return
+            self.dashboard.close_popup_page()
+            self._after_restore()
+            show_windows_notification("已恢复默认配置", "恢复完成")
+
+        self.dashboard.show_top_level_popup(
+            "恢复默认配置",
+            entries=[
+                {
+                    "type": "text",
+                    "text": "这会覆盖当前所有设置并重新保存配置，但会保留学校与"
+                            "班级。你确定吗？",
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "恢复", "callback": confirm, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
+
+    def _after_restore(self):
+        notify_config_saved()
+        settings_page = getattr(self.dashboard, "_settings_page", None)
+        if settings_page is not None:
+            settings_page._config = load_config(CONFIG_FILE)
+            settings_page._animation_params.clear()
+            settings_page._title_theme_params.clear()
+            settings_page._tray_menu_prefs = None
+            settings_page._load_values()
+        if self._backup_type == "config":
+            config = load_config(CONFIG_FILE)
+            try:
+                update_display_startup(
+                    bool(config.get("auto_start_display", True))
+                )
+            except OSError:
+                pass
+        elif self._backup_type == "assignment":
+            data = load_assignment_data(
+                data_directory(APPLICATION_DIR) / "assignment.json", CONFIG_FILE
+            )
+            try:
+                from runtime import notify_display_assignments_updated
+                notify_display_assignments_updated(data)
+            except (OSError, TimeoutError, ValueError):
+                pass
+        self._refresh_backups()
+        show_windows_notification(
+            "已恢复{}备份".format(self._backup_type_label()), "恢复完成"
+        )
+
+    def _select_category(self, index, record=True):
+        super()._select_category(index, record)
+        if index == 0:
+            self._refresh_overview()
+        elif index == 1:
+            self._refresh_backups()
+
+    def _configure_backup_combo(self, scale):
+        if self._backup_type_combo is None:
+            return
+        self._backup_type_combo.apply_scale(scale)
+        self._backup_type_combo.setFixedWidth(round(260 * scale))
+        self._backup_type_combo.setFixedHeight(
+            max(24, self._backup_type_combo.fontMetrics().height()
+                + round(12 * scale))
+        )
+        self._backup_type_combo.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+
+    def apply_scale(self, scale):
+        super().apply_scale(scale)
+        self._configure_backup_combo(scale)
+        if self._backup_list is not None:
+            self._backup_list.refresh()
+
+
+class DashboardAppSignals(QObject):
+    releases_ready = Signal(object)
+    releases_failed = Signal(str)
+
+
+class DashboardAppPage(DashboardSettingsPage):
+    """应用页：关于信息与 GitHub 版本更新检查"""
+
+    SIDEBAR_GROUP_LABEL = "应用"
+    CATEGORY_DEFINITIONS = (
+        {
+            "display_name": "关于",
+            "content": "版本信息、许可与项目链接",
+            "glyph": "\uE946",
+            "builder": "_build_about_category",
+        },
+        {
+            "display_name": "更新",
+            "content": "检查正式版本和预发布版本",
+            "glyph": "\uE896",
+            "builder": "_build_update_category",
+        },
+    )
+    REQUEST_TIMEOUT = 15
+    MAX_RELEASE_NOTES = 2000
+
+    def __init__(self, dashboard):
+        self._updating = False
+        self._releases_loaded = False
+        self._releases = []
+        self._stable_host = None
+        self._prerelease_host = None
+        self._status_label = None
+        super().__init__(dashboard)
+        self._signals = DashboardAppSignals(self)
+        self.search.setPlaceholderText("查找项目和功能")
+        self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
+        self._settings_footer.hide()
+        self.status.setText("关于与更新")
+        self.cancel_button.hide()
+        self.save_button.hide()
+        self._signals.releases_ready.connect(self._apply_releases)
+        self._signals.releases_failed.connect(self._show_release_error)
+        self._select_category(self.category_stack.currentIndex(), record=False)
+
+    def _build_about_category(self):
+        page, _content = self._new_category()
+        entries = [
+            {
+                "type": "title",
+                "label": "Homework Manager",
+                "note": "适用于信息化教学的简单作业显示工具",
+                "children": [
+                    {"type": "text", "text": "版本 {}".format(APP_VERSION)},
+                    {
+                        "type": "link",
+                        "label": "在 GitHub 上查看项目",
+                        "mode": "browser",
+                        "action": PROJECT_URL,
+                    },
+                    {
+                        "type": "link",
+                        "label": "检查更新",
+                        "action": lambda: self._select_category(1),
+                    },
+                ],
+            },
+            {
+                "type": "title",
+                "label": "许可与声明",
+                "children": [
+                    {
+                        "type": "text",
+                        "text": "Copyright (C) 2026 AUimpostor "
+                                "<auimpostor@outlook.com>",
+                    },
+                    {
+                        "type": "link",
+                        "label": "GPL 许可证",
+                        "action": lambda: self._open_license_file("LICENSE.md"),
+                    },
+                    {
+                        "type": "link",
+                        "label": "第三方许可声明",
+                        "action": lambda: self._open_license_file(
+                            "THIRD_PARTY_NOTICES.md"
+                        ),
+                    },
+                    {
+                        "type": "link",
+                        "label": "所有许可文件",
+                        "action": self._open_license_folder,
+                    },
+                ],
+            },
+        ]
+        self._render_schema(page, entries)
+        return page
+
+    def _build_update_category(self):
+        page, content = self._new_category()
+        status_spec = {"type": "text", "text": "正在检查更新…"}
+        build_page_content(content, [
+            {
+                "type": "title",
+                "label": "当前状态",
+                "children": [
+                    status_spec,
+                    {
+                        "type": "link",
+                        "label": "重新检查更新",
+                        "action": self._check_for_updates,
+                    },
+                ],
+            },
+            {
+                "type": "title",
+                "label": "正式版本",
+                "note": "来自 GitHub Releases 的最新正式版本",
+            },
+        ], self)
+        self._status_label = status_spec.get("widget")
+        self._stable_host = self._new_release_host()
+        content.addWidget(self._stable_host)
+        build_page_content(content, [
+            {
+                "type": "title",
+                "label": "预发布版本",
+                "note": PRERELEASE_NOTICE,
+            },
+        ], self)
+        self._prerelease_host = self._new_release_host()
+        content.addWidget(self._prerelease_host)
+        build_page_content(content, [
+            {
+                "type": "link",
+                "label": "在 GitHub 上查看所有版本",
+                "mode": "browser",
+                "action": PROJECT_URL + "/releases",
+            },
+        ], self)
+        content.addStretch(1)
+        self._render_placeholder(self._stable_host, "尚未获取正式版本信息")
+        self._render_placeholder(self._prerelease_host, "尚未获取预发布版本信息")
+        return page
+
+    def _new_release_host(self):
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(max(4, round(8 * self._scale)))
+        return host
+
+    def _select_category(self, index, record=True):
+        super()._select_category(index, record)
+        if index == 1 and not getattr(self, "_releases_loaded", False):
+            if not getattr(self, "_updating", False):
+                QTimer.singleShot(0, self._check_for_updates)
+
+    def _check_for_updates(self):
+        if self._updating:
+            return
+        self._updating = True
+        self._set_status("正在从 GitHub 检查更新…")
+        threading.Thread(
+            target=self._fetch_releases,
+            daemon=True,
+            name="dashboard-release-check",
+        ).start()
+
+    def _fetch_releases(self):
+        request = urllib.request.Request(
+            GITHUB_RELEASES_API_URL,
+            headers={
+                "User-Agent": "Homework-Manager/{}".format(APP_VERSION),
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self.REQUEST_TIMEOUT
+            ) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            self._emit_releases(self._signals.releases_failed, str(error))
+            return
+        if not isinstance(payload, list):
+            self._emit_releases(
+                self._signals.releases_failed,
+                "GitHub 返回了无法解析的版本数据",
+            )
+            return
+        releases = [
+            item for item in payload
+            if isinstance(item, dict) and not item.get("draft")
+        ]
+        self._emit_releases(self._signals.releases_ready, releases)
+
+    @staticmethod
+    def _emit_releases(signal, value):
+        """后台线程回传结果；页面已销毁时静默放弃，避免句柄失效"""
+        try:
+            signal.emit(value)
+        except RuntimeError:
+            pass
+
+    def _apply_releases(self, releases):
+        self._updating = False
+        self._releases_loaded = True
+        self._releases = list(releases or [])
+        stable = self._latest_release(prerelease=False)
+        prerelease = self._latest_release(prerelease=True)
+        self._render_release(self._stable_host, stable, False)
+        self._render_release(self._prerelease_host, prerelease, True)
+        self._set_status("\n".join((
+            "当前版本：{}".format(APP_VERSION),
+            "正式版本：{}".format(self._release_state(stable)),
+            "预发布版本：{}".format(self._release_state(prerelease)),
+        )))
+        QTimer.singleShot(0, self._refresh_category_stack_height)
+
+    def _show_release_error(self, message):
+        self._updating = False
+        self._set_status("检查更新失败：{}".format(message))
+        if not self._releases_loaded:
+            self._render_placeholder(
+                self._stable_host, "无法从 GitHub 获取版本信息"
+            )
+            self._render_placeholder(
+                self._prerelease_host, "无法从 GitHub 获取版本信息"
+            )
+        QTimer.singleShot(0, self._refresh_category_stack_height)
+
+    def _latest_release(self, prerelease):
+        for release in self._releases:
+            if bool(release.get("prerelease")) == prerelease:
+                return release
+        return None
+
+    def _release_state(self, release):
+        if not release:
+            return "未找到"
+        tag = str(release.get("tag_name") or release.get("name") or "未知版本")
+        comparison = _compare_release_versions(tag, APP_VERSION)
+        if comparison > 0:
+            return "{}（有新版本可用）".format(tag)
+        if comparison == 0:
+            return "{}（已是最新）".format(tag)
+        return "{}（当前版本更新）".format(tag)
+
+    def _set_status(self, text):
+        if self._status_label is not None:
+            self._status_label.setText(str(text))
+
+    def _clear_host(self, host):
+        if host is None:
+            return None
+        layout = host.layout()
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        return layout
+
+    def _render_placeholder(self, host, text):
+        layout = self._clear_host(host)
+        if layout is None:
+            return
+        label = QLabel(str(text))
+        label.setObjectName("settingsRowDescription")
+        label.setWordWrap(True)
+        DashboardSettingsPage._align_label(label)
+        layout.addWidget(label)
+
+    def _render_release(self, host, release, prerelease):
+        if host is None:
+            return
+        if not release:
+            self._render_placeholder(
+                host, "未找到{}".format("预发布版本" if prerelease else "正式版本")
+            )
+            return
+        layout = self._clear_host(host)
+        scale = self._scale
+        tag = str(release.get("tag_name") or "")
+        name = str(release.get("name") or "").strip() or tag or "未命名版本"
+
+        card = QWidget()
+        card.setObjectName("appReleaseCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card_layout = QVBoxLayout(card)
+        margin = max(8, round(14 * scale))
+        card_layout.setContentsMargins(margin, margin, margin, margin)
+        card_layout.setSpacing(max(4, round(8 * scale)))
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(max(4, round(8 * scale)))
+        title = QLabel(name)
+        title.setObjectName("settingsRowLabel")
+        title.setWordWrap(True)
+        header.addWidget(title, 1)
+        if prerelease:
+            badge = QLabel("预发布")
+            badge.setObjectName("appReleaseBadge")
+            header.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        card_layout.addLayout(header)
+
+        meta_parts = []
+        if tag:
+            meta_parts.append("版本 {}".format(tag))
+        published = self._format_release_date(
+            release.get("published_at") or release.get("created_at")
+        )
+        if published:
+            meta_parts.append("{} 发布".format(published))
+        meta = QLabel(" · ".join(meta_parts) if meta_parts else "版本信息未知")
+        meta.setObjectName("settingsRowDescription")
+        card_layout.addWidget(meta)
+
+        body = str(release.get("body") or "").strip()
+        if len(body) > self.MAX_RELEASE_NOTES:
+            body = body[: self.MAX_RELEASE_NOTES].rstrip() + "…"
+        notes = QLabel(body or "该版本没有提供更新说明")
+        notes.setObjectName("appReleaseNotes")
+        notes.setWordWrap(True)
+        notes.setTextFormat(Qt.TextFormat.PlainText)
+        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card_layout.addWidget(notes)
+
+        url = str(release.get("html_url") or "")
+        if url:
+            link = QLabel()
+            link.setObjectName("settingsLink")
+            link.setText(
+                '<a href="{}" style="color: {}; text-decoration: underline;">'
+                "在 GitHub 上查看此版本</a>".format(
+                    html.escape(url, quote=True), ACCENT
+                )
+            )
+            link.setTextFormat(Qt.TextFormat.RichText)
+            link.setOpenExternalLinks(True)
+            link.setTextInteractionFlags(
+                Qt.TextInteractionFlag.LinksAccessibleByMouse
+                | Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            card_layout.addWidget(link)
+
+        card.setStyleSheet(
+            f"""
+            QWidget#appReleaseCard {{
+                background: #f7f9fb;
+                border: 1px solid #e3e6ea;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(9, round(13 * scale))}px;
+            }}
+            QLabel#appReleaseBadge {{
+                color: #8a5a00;
+                background: #fbf0dc;
+                border: 1px solid #ecd2a4;
+                padding: {max(1, round(2 * scale))}px {max(4, round(7 * scale))}px;
+                font-size: {max(8, round(11 * scale))}px;
+            }}
+            QLabel#appReleaseNotes {{
+                color: #46434a;
+                background: transparent;
+                font-size: {max(9, round(13 * scale))}px;
+            }}
+            """
+        )
+        layout.addWidget(card)
+
+    @staticmethod
+    def _format_release_date(value):
+        if not value:
+            return ""
+        text = str(value).strip()
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return text[:10]
+        return parsed.strftime("%Y-%m-%d")
+
+    def _open_license_file(self, filename):
+        path = LICENSE_BUNDLE_DIR / filename
+        if not path.is_file():
+            self.dashboard.show_message_popup(
+                "无法打开", "找不到许可文件：{}".format(path)
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _open_license_folder(self):
+        if not LICENSE_BUNDLE_DIR.is_dir():
+            self.dashboard.show_message_popup("无法打开", "找不到内嵌许可文件目录")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(LICENSE_BUNDLE_DIR)))
+
+    def global_search_entries(self):
+        return [
+            {
+                "title": category["display_name"],
+                "description": category["content"],
+                "glyph": category["glyph"],
+                "target": ("app", index, None),
+            }
+            for index, category in enumerate(self.CATEGORY_DEFINITIONS)
+        ]
+
+    def apply_scale(self, scale):
+        super().apply_scale(scale)
+        if self._releases_loaded:
+            self._render_release(
+                self._stable_host, self._latest_release(prerelease=False), False
+            )
+            self._render_release(
+                self._prerelease_host, self._latest_release(prerelease=True), True
+            )
+        else:
+            self._render_placeholder(
+                self._stable_host, "尚未获取正式版本信息"
+            )
+            self._render_placeholder(
+                self._prerelease_host, "尚未获取预发布版本信息"
+            )
+        self._refresh_category_stack_height()
+
+
+class CloseSnapshot(QWidget):
+    """关闭动画：承载窗口快照，先快后慢缩到 80%，再渐隐消失"""
+
+    SCALE_DURATION = 60
+    SCALE_RATIO = 0.8
+    FADE_DELAY = 30
+    FADE_DURATION = 120
+    finished = Signal()
+
+    def __init__(self, pixmap, geometry):
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._pixmap = pixmap
+        self._progress = 0.0
+        self._opacity = 1.0
+        self.setGeometry(geometry)
+
+        # 窗口本身不移动也不缩放，只在原位重绘快照的缩放与透明，
+        # 避免逐帧改窗口矩形时被系统取整而让中心左右漂移
+        self._scale = QPropertyAnimation(self, b"scaleProgress", self)
+        self._scale.setDuration(self.SCALE_DURATION)
+        self._scale.setStartValue(0.0)
+        self._scale.setEndValue(1.0)
+        self._scale.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        self._fade = QPropertyAnimation(self, b"fadeOpacity", self)
+        self._fade.setDuration(self.FADE_DURATION)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.Linear)
+
+        # 缩放一开始就播放，渐隐延后 30ms 再开始，两段动画并行重叠
+        delayed_fade = QSequentialAnimationGroup(self)
+        delayed_fade.addAnimation(QPauseAnimation(self.FADE_DELAY, self))
+        delayed_fade.addAnimation(self._fade)
+
+        self._animation = QParallelAnimationGroup(self)
+        self._animation.addAnimation(self._scale)
+        self._animation.addAnimation(delayed_fade)
+        self._animation.finished.connect(self._finish)
+
+    def _get_scale_progress(self):
+        return self._progress
+
+    def _set_scale_progress(self, value):
+        self._progress = value
+        self.update()
+
+    def _get_fade_opacity(self):
+        return self._opacity
+
+    def _set_fade_opacity(self, value):
+        self._opacity = value
+        self.update()
+
+    scaleProgress = Property(float, _get_scale_progress, _set_scale_progress)
+    fadeOpacity = Property(float, _get_fade_opacity, _set_fade_opacity)
+
+    def start(self):
+        self.show()
+        # 立即上屏，调用方随后把主窗口设为全透明时才不会露出桌面
+        self.repaint()
+        self._animation.start()
+
+    def _finish(self):
+        self.hide()
+        self.finished.emit()
+        self.deleteLater()
+
+    def paintEvent(self, _event):
+        ratio = 1.0 - (1.0 - self.SCALE_RATIO) * self._progress
+        width = self.width() * ratio
+        height = self.height() * ratio
+        # 以控件中心为基准居中，中心始终不动
+        target = QRectF(
+            (self.width() - width) / 2,
+            (self.height() - height) / 2,
+            width,
+            height,
+        )
+        painter = QPainter(self)
+        painter.setOpacity(self._opacity)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
+        painter.end()
+
+
+class FluentDashboard(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
+        self.setObjectName("fluentDashboard")
+        self.setWindowTitle(WINDOW_TITLE)
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+        )
+        self._shutdown_event = None
+        self._shutdown_bridge = ShutdownBridge(self)
+        self._shutdown_bridge.requested.connect(self.close)
+        self._page_event = None
+        self._page_bridge = PageRequestBridge(self)
+        self._page_bridge.requested.connect(
+            self._open_requested_page, Qt.ConnectionType.QueuedConnection
+        )
+        self._closing = False
+        self._close_overlay = None
+        self._popup_layer = None
+        self._cards = []
+        self._page_history = []
+        self._scale = compute_ui_scale(_target_screen())
+        self._screen_hooked = False
+        self._build_ui()
+        self._input_guard = InputGuard(self)
+        self._input_lock_timer = QTimer(self)
+        self._input_lock_timer.setSingleShot(True)
+        self._input_lock_timer.timeout.connect(self._input_guard.hide)
+        self._click_debouncer = _ClickDebouncer(QApplication.instance())
+        self._apply_scale(self._scale)
+
+    def _build_ui(self):
+        shell = QWidget()
+        shell.setObjectName("windowShell")
+        shell_layout = QVBoxLayout(shell)
+        shell_layout.setContentsMargins(1, 1, 1, 1)
+        shell_layout.setSpacing(0)
+
+        self._stack = QStackedWidget()
+        shell_layout.addWidget(self._stack)
+
+        central = QWidget()
+        central.setObjectName("central")
+        scroll_area = QScrollArea()
+        scroll_area.setObjectName("contentScroll")
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setWidgetResizable(True)
+        enable_auto_hide_scrollbars(scroll_area)
+        enable_touch_scrolling(scroll_area)
+        scroll_area.setWidget(central)
+        self._stack.addWidget(scroll_area)
+        self.setCentralWidget(shell)
+        self._content = central
+
+        page = QVBoxLayout(central)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        self._page = page
+
+        heading = QLabel(WINDOW_TITLE)
+        heading.setObjectName("pageTitle")
+        heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_font = QFont()
+        title_font.setFamilies(["Segoe UI Light", "Microsoft YaHei UI Light"])
+        title_font.setWeight(QFont.Weight.Light)
+        heading.setFont(title_font)
+        page.addWidget(heading)
+
+        line_height = self._base_line_height()
+        self._title_gap = QSpacerItem(
+            0, line_height * 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        page.addItem(self._title_gap)
+
+        self.search = SearchLineEdit()
+        self.search.setObjectName("searchBox")
+        self.search.setPlaceholderText("查找项目和功能")
+        self.search.setClearButtonEnabled(True)
+        self.search.configure_responsive()
+        self.search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.search.setMinimumWidth(0)
+        search_container = QWidget()
+        search_container.setObjectName("homeSearchContainer")
+        search_row = QHBoxLayout(search_container)
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.addWidget(self.search, 0, Qt.AlignmentFlag.AlignHCenter)
+        page.addWidget(search_container)
+
+        self._search_gap = QSpacerItem(
+            0, line_height * 3, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        page.addItem(self._search_gap)
+
+        self._flow = FlowLayout()
+        features = (
+            ("设置", "屏幕浮窗、作业样式、自定义信息、程序", "\uE713", "internal_settings"),
+            ("推送", "订阅账户、定时推送、推送源、页面设计", "\uE724", "internal_push"),
+            ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
+            ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
+            ("数据", "使用统计、备份管理", "\uE9D9", "internal_data"),
+            ("应用", "关于、更新", "\uE946", "internal_app"),
+        )
+        self._feature_search_entries = [
+            {
+                "title": title,
+                "description": description,
+                "glyph": glyph,
+                "target": ("component", component),
+            }
+            for title, description, glyph, component in features
+        ]
+        self._feature_search_entries.insert(
+            0,
+            {
+                "title": "主页",
+                "description": "现代仪表盘功能入口",
+                "glyph": "\uE80F",
+                "target": ("home",),
+            },
+        )
+        for title, description, glyph, component in features:
+            card = FeatureCard(title, description, glyph)
+            card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
+            self._cards.append((card, title, description))
+            self._flow.addWidget(card)
+
+        page.addLayout(self._flow)
+        page.addStretch(1)
+
+        self.home_exit_button = DashboardColorButton(
+            "", "#FFFFFF", scroll_area, customizable_color=False
+        )
+        self.home_exit_button.setObjectName("homeExitButton")
+        self.home_exit_button.setAccessibleName("退出")
+        self.home_exit_button.setToolTip("退出")
+        self.home_exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.home_exit_button.clicked.connect(self._show_home_exit_popup)
+        self.home_exit_button.raise_()
+
+        # 页面按需构建：首屏只创建首页，减少启动时的窗口构建与缩放耗时
+        self._page_factories = {
+            "_settings_page": DashboardSettingsPage,
+            "_assignment_page": DashboardAssignmentPage,
+            "_push_page": DashboardPushPage,
+            "_data_page": DashboardDataPage,
+            "_app_page": DashboardAppPage,
+        }
+        self._global_search = GlobalSearchController(self, (self.search,))
+        self._reveal_overlay = PageRevealOverlay(self._stack)
+        self._reveal_animation = QPropertyAnimation(
+            self._reveal_overlay, b"revealScale", self
+        )
+        self._reveal_animation.setDuration(180)
+        self._reveal_animation.finished.connect(self._finish_reveal)
+        self._reveal_fade = QPropertyAnimation(
+            self._reveal_overlay, b"revealOpacity", self
+        )
+        self._reveal_fade.setDuration(50)
+        self._reveal_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._title_bar = TitleBar(self, self._stack)
+        self._position_title_bar()
+        self._resize_handler = WindowResizeHandler(self, shell)
+        QApplication.instance().installEventFilter(self._global_search)
+
+    def _ensure_page(self, attribute):
+        """首次进入时构建页面，避免拖慢窗口启动"""
+        page = getattr(self, attribute, None)
+        if page is not None:
+            return page
+        page = self._page_factories[attribute](self)
+        self._stack.addWidget(page)
+        setattr(self, attribute, page)
+        if abs(page._scale - self._scale) >= 0.01:
+            page.apply_scale(self._scale)
+        page.setGeometry(self._stack.rect())
+        if page.layout() is not None:
+            page.layout().activate()
+        page.apply_sidebar_width(self._stack.width())
+        page.grab()
+        self._global_search.register_source(page.search)
+        self._resize_search()
+        return page
+
+    def _position_title_bar(self):
+        if not hasattr(self, "_title_bar") or not hasattr(self, "_stack"):
+            return
+        self._title_bar.setGeometry(
+            0, 0, self._stack.width(), self._title_bar.height()
+        )
+        self._title_bar.raise_()
+
+    def _position_home_exit(self):
+        if not hasattr(self, "home_exit_button"):
+            return
+        parent = self.home_exit_button.parentWidget()
+        self.home_exit_button.move(
+            0, max(0, parent.height() - self.home_exit_button.height())
+        )
+        self.home_exit_button.raise_()
+
+    def _show_home_exit_popup(self):
+        menu = self._new_action_menu()
+        menu.addAction(
+            _font_glyph_icon("\uE7E8", "#25252a", max(15, round(16 * self._scale))),
+            "\u00a0\u00a0退出",
+        ).triggered.connect(lambda _checked=False: request_main_action("exit"))
+        menu.addAction(
+            _font_glyph_icon("\uE777", "#25252a", max(15, round(16 * self._scale))),
+            "\u00a0\u00a0重启",
+        ).triggered.connect(lambda _checked=False: request_main_action("restart"))
+        self._popup_action_menu(menu, self.home_exit_button)
+
+    def _base_line_height(self):
+        font = QFont(self.font())
+        font.setPixelSize(max(8, round(14 * self._scale)))
+        return QFontMetrics(font).height()
+
+    def _apply_scale(self, scale):
+        """按屏幕分辨率统一刷新字体、间距、卡片与控件尺寸"""
+        scale = max(MIN_UI_SCALE, min(MAX_UI_SCALE, scale))
+        self._scale = scale
+        self._apply_style()
+        self._title_bar.apply_scale(scale)
+        self._position_title_bar()
+
+        margin_x = max(12, round(36 * scale))
+        margin_top = max(10, round(24 * scale)) + self._title_bar.height()
+        margin_bottom = max(10, round(26 * scale))
+        self._page.setContentsMargins(margin_x, margin_top, margin_x, margin_bottom)
+
+        line_height = self._base_line_height()
+        self._title_gap.changeSize(
+            0, line_height * 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._search_gap.changeSize(
+            0, line_height * 3, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._page.invalidate()
+
+        self._flow.setSpacing(max(4, round(14 * scale)))
+        self._flow.invalidate()
+        for card, _title, _description in self._cards:
+            card.apply_scale(scale)
+
+        exit_icon_size = max(16, round(18 * scale))
+        exit_button_size = max(32, round(40 * scale))
+        self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
+        self.home_exit_button.setIcon(
+            _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
+        )
+        self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
+        exit_font = QFont(self.font())
+        exit_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        exit_font.setPixelSize(max(9, round(14 * scale)))
+        self.home_exit_button.setFont(exit_font)
+        self._position_home_exit()
+
+        for attribute in self._page_factories:
+            page = getattr(self, attribute, None)
+            if page is not None:
+                page.apply_scale(scale)
+        if hasattr(self, "_settings_page"):
+            self._sync_settings_titlebar()
+        self.search.set_border_width(self.search.BORDER_WIDTH * scale)
+        self._resize_search()
+        self._global_search.refresh()
+        self._apply_window_limits(scale)
+
+    def _apply_style(self):
+        scale = self._scale
+        base_size = max(9, round(14 * scale))
+        title_size = max(12, round(20 * scale))
+        search_size = max(10, round(16 * scale))
+        card_title_size = max(11, round(16 * scale))
+        card_description_size = max(9, round(14 * scale))
+        search_pad_left = max(6, round(12 * scale))
+        search_pad_right = max(10, round(24 * scale))
+        self.setStyleSheet(
+            f"""
+            QWidget#windowShell {{
+                background: #315E7D;
+            }}
+            QWidget#central {{
+                background: #ffffff;
+                color: #242328;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {base_size}px;
+            }}
+            QScrollArea#contentScroll {{
+                background: #ffffff;
+                border: none;
+            }}
+            QLabel#pageTitle {{
+                color: #201d24;
+                font-size: {title_size}px;
+            }}
+            QLineEdit#searchBox, QLineEdit#settingsSearch {{
+                background: #ffffff;
+                border: none;
+                border-radius: 0px;
+                padding: 0px {search_pad_right}px 0px {search_pad_left}px;
+                font-size: {search_size}px;
+            }}
+            QPushButton#featureCard {{
+                text-align: left;
+                background: #ffffff;
+                border: none;
+                border-radius: 0px;
+            }}
+            QPushButton#featureCard:hover {{
+                background: #f3f6f8;
+            }}
+            QPushButton#featureCard:pressed {{
+                background: #e5f1f7;
+            }}
+            QLabel#featureIcon {{
+                color: {ACCENT};
+                background: transparent;
+            }}
+            QLabel#featureTitle {{
+                color: #25222a;
+                font-size: {card_title_size}px;
+            }}
+            QLabel#featureDescription {{
+                color: #716d75;
+                font-size: {card_description_size}px;
+            }}
+            QWidget#titleBar {{
+                background: transparent;
+            }}
+            QWidget#titleBarLeading {{
+                background: transparent;
+            }}
+            QLabel#captionTitle {{
+                color: #1c1b20;
+                background: transparent;
+            }}
+            QPushButton#settingsBackCaption {{
+                background: transparent;
+                border: none;
+                border-radius: 0px;
+                color: #1c1b20;
+            }}
+            QPushButton#settingsBackCaption:hover,
+            QPushButton#settingsBackCaption:pressed {{
+                background: #315E7D;
+                color: #ffffff;
+            }}
+            QPushButton#captionButton {{
+                background: transparent;
+                border: none;
+                border-radius: 0px;
+                color: #1c1b20;
+            }}
+            QPushButton#captionButton:hover {{
+                background: #315E7D;
+                color: #ffffff;
+            }}
+            QPushButton#captionButton:pressed {{
+                background: #315E7D;
+                color: #ffffff;
+            }}
+            QPushButton#captionClose {{
+                background: transparent;
+                border: none;
+                border-radius: 0px;
+                color: #1c1b20;
+            }}
+            QPushButton#captionClose:hover {{
+                background: #c42b1c;
+                color: #ffffff;
+            }}
+            QPushButton#captionClose:pressed {{
+                background: #b0241a;
+                color: #ffffff;
+            }}
+            """
+        )
+
+    def _resize_search(self):
+        self.search.ensurePolished()
+        height = self.search.fontMetrics().height() + round(12 * self._scale)
+        self.search.configure_responsive(self._scale)
+        home_available_width = max(1, self.search.parentWidget().width())
+        self.search.setFixedWidth(
+            min(round(SearchLineEdit.MAX_WIDTH * self._scale), home_available_width)
+        )
+        for attribute in self._page_factories:
+            page = getattr(self, attribute, None)
+            if page is not None:
+                page.search.configure_responsive(self._scale)
+        if hasattr(self, "_settings_page"):
+            for control in self._settings_page._controls.values():
+                if isinstance(control, (SettingsComboBox, SettingsLineEdit)):
+                    control.setFixedHeight(height)
+                elif isinstance(control, NumberSlider):
+                    control._editor.setFixedHeight(height)
+
+    def _apply_window_limits(self, scale):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        bounds = screen.availableGeometry()
+        edge = round(24 * scale)
+        minimum_width = max(1, min(round(520 * scale), bounds.width() - edge))
+        minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
+        self.setMinimumSize(minimum_width, minimum_height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_home_exit()
+        if getattr(self, "_input_guard", None) is not None:
+            self._input_guard.setGeometry(self.rect())
+        if self._popup_layer is not None:
+            self._popup_layer._position_contents()
+        if hasattr(self, "_settings_page"):
+            for attribute in self._page_factories:
+                page = getattr(self, attribute, None)
+                if page is not None:
+                    page.apply_sidebar_width(self._stack.width())
+            self._resize_search()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if not hasattr(self, "_title_bar"):
+            return
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._title_bar.set_maximized(self.isMaximized())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle is not None and not self._screen_hooked:
+            handle.screenChanged.connect(self._on_screen_changed)
+            self._screen_hooked = True
+
+    def _on_screen_changed(self, screen):
+        if screen is None:
+            return
+        scale = compute_ui_scale(screen)
+        if abs(scale - self._scale) < 0.01:
+            return
+        self._apply_scale(scale)
+        self._content.updateGeometry()
+        self._content.update()
+
+    PAGE_SEARCH_KINDS = {
+        "_settings_page": "settings",
+        "_assignment_page": "assignment",
+        "_push_page": "push",
+        "_data_page": "data",
+        "_app_page": "app",
+    }
+
+    def _static_page_search_entries(self, attribute):
+        """未构建页面的分类级搜索项，避免搜索时一次性构建所有页面"""
+        kind = self.PAGE_SEARCH_KINDS[attribute]
+        if attribute == "_assignment_page":
+            return [{
+                "title": "作业编辑",
+                "description": "按科目添加、编辑和管理作业",
+                "glyph": "\uE70F",
+                "target": (kind, 0, None),
+            }]
+        definitions = getattr(
+            self._page_factories[attribute], "CATEGORY_DEFINITIONS", ()
+        )
+        return [
+            {
+                "title": item["display_name"],
+                "description": item["content"],
+                "glyph": item["glyph"],
+                "target": (kind, index, None),
+            }
+            for index, item in enumerate(definitions)
+        ]
+
+    def _global_search_entries(self):
+        entries = list(self._feature_search_entries)
+        for attribute in self._page_factories:
+            page = getattr(self, attribute, None)
+            if page is None:
+                entries.extend(self._static_page_search_entries(attribute))
+            else:
+                entries.extend(page.global_search_entries())
+        return entries
+
+    def _activate_search_entry(self, entry):
+        target = entry["target"]
+        kind = target[0]
+        if kind == "home":
+            self._show_home()
+        elif kind == "component":
+            self._open_component(target[1])
+        elif kind == "settings":
+            self._show_settings()
+            self._settings_page.show_search_result(target[1], target[2])
+        elif kind == "push":
+            self._show_push()
+            self._push_page._select_category(target[1], record=False)
+        elif kind == "assignment":
+            self._show_assignment()
+            self._assignment_page._select_category(target[1], record=False)
+        elif kind == "data":
+            self._show_data()
+            self._data_page._select_category(target[1], record=False)
+        elif kind == "app":
+            self._show_app()
+            self._app_page._select_category(target[1], record=False)
+
+    def _current_view(self):
+        """返回当前视图标识，供导航历史使用"""
+        widget = self._stack.currentWidget()
+        if widget is getattr(self, "_settings_page", None):
+            return ("settings", widget.category_stack.currentIndex())
+        if widget is getattr(self, "_assignment_page", None):
+            return ("assignment", widget.category_stack.currentIndex())
+        if widget is getattr(self, "_push_page", None):
+            return ("push", widget.category_stack.currentIndex())
+        if widget is getattr(self, "_data_page", None):
+            return ("data", widget.category_stack.currentIndex())
+        if widget is getattr(self, "_app_page", None):
+            return ("app", widget.category_stack.currentIndex())
+        return ("home",)
+
+    def _remember_view(self):
+        """在离开当前视图前记录它，避免连续相同视图入栈"""
+        view = self._current_view()
+        if not self._page_history or self._page_history[-1] != view:
+            self._page_history.append(view)
+
+    def _navigate_back(self):
+        """返回到上一页（刚刚浏览的页面），历史为空时回到主页"""
+        current = self._current_view()
+        target = None
+        while self._page_history:
+            candidate = self._page_history.pop()
+            if candidate != current:
+                target = candidate
+                break
+        if target is None or target[0] == "home":
+            self._show_home()
+            return
+        if target[0] == "settings":
+            self._settings_page._select_category(target[1], record=False)
+            if self._stack.currentWidget() is not self._settings_page:
+                self._switch_page(
+                    self._settings_page,
+                    entering=False,
+                    prepare=self._prepare_settings_page,
+                )
+            return
+        if target[0] == "assignment":
+            self._assignment_page._select_category(target[1], record=False)
+            if self._stack.currentWidget() is not self._assignment_page:
+                self._switch_page(
+                    self._assignment_page,
+                    entering=False,
+                    prepare=self._prepare_assignment_page,
+                )
+            return
+        if target[0] == "app":
+            self._app_page._select_category(target[1], record=False)
+            if self._stack.currentWidget() is not self._app_page:
+                self._switch_page(
+                    self._app_page,
+                    entering=False,
+                    prepare=self._prepare_app_page,
+                )
+            return
+        if target[0] == "data":
+            self._data_page._select_category(target[1], record=False)
+            if self._stack.currentWidget() is not self._data_page:
+                self._switch_page(
+                    self._data_page,
+                    entering=False,
+                    prepare=self._prepare_data_page,
+                )
+            return
+        self._push_page._select_category(target[1], record=False)
+        if self._stack.currentWidget() is not self._push_page:
+            self._switch_page(
+                self._push_page,
+                entering=False,
+                prepare=self._prepare_push_page,
+            )
+
+    def _show_home(self):
+        self._page_history.clear()
+        built_pages = [
+            page for page in (
+                getattr(self, attribute, None)
+                for attribute in self._page_factories
+            )
+            if page is not None
+        ]
+        if self._stack.currentWidget() in built_pages:
+            self._switch_page(self._stack.widget(0), entering=False)
+        else:
+            self._stack.setCurrentIndex(0)
+        self._title_bar._title.setText("仪表盘")
+        self._title_bar.set_settings_mode(False)
+
+    def _show_settings(self):
+        page = self._ensure_page("_settings_page")
+        if self._stack.currentWidget() is page:
+            self._sync_settings_titlebar()
+            return
+        self._remember_view()
+        self._switch_page(
+            page, entering=True, prepare=self._prepare_settings_page
+        )
+
+    def _show_push(self):
+        page = self._ensure_page("_push_page")
+        if self._stack.currentWidget() is page:
+            self._sync_settings_titlebar()
+            return
+        self._remember_view()
+        self._switch_page(page, entering=True, prepare=self._prepare_push_page)
+
+    def _show_assignment(self):
+        page = self._ensure_page("_assignment_page")
+        if self._stack.currentWidget() is page:
+            self._sync_settings_titlebar()
+            return
+        self._remember_view()
+        self._switch_page(
+            page,
+            entering=True,
+            prepare=self._prepare_assignment_page,
+        )
+
+    def _show_app(self):
+        page = self._ensure_page("_app_page")
+        if self._stack.currentWidget() is page:
+            self._sync_settings_titlebar()
+            return
+        self._remember_view()
+        self._switch_page(
+            page, entering=True, prepare=self._prepare_app_page
+        )
+
+    def _show_data(self):
+        page = self._ensure_page("_data_page")
+        if self._stack.currentWidget() is page:
+            self._sync_settings_titlebar()
+            return
+        self._remember_view()
+        self._switch_page(
+            page, entering=True, prepare=self._prepare_data_page
+        )
+
+    def _prepare_data_page(self):
+        self._data_page.apply_sidebar_width(self._stack.width())
+        self._data_page._refresh_overview()
+        self._data_page._refresh_backups()
+        self._title_bar._title.setText("仪表盘")
+        self._sync_settings_titlebar()
+
+    def _prepare_app_page(self):
+        self._app_page.apply_sidebar_width(self._stack.width())
+        self._title_bar._title.setText("仪表盘")
+        self._sync_settings_titlebar()
+
+    def _prepare_assignment_page(self):
+        self._assignment_page.apply_sidebar_width(self._stack.width())
+        self._title_bar._title.setText("仪表盘")
+        self._sync_settings_titlebar()
+
+    def _prepare_push_page(self):
+        self._push_page.apply_sidebar_width(self._stack.width())
+        self._title_bar._title.setText("仪表盘")
+        self._sync_settings_titlebar()
+
+    def _prepare_settings_page(self):
+        self._settings_page.apply_sidebar_width(self._stack.width())
+        self._title_bar._title.setText("仪表盘")
+        self._sync_settings_titlebar()
+
+    def _lock_input(self, duration=INPUT_LOCK_MS):
+        """切换/呼出页面后短暂屏蔽鼠标，避免入口与页面按钮位置重叠造成误触"""
+        guard = self._input_guard
+        guard.setGeometry(self.rect())
+        guard.show()
+        guard.raise_()
+        self._input_lock_timer.start(duration)
+
+    def _switch_page(self, page, entering, prepare=None):
+        self._lock_input()
+        outgoing = self._stack.currentWidget().grab()
+        self._stack.setCurrentWidget(page)
+        self._stack.layout().activate()
+        page.setGeometry(self._stack.rect())
+        page_layout = page.layout()
+        if page_layout is not None:
+            page_layout.activate()
+        if prepare is not None:
+            prepare()
+        self._play_page_transition(
+            self._stack.currentWidget().grab(), outgoing, entering
+        )
+
+    def _play_page_transition(self, incoming, outgoing, entering):
+        overlay = self._reveal_overlay
+        overlay.setGeometry(self._stack.rect())
+        overlay.set_images(outgoing, incoming)
+        overlay.revealOpacity = 0.0
+        start_scale = 0.9 if entering else 1.1
+        overlay.revealScale = start_scale
+        overlay.show()
+        overlay.raise_()
+        self._title_bar.raise_()
+        self._reveal_animation.stop()
+        self._reveal_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._reveal_animation.setStartValue(start_scale)
+        self._reveal_animation.setEndValue(1.0)
+        self._reveal_animation.start()
+        self._reveal_fade.stop()
+        self._reveal_fade.setStartValue(0.0)
+        self._reveal_fade.setEndValue(1.0)
+        self._reveal_fade.start()
+
+    def _finish_reveal(self):
+        self._reveal_overlay.hide()
+        self._reveal_overlay.clear_images()
+
+    def _sync_settings_titlebar(self):
+        pages = [
+            page for page in (
+                getattr(self, attribute, None)
+                for attribute in self._page_factories
+            )
+            if page is not None
+        ]
+        current = self._stack.currentWidget()
+        if current is not None and current in pages:
+            self._title_bar.set_settings_mode(True, current.sidebar.width())
+
+    def show_top_level_popup(
+        self, title, entries=None, description="", custom_content=None
+    ):
+        """Build a popup from standard entries or embed a custom body widget."""
+        if self._popup_layer is not None and self._popup_layer.isVisible():
+            self._popup_layer.push_page(
+                title, entries, description, custom_content
+            )
+            self._popup_layer.raise_()
+            self._lock_input()
+            return self._popup_layer
+        popup = DashboardPopupLayer(
+            self, title, entries, description, custom_content
+        )
+        popup.closed.connect(self._popup_closed)
+        self._popup_layer = popup
+        popup.start()
+        self._lock_input()
+        return popup
+
+    def _new_action_menu(self):
+        scale = self._scale
+        menu = AnimatedActionMenu(self)
+        menu.setObjectName("settingsCancelMenu")
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(max(9, round(14 * scale)))
+        menu.setFont(font)
+        menu.setStyleSheet(
+            f"""
+            QMenu#settingsCancelMenu {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                padding: {max(2, round(3 * scale))}px 0px;
+            }}
+            QMenu#settingsCancelMenu::item {{
+                background: transparent;
+                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::icon {{
+                left: {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            """
+        )
+        return menu
+
+    def _popup_action_menu(self, menu, anchor):
+        previous = getattr(self, "_action_menu", None)
+        if previous is not None:
+            previous.close()
+        self._action_menu = menu
+        menu.aboutToHide.connect(
+            lambda current=menu:
+            setattr(self, "_action_menu", None)
+            if getattr(self, "_action_menu", None) is current else None
+        )
+        menu.adjustSize()
+        size = menu.sizeHint()
+        position = anchor.mapToGlobal(
+            QPoint(anchor.width() - size.width(), -size.height() - 4)
+        )
+        menu.popup(position)
+        return menu
+
+    def show_confirmation_menu(self, anchor, label, on_confirm, icon=""):
+        menu = self._new_action_menu()
+        action = menu.addAction(label)
+        if icon:
+            action.setIcon(
+                _font_glyph_icon(
+                    icon, "#25252a", max(15, round(16 * self._scale))
+                )
+            )
+        action.triggered.connect(
+            lambda _checked=False: on_confirm()
+        )
+        return self._popup_action_menu(menu, anchor)
+
+    def show_message_popup(self, title, message):
+        self.show_top_level_popup(
+            title,
+            entries=[
+                {"type": "text", "text": str(message)},
+                {
+                    "type": "actions",
+                    "buttons": [{
+                        "label": "确定",
+                        "callback": self.close_popup_page,
+                        "color": ACCENT,
+                    }],
+                },
+            ],
+        )
+
+    def _close_popup_then(self, callback=None):
+        popup = self._popup_layer
+        if popup is None:
+            if callback is not None:
+                callback()
+            return
+        if len(popup._pages) > 1:
+            popup.go_back()
+            if callback is not None:
+                callback()
+            return
+        if callback is not None:
+            popup.closed.connect(callback)
+        popup.close_popup()
+
+    def _popup_closed(self):
+        self._popup_layer = None
+
+    def close_top_level_popup(self):
+        if self._popup_layer is not None:
+            self._popup_layer.close_popup()
+
+    def close_popup_page(self):
+        if self._popup_layer is not None:
+            self._popup_layer.go_back()
+
+    def show_color_picker(self, initial_color, on_selected):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(
+            round(12 * self._scale),
+            round(12 * self._scale),
+            round(12 * self._scale),
+            round(12 * self._scale),
+        )
+        dialog = QColorDialog(QColor(initial_color), page)
+        dialog.setWindowTitle("选择颜色")
+        dialog.setWindowFlags(Qt.WindowType.Widget)
+        dialog.setFont(QFont("Microsoft YaHei UI", 10))
+        dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        translations = {
+            "Hue": "色调", "Saturation": "饱和度", "Value": "明度",
+            "Red": "红色", "Green": "绿色", "Blue": "蓝色",
+            "Alpha": "不透明度", "HTML": "颜色代码", "Pick Screen Color": "屏幕取色",
+            "Basic colors": "基本颜色", "Custom colors": "自定义颜色",
+            "Add to Custom Colors": "添加到自定义颜色",
+            "OK": "确定", "Cancel": "取消",
+        }
+        for button in dialog.findChildren(QPushButton):
+            label = button.text().replace("&", "").strip()
+            if label in translations:
+                button.setText(translations[label])
+        for label in dialog.findChildren(QLabel):
+            text = label.text().replace("&", "").strip()
+            if text in translations:
+                label.setText(translations[text])
+        layout.addWidget(dialog)
+
+        def accept_color():
+            color = dialog.currentColor()
+            if color.isValid():
+                on_selected(color)
+            self.close_popup_page()
+
+        dialog.accepted.connect(accept_color)
+        dialog.rejected.connect(self.close_popup_page)
+        self.show_top_level_popup(
+            "选择颜色", custom_content=page
+        )
+
+    def _open_component(self, component):
+        if component == "internal_settings":
+            self._show_settings()
+            return
+        if component == "internal_push":
+            self._show_push()
+            return
+        if component == "internal_assignment":
+            self._show_assignment()
+            return
+        if component == "internal_data":
+            self._show_data()
+            return
+        if component == "internal_app":
+            self._show_app()
+            return
+        try:
+            names = {
+                "assignment_preview": "preview.py",
+                "assignment_editor": "editor.py",
+            }
+            if getattr(sys, "frozen", False):
+                command = [sys.executable, "--component", component]
+            else:
+                target = Path(__file__).resolve().parent / names[component]
+                pythonw = Path(sys.executable).with_name("pythonw.exe")
+                executable = pythonw if pythonw.exists() else Path(sys.executable)
+                command = [str(executable), str(target)]
+            subprocess.Popen(
+                command,
+                cwd=str(Path(__file__).resolve().parent),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, KeyError) as error:
+            self.show_message_popup("启动失败", str(error))
+
+    def set_page_event(self, event):
+        self._page_event = event
+
+    def start_page_watcher(self):
+        """在事件循环启动后监听来自托盘或启动参数的页面切换请求。"""
+        if self._page_event is None:
+            return
+        threading.Thread(
+            target=self._wait_for_page_request,
+            daemon=True,
+            name="fluent-dashboard-page",
+        ).start()
+
+    def _wait_for_page_request(self):
+        while wait_for_dashboard_page(self._page_event):
+            self._page_bridge.requested.emit("assignment")
+
+    def _open_requested_page(self, page):
+        if page != "assignment":
+            return
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._show_assignment()
+
+    def set_shutdown_event(self, event):
+        self._shutdown_event = event
+
+    def start_shutdown_watcher(self):
+        """在事件循环启动后再监听退出事件，避免窗口在进入 exec 前被关闭"""
+        if self._shutdown_event is None:
+            return
+        threading.Thread(
+            target=self._wait_for_shutdown,
+            args=(self._shutdown_event,),
+            daemon=True,
+            name="fluent-dashboard-shutdown",
+        ).start()
+
+    def _wait_for_shutdown(self, event):
+        if wait_for_shutdown(event):
+            self._shutdown_bridge.requested.emit()
+
+    def closeEvent(self, event):
+        if self._close_overlay is not None:
+            # 关闭动画仍在播放，等动画结束后由回调真正关闭
+            event.ignore()
+            return
+        if not self._closing and self.isVisible() and not self.isMinimized():
+            event.ignore()
+            self._start_close_animation()
+            return
+        self._closing = True
+        QApplication.instance().removeEventFilter(self._global_search)
+        self._global_search.popup.hide()
+        self._resize_handler._update_resize_cursor(Qt.Edges())
+        QApplication.instance().removeEventFilter(self._resize_handler)
+        geometry = (
+            self.normalGeometry()
+            if self.isMaximized() or self.isMinimized()
+            else self.frameGeometry()
+        )
+        if geometry.isValid():
+            try:
+                config = load_config(CONFIG_FILE)
+                config["fluent_dashboard_geometry"] = {
+                    "x": geometry.x(),
+                    "y": geometry.y(),
+                    "width": geometry.width(),
+                    "height": geometry.height(),
+                }
+                save_config(CONFIG_FILE, config)
+            except (OSError, TypeError, ValueError) as error:
+                show_windows_notification(
+                    "保存窗口位置失败：{}".format(error),
+                    "保存窗口位置失败",
+                )
+        if self._shutdown_event is not None:
+            close_shutdown_event(self._shutdown_event)
+            self._shutdown_event = None
+        event.accept()
+
+    def _start_close_animation(self):
+        """用窗口快照播放关闭动画；主窗口快照上屏后整体透明，避免挡在快照周围"""
+        self._closing = True
+        overlay = CloseSnapshot(self.grab(), self.geometry())
+        overlay.finished.connect(self._finish_close_animation)
+        self._close_overlay = overlay
+        overlay.start()
+        # 保持窗口可见只做透明：隐藏后再 close 不会触发 lastWindowClosed，
+        # 进程会失去退出时机透明度归零同样不遮挡快照
+        self.setWindowOpacity(0.0)
+
+    def _finish_close_animation(self):
+        self._close_overlay = None
+        self.close()
+
+
+class StartupSplash(QWidget):
+    FADE_DURATION = 150
+    BACKGROUND = ACCENT
+    FOREGROUND = "#ffffff"
+    # 淡出并隐藏后发出，通知主窗口接管前台
+    faded = Signal()
+
+    def __init__(self, geometry, asset_dir, background=None):
+        super().__init__(None)
+        # SplashScreen 只是无边框弹出窗口，并非置顶窗口：主窗口 show() 激活后会
+        # 压到它上面，直到淡出前重新 raise 才回去，观感就是主界面闪一下再被盖住
+        # 这里显式置顶，保证接管与淡出期间启动画面始终在主窗口之上
+        self.setWindowFlags(
+            Qt.WindowType.SplashScreen
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._scale = geometry["scale"]
+        self._dpr = geometry["dpr"]
+        self.setGeometry(
+            geometry["x"], geometry["y"], geometry["width"], geometry["height"]
+        )
+        # 托盘侧已经把启动画面画成位图时直接复用，接管过程不会出现像素差异
+        self._background = background
+        if background is not None and not background.isNull():
+            self._icon = QPixmap()
+        else:
+            self._icon = self._load_icon(asset_dir)
+
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.setDuration(self.FADE_DURATION)
+        self._fade.setEasingCurve(QEasingCurve.Type.Linear)
+        self._fade.finished.connect(self._finish_fade)
+
+    def _load_icon(self, asset_dir):
+        size = max(32, round(72 * self._scale))
+        pixel = max(1, round(size * self._dpr))
+        svg_path = asset_dir / "icon.svg"
+        renderer = QSvgRenderer(str(svg_path))
+        if renderer.isValid():
+            pixmap = QPixmap(pixel, pixel)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            renderer.render(painter, QRectF(0, 0, pixel, pixel))
+            painter.end()
+        else:
+            icon_path = asset_dir / "icon.ico"
+            if not icon_path.is_file():
+                return QPixmap()
+            pixmap = QIcon(str(icon_path)).pixmap(QSize(pixel, pixel))
+        pixmap.setDevicePixelRatio(self._dpr)
+        return pixmap
+
+    def finish(self):
+        """淡出启动画面，淡出结束后销毁自身"""
+        # 主窗口显示后会盖在同尺寸的启动画面上，淡出前必须重新提到最上层，
+        # 否则渐变发生在被遮挡的窗口上，观感等同于瞬间消失
+        if self.isVisible():
+            self.raise_()
+        self._fade.start()
+
+    def _finish_fade(self):
+        self.hide()
+        # 启动画面是置顶窗口，收起时系统可能把前台交给其它置顶窗口
+        self.faded.emit()
+        self.deleteLater()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        if self._background is not None and not self._background.isNull():
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawPixmap(
+                QRectF(self.rect()),
+                self._background,
+                QRectF(self._background.rect()),
+            )
+            painter.end()
+            return
+        painter.fillRect(self.rect(), QColor(self.BACKGROUND))
+        _paint_pixel_border(
+            self, painter, QColor(ACCENT), 1, force_single_pixel=True
+        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        scale = self._scale
+        icon_size = max(32, round(72 * scale))
+        title_size = max(12, round(20 * scale))
+        icon_gap = max(10, round(20 * scale))
+
+        title_font = QFont()
+        title_font.setFamilies(["Segoe UI Light", "Microsoft YaHei UI Light"])
+        title_font.setWeight(QFont.Weight.Light)
+        title_font.setPixelSize(title_size)
+        title_height = QFontMetrics(title_font).height()
+
+        total = icon_size + icon_gap + title_height
+        top = max(0.0, (self.height() - total) / 2)
+        center_x = self.width() / 2
+
+        if not self._icon.isNull():
+            painter.drawPixmap(
+                QRectF(center_x - icon_size / 2, top, icon_size, icon_size),
+                self._icon,
+                QRectF(self._icon.rect()),
+            )
+
+        title_top = top + icon_size + icon_gap
+        painter.setFont(title_font)
+        painter.setPen(QColor(self.FOREGROUND))
+        painter.drawText(
+            QRectF(0, title_top, self.width(), title_height),
+            Qt.AlignmentFlag.AlignCenter,
+            "Homework Manager",
+        )
+        painter.end()
+
+
+def _dashboard_geometry(screen=None):
+    """计算仪表盘窗口的最终位置与尺寸，供主窗口和启动画面共用"""
+    screen = _target_screen() if screen is None else screen
+    if screen is None:
+        return None
+    bounds = screen.availableGeometry()
+    scale = compute_ui_scale(screen)
+
+    edge = round(24 * scale)
+    minimum_width = max(1, min(round(520 * scale), bounds.width() - edge))
+    minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
+    max_width = max(minimum_width, bounds.width() - edge)
+    max_height = max(minimum_height, bounds.height() - edge)
+    saved_geometry = load_config(CONFIG_FILE).get("fluent_dashboard_geometry")
+    if (
+        isinstance(saved_geometry, dict)
+        and all(
+            type(saved_geometry.get(key)) is int
+            for key in ("x", "y", "width", "height")
+        )
+    ):
+        width = min(max_width, max(minimum_width, saved_geometry["width"]))
+        height = min(max_height, max(minimum_height, saved_geometry["height"]))
+        x, y = saved_geometry["x"], saved_geometry["y"]
+    else:
+        width = min(
+            max_width,
+            max(minimum_width, min(round(680 * scale), round(bounds.width() * 0.66))),
+        )
+        height = min(
+            max_height,
+            max(minimum_height, min(round(480 * scale), round(bounds.height() * 0.62))),
+        )
+        x = y = None
+
+    if x is None:
+        frame = QRect(0, 0, width, height)
+        frame.moveCenter(bounds.center())
+        x, y = frame.x(), frame.y()
+    x = min(max(bounds.left(), x), max(bounds.left(), bounds.right() - width + 1))
+    y = min(max(bounds.top(), y), max(bounds.top(), bounds.bottom() - height + 1))
+
+    return {
+        "scale": scale,
+        "dpr": screen.devicePixelRatio(),
+        "minimum_width": minimum_width,
+        "minimum_height": minimum_height,
+        "width": width,
+        "height": height,
+        "x": x,
+        "y": y,
+    }
+
+
+def _size_and_center_window(window):
+    geometry = _dashboard_geometry()
+    if geometry is None:
+        return None
+    if abs(geometry["scale"] - window._scale) >= 0.01:
+        window._apply_scale(geometry["scale"])
+
+    window.setMinimumSize(geometry["minimum_width"], geometry["minimum_height"])
+    window.resize(geometry["width"], geometry["height"])
+    window.move(geometry["x"], geometry["y"])
+
+
+
+def _focus_dashboard_window(window):
+    """把仪表盘提到前台；启动画面收起后需要显式接管前台"""
+    window.raise_()
+    window.activateWindow()
+
+
+def _splash_image_from_args():
+    """读取托盘传入的启动画面位图，直接使用时与托盘窗口像素一致"""
+    if "--splash-image" not in sys.argv:
+        return None
+    index = sys.argv.index("--splash-image") + 1
+    if index >= len(sys.argv):
+        return None
+    path = Path(sys.argv[index])
+    if not path.is_file():
+        return None
+    pixmap = QPixmap(str(path))
+    return None if pixmap.isNull() else pixmap
+
+
+def _open_page_from_args():
+    """读取启动参数中要求直接打开的页面"""
+    if "--open-page" not in sys.argv:
+        return None
+    index = sys.argv.index("--open-page") + 1
+    return sys.argv[index] if index < len(sys.argv) else None
+
+
+def main():
+    enable_high_dpi()
+    if not acquire_single_instance("fluent_dashboard"):
+        activate_window("Homework Manager 现代仪表盘")
+        return
+
+    # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
+    shutdown_event = create_shutdown_event("fluent_dashboard")
+    page_event = create_dashboard_page_event("assignment")
+    app = QApplication(sys.argv)
+    app.setApplicationName("Homework Manager")
+    app.setStyle("windowsvista")
+    asset_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    icon_path = asset_dir / "icon.ico"
+    splash_background = _splash_image_from_args()
+
+    # 主窗口构建期间先显示启动画面，避免这段时间屏幕没有任何反馈
+    splash = None
+    geometry = _dashboard_geometry()
+    if geometry is not None:
+        splash = StartupSplash(geometry, asset_dir, splash_background)
+        splash.show()
+        app.processEvents()
+        # 首帧已经上屏，托盘可以撤下自己的同像素窗口了
+        set_splash_event("fluent_dashboard")
+
+    try:
+        window = FluentDashboard()
+    except (OSError, TypeError, ValueError) as error:
+        if splash is not None:
+            splash.close()
+        message = "加载现代仪表盘失败：{}".format(error)
+        print(message, file=sys.stderr)
+        show_windows_notification(message, "加载现代仪表盘失败")
+        close_shutdown_event(shutdown_event)
+        close_shutdown_event(page_event)
+        return 1
+    if icon_path.is_file():
+        window.setWindowIcon(QIcon(str(icon_path)))
+        app.setWindowIcon(QIcon(str(icon_path)))
+
+    _size_and_center_window(window)
+    if shutdown_requested(shutdown_event):
+        # 窗口尚未进入事件循环，直接释放退出事件并结束进程
+        if splash is not None:
+            splash.close()
+        close_shutdown_event(shutdown_event)
+        close_shutdown_event(page_event)
+        return 0
+    window.show()
+    if splash is not None:
+        # 主窗口的首次布局与重绘发生在 processEvents 内，先确认启动画面仍在上层，
+        # 避免重绘期间露出主界面
+        splash.raise_()
+        # 启动画面是置顶且不激活的窗口，淡出收起后系统会把前台交给其它窗口，
+        # 因此淡出结束时要显式把仪表盘提到前台
+        splash.faded.connect(lambda: _focus_dashboard_window(window))
+    app.processEvents()
+    if splash is not None:
+        splash.finish()
+    window.set_shutdown_event(shutdown_event)
+    window.set_page_event(page_event)
+    QTimer.singleShot(0, window.start_shutdown_watcher)
+    QTimer.singleShot(0, window.start_page_watcher)
+    if _open_page_from_args() == "assignment":
+        QTimer.singleShot(0, window._show_assignment)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    main()

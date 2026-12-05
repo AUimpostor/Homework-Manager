@@ -4,3 +4,4 @@ pystray>=0.19.5
 winotify>=1.1.0
 Pillow>=10.0.0
 PyInstaller>=6.0
+PySide6>=6.5

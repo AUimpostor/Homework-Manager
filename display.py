@@ -15,23 +15,28 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+import ctypes
 import json
 import sys
-import tkinter as tk
-import tkinter.font as tkfont
-import ctypes
 import threading
+import time
 from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QWidget
+
 from runtime import (
     close_config_reload_event,
+    close_display_assignment_channel,
     close_shutdown_event,
-    configure_tk_scaling,
     create_config_reload_event,
+    create_display_assignment_channel,
     create_shutdown_event,
     enable_high_dpi,
     wait_for_config_reload,
+    read_display_assignment_snapshot,
     wait_for_shutdown,
-    set_window_icon,
 )
 from config import (
     DEFAULT_CONFIG,
@@ -71,7 +76,9 @@ SUBJECT_NAMES = {
     "other": "其他",
 }
 
-
+FONT_FAMILY = "Microsoft YaHei UI"
+# 该颜色仅用于计算标题描边颜色的混色基准，窗口中不绘制任何不透明底色。
+OUTLINE_BASE_COLOR = "#010203"
 
 
 def acquire_single_instance():
@@ -127,19 +134,29 @@ def format_assignment(work_list):
     return sections
 
 
-def load_document():
+def load_document(assignment_data=None):
     config = load_config(CONFIG_FILE)
-    data = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
+    data = assignment_data
+    if data is None:
+        data = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
     animation_name = config.get("display_animation", DEFAULT_CONFIG["display_animation"])
     animation_defaults = DISPLAY_ANIMATION_DEFAULTS.get(
         animation_name
     ) or next(iter(DISPLAY_ANIMATION_DEFAULTS.values()))
     config.update(load_display_animation_params(APPLICATION_DIR, animation_name))
     theme_name = config.get("title_theme", DEFAULT_CONFIG["title_theme"])
-    theme_defaults = TITLE_THEME_DEFAULTS.get(
-        theme_name
-    ) or next(iter(TITLE_THEME_DEFAULTS.values()))
-    config.update(load_title_theme_params(APPLICATION_DIR, theme_name))
+    theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name)
+    if theme_name == "none":
+        theme_defaults = TITLE_THEME_DEFAULTS.get(
+            DEFAULT_CONFIG["title_theme"], {}
+        )
+        config.update(theme_defaults)
+    else:
+        if theme_defaults is None:
+            theme_name = DEFAULT_CONFIG["title_theme"]
+            config["title_theme"] = theme_name
+            theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name, {})
+        config.update(load_title_theme_params(APPLICATION_DIR, theme_name))
     defaults = dict(DEFAULT_CONFIG)
     defaults.update(animation_defaults)
     defaults.update(theme_defaults)
@@ -195,7 +212,6 @@ def load_document():
     if config["display_range_bottom_percent"] <= config["display_range_top_percent"]:
         config["display_range_top_percent"] = DEFAULT_CONFIG["display_range_top_percent"]
         config["display_range_bottom_percent"] = DEFAULT_CONFIG["display_range_bottom_percent"]
-    config["window_alpha"] = min(1.0, max(0.1, float(config.get("window_alpha", DEFAULT_CONFIG["window_alpha"]))))
     for key in ("assignment_prefix", "assignment_suffix"):
         if not isinstance(config.get(key), str):
             config[key] = DEFAULT_CONFIG[key]
@@ -206,7 +222,653 @@ def load_document():
         if not isinstance(config.get(key), str) or not config[key].strip():
             config[key] = defaults[key]
 
-    return config, format_assignment(data)
+    return config, format_assignment(data), data
+
+
+def blend_color(color, opacity):
+    """将标题颜色向透明基准色混合，得到与旧版 Tk 一致的描边颜色。"""
+    if opacity <= 0:
+        return None
+    foreground = QColor(color)
+    base = QColor(OUTLINE_BASE_COLOR)
+    if not foreground.isValid():
+        return None
+    return QColor(
+        round(base.red() + (foreground.red() - base.red()) * opacity),
+        round(base.green() + (foreground.green() - base.green()) * opacity),
+        round(base.blue() + (foreground.blue() - base.blue()) * opacity),
+    )
+
+
+class AssignmentDisplay(QWidget):
+    reload_requested = Signal()
+    assignment_snapshot_requested = Signal(object)
+    shutdown_requested = Signal()
+
+    def __init__(self, config, sections, assignment_data):
+        super().__init__()
+        self.config = config
+        self.sections = sections
+        self.assignment_data = assignment_data
+        self.generation = 0
+        self.offset = 0.0
+        self.max_alpha = config["window_alpha"] * 0.01
+        self.alpha = self.max_alpha
+        self.block_height = 0
+        self.loop_start = 0
+        self.content_pixmap = None
+        self.assignment_positions = {}
+        self._transition_suppressed = set()
+        self._transition_items = []
+        self._transition_leaving_items = []
+        self._transition_entering_items = []
+        self._transition_phase = None
+        self._transition_started = 0.0
+        self._pending_assignment_snapshot = None
+        self._pending = None
+        self._drag_origin_y = None
+        self._drag_last_y = None
+        self._dragging = False
+
+        self.setWindowTitle("今日作业")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._run_pending)
+        self._transition_timer = QTimer(self)
+        self._transition_timer.setInterval(16)
+        self._transition_timer.timeout.connect(self._advance_assignment_transition)
+
+        self.reload_requested.connect(self.reload)
+        self.assignment_snapshot_requested.connect(self.apply_assignment_snapshot)
+        self.shutdown_requested.connect(self.close)
+
+        self.apply_geometry()
+        self.build_content()
+        self.schedule(100, self.auto_scroll)
+
+    # --- 窗口与排版 ---------------------------------------------------
+    def screen_size(self):
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return QSize(1920, 1080)
+        return screen.size()
+
+    def permill_x(self, value):
+        return max(1, round(self.screen_size().width() * value / 1000))
+
+    def permill_y(self, value):
+        return max(1, round(self.screen_size().height() * value / 1000))
+
+    def apply_geometry(self):
+        config = self.config
+        size = self.screen_size()
+        screen_width = size.width()
+        screen_height = size.height()
+        left = int(screen_width * config["display_range_left_percent"] / 100)
+        right = int(screen_width * config["display_range_right_percent"] / 100)
+        top = int(screen_height * config["display_range_top_percent"] / 100)
+        bottom = int(screen_height * config["display_range_bottom_percent"] / 100)
+        self.setGeometry(
+            left,
+            top,
+            max(1, right - left),
+            max(1, bottom - top),
+        )
+
+    def make_font(self, size, bold=False):
+        font = QFont(FONT_FAMILY)
+        font.setPointSize(max(1, int(size)))
+        font.setBold(bold)
+        return font
+
+    def build_content(self):
+        config = self.config
+        width = max(1, self.width())
+        header_font = self.make_font(config["title_font_size"], bold=True)
+        assignment_font = self.make_font(config["assignment_font_size"])
+        secondary_font = self.make_font(config["secondary_assignment_font_size"])
+        header_metrics = QFontMetricsF(header_font)
+        assignment_metrics = QFontMetricsF(assignment_font)
+        secondary_metrics = QFontMetricsF(secondary_font)
+
+        title_is_left = config["title_alignment"] == "靠左"
+        assignment_is_left = config["assignment_alignment"] == "靠左"
+        title_background_enabled = (
+            config.get("title_theme", DEFAULT_CONFIG["title_theme"]) != "none"
+        )
+        header_height = self.permill_y(config["title_length_permill"])
+        header_block = header_height + 4
+        main_width = self.permill_x(config["title_width_permill"])
+        guide_width = (
+            self.permill_x(
+                config.get("title_guide_line_width_permill", 10)
+            )
+            if title_background_enabled else 0
+        )
+        spacing = self.permill_y(config["section_spacing_permill"])
+        main_x = 0 if title_is_left else width - main_width - guide_width
+
+        total_height = 0
+        for _subject_name, assignments in self.sections:
+            total_height += header_block
+            for assignment in assignments:
+                metrics = secondary_metrics if assignment.get("secondary") else assignment_metrics
+                total_height += 4 + int(round(metrics.height()))
+            total_height += spacing
+        self.block_height = max(0, total_height)
+        self.loop_start = self.block_height + self.permill_y(
+            config.get("seamless_loop_gap_permill", 0)
+        )
+
+        ratio = self.devicePixelRatioF() or 1.0
+        pixmap = QPixmap(
+            max(1, int(round(width * ratio))),
+            max(1, int(round(max(1, total_height) * ratio))),
+        )
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        assignment_positions = {}
+        occurrence_counts = {}
+
+        if self.sections:
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            if title_background_enabled:
+                opacity = max(
+                    0,
+                    min(100, int(config.get("title_outline_opacity", 25))),
+                ) / 100.0
+                primary_color = QColor(config["title_primary_color"])
+                secondary_color = QColor(config["title_secondary_color"])
+                primary_outline = blend_color(
+                    config["title_primary_color"], opacity
+                )
+                secondary_outline = blend_color(
+                    config["title_secondary_color"], opacity
+                )
+            assignment_prefix = config["assignment_prefix"]
+            assignment_suffix = config["assignment_suffix"]
+
+            y = 0
+            for subject_name, assignments in self.sections:
+                primary_rect = QRectF(main_x, y, main_width, header_height)
+                guide_rect = QRectF(main_x + main_width, y, guide_width, header_height)
+                if title_background_enabled:
+                    painter.fillRect(primary_rect, primary_color)
+                    painter.fillRect(guide_rect, secondary_color)
+                    if primary_outline is not None:
+                        painter.setPen(QPen(primary_outline, 1))
+                        painter.drawRect(primary_rect)
+                    if secondary_outline is not None:
+                        painter.setPen(QPen(secondary_outline, 1))
+                        painter.drawRect(guide_rect)
+
+                painter.setFont(header_font)
+                painter.setPen(QColor(config["title_font_color"]))
+                baseline = y + header_height / 2 + (
+                    header_metrics.ascent() - header_metrics.descent()
+                ) / 2
+                if title_is_left:
+                    painter.drawText(QPointF(main_x + 10, baseline), subject_name)
+                else:
+                    painter.drawText(
+                        QPointF(
+                            main_x + main_width - 10 - header_metrics.horizontalAdvance(subject_name),
+                            baseline,
+                        ),
+                        subject_name,
+                    )
+
+                cursor = y + header_block
+                for assignment in assignments:
+                    is_secondary = assignment.get("secondary", False)
+                    metrics = secondary_metrics if is_secondary else assignment_metrics
+                    text = "{}{}{}".format(
+                        "" if assignment.get("ignore_prefix", False) else assignment_prefix,
+                        assignment["assignment"],
+                        "" if assignment.get("ignore_suffix", False) else assignment_suffix,
+                    )
+                    occurrence_key = (subject_name, text)
+                    occurrence = occurrence_counts.get(occurrence_key, 0)
+                    occurrence_counts[occurrence_key] = occurrence + 1
+                    assignment_key = (subject_name, text, occurrence)
+                    font = secondary_font if is_secondary else assignment_font
+                    color = QColor(
+                        config["secondary_assignment_font_color"]
+                        if is_secondary
+                        else config["assignment_font_color"]
+                    )
+                    painter.setFont(font)
+                    painter.setPen(color)
+                    text_baseline = cursor + 4 + metrics.ascent()
+                    if assignment_is_left:
+                        text_x = 1
+                    else:
+                        text_x = width - 1 - metrics.horizontalAdvance(text)
+                    assignment_positions[assignment_key] = (
+                        text_x, text_baseline, text, font, color
+                    )
+                    if assignment_key not in self._transition_suppressed:
+                        painter.drawText(QPointF(text_x, text_baseline), text)
+                    cursor += 4 + int(round(metrics.height()))
+                y = cursor + spacing
+
+            painter.end()
+
+        self.content_pixmap = pixmap
+        self.assignment_positions = assignment_positions
+
+    def apply_assignment_snapshot(self, data):
+        try:
+            new_sections = format_assignment(data)
+        except (TypeError, ValueError) as error:
+            print("接收作业更新失败：{}".format(error))
+            return
+
+        self._transition_timer.stop()
+        self._transition_suppressed.clear()
+        self._transition_items.clear()
+        self._transition_leaving_items.clear()
+        self._transition_entering_items.clear()
+        self._transition_phase = None
+        self.build_content()
+        self._pending_assignment_snapshot = None
+        old_positions = dict(self.assignment_positions)
+        old_keys = set(old_positions)
+        new_keys = self._assignment_keys_for_sections(new_sections)
+        leaving = old_keys - new_keys
+
+        self.generation += 1
+        self.cancel_schedule()
+        self.offset = 0.0
+        self.alpha = self.max_alpha
+        if leaving:
+            self._pending_assignment_snapshot = (data, new_sections)
+            self._transition_suppressed = leaving
+            self._transition_leaving_items = [
+                old_positions[key] for key in leaving
+            ]
+            self._transition_phase = "leaving"
+            self._transition_items = list(self._transition_leaving_items)
+            self.build_content()
+            self._transition_started = time.monotonic()
+            self._transition_timer.start()
+            self.update()
+            return
+
+        self._begin_assignment_layout_transition(
+            data, new_sections, old_positions
+        )
+
+    def _assignment_keys_for_sections(self, sections):
+        prefix = self.config["assignment_prefix"]
+        suffix = self.config["assignment_suffix"]
+        occurrence_counts = {}
+        keys = set()
+        for subject_name, assignments in sections:
+            for assignment in assignments:
+                text = "{}{}{}".format(
+                    "" if assignment.get("ignore_prefix", False) else prefix,
+                    assignment["assignment"],
+                    "" if assignment.get("ignore_suffix", False) else suffix,
+                )
+                occurrence_key = (subject_name, text)
+                occurrence = occurrence_counts.get(occurrence_key, 0)
+                occurrence_counts[occurrence_key] = occurrence + 1
+                keys.add((subject_name, text, occurrence))
+        return keys
+
+    def _begin_assignment_layout_transition(
+        self, data, new_sections, old_positions
+    ):
+        self.assignment_data = data
+        self.sections = new_sections
+        self._transition_suppressed = set()
+        self.build_content()
+        new_positions = self.assignment_positions
+        entering = set(new_positions) - set(old_positions)
+        self._transition_entering_items = [
+            new_positions[key] for key in entering
+        ]
+        self._transition_suppressed = entering
+        if self._transition_entering_items:
+            self.build_content()
+            self._transition_phase = "entering"
+            self._transition_items = list(
+                self._transition_entering_items
+            )
+            self._transition_started = time.monotonic()
+            self._transition_timer.start()
+        else:
+            self._transition_phase = None
+            self._transition_timer.stop()
+        self.update()
+        if not self._transition_entering_items:
+            self.schedule(100, self.auto_scroll)
+
+    def _advance_assignment_transition(self):
+        duration = 0.7 if self._transition_phase == "leaving" else 0.5
+        if time.monotonic() - self._transition_started >= duration:
+            if (
+                self._transition_phase == "leaving"
+                and self._pending_assignment_snapshot is not None
+            ):
+                data, sections = self._pending_assignment_snapshot
+                self._pending_assignment_snapshot = None
+                old_positions = dict(self.assignment_positions)
+                self._transition_items.clear()
+                self._transition_leaving_items.clear()
+                self._transition_phase = None
+                self._transition_suppressed.clear()
+                self._begin_assignment_layout_transition(
+                    data, sections, old_positions
+                )
+                return
+            self._transition_timer.stop()
+            self._transition_items.clear()
+            self._transition_leaving_items.clear()
+            self._transition_entering_items.clear()
+            self._transition_phase = None
+            self._transition_suppressed.clear()
+            self.build_content()
+            self.update()
+            self.schedule(100, self.auto_scroll)
+            return
+        self.update()
+
+    # --- 动画调度 -----------------------------------------------------
+    def schedule(self, delay_ms, callback, *args):
+        self._pending = (callback, args)
+        self._timer.start(max(0, int(delay_ms)))
+
+    def cancel_schedule(self):
+        self._timer.stop()
+        self._pending = None
+
+    def _run_pending(self):
+        pending = self._pending
+        self._pending = None
+        if pending is not None:
+            callback, args = pending
+            callback(*args)
+
+    def start_delay(self):
+        if self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll":
+            return self.config["seamless_start_delay"]
+        return self.config["scroll_start_delay"]
+
+    def scroll_limit(self):
+        viewport = self.height()
+        if self.block_height <= viewport:
+            return 0.0
+        if self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll":
+            return float(self.loop_start)
+        return float(self.block_height - viewport)
+
+    def auto_scroll(self):
+        self.generation += 1
+        generation = self.generation
+        self.alpha = self.max_alpha
+        self.update()
+        animation_name = self.config.get(
+            "display_animation",
+            DEFAULT_CONFIG["display_animation"],
+        )
+        if animation_name == "seamless_scroll":
+            self.run_seamless_scroll(generation)
+        else:
+            self.run_fade_out(generation)
+
+    def run_fade_out(self, generation):
+        viewport = self.height()
+        if self.block_height <= viewport:
+            return
+        limit = float(self.block_height - viewport)
+        step = max(1, int(self.config["scroll_step_size"]))
+        fade_step = self.config["fade_step"] / 100.0
+
+        def scroll_step():
+            if generation != self.generation:
+                return
+            if self.offset >= limit:
+                self.schedule(self.config["scroll_end_pause"], fade_out, self.alpha)
+                return
+            self.offset = min(self.offset + step, limit)
+            self.update()
+            self.schedule(self.config["scroll_step_interval"], scroll_step)
+
+        def fade_out(alpha):
+            if generation != self.generation:
+                return
+            alpha -= fade_step
+            if alpha <= 0:
+                self.alpha = 0.0
+                self.offset = 0.0
+                self.update()
+                self.schedule(self.config["restart_pause"], fade_in)
+                return
+            self.alpha = alpha
+            self.update()
+            self.schedule(self.config["fade_interval"], fade_out, alpha)
+
+        def fade_in(alpha=0.0):
+            if generation != self.generation:
+                return
+            alpha += fade_step
+            if alpha >= self.max_alpha:
+                self.alpha = self.max_alpha
+                self.update()
+                self.schedule(self.config["scroll_start_delay"], scroll_step)
+                return
+            self.alpha = alpha
+            self.update()
+            self.schedule(self.config["fade_interval"], fade_in, alpha)
+
+        self.schedule(self.config["scroll_start_delay"], scroll_step)
+
+    def run_seamless_scroll(self, generation):
+        if self.block_height <= 0 or self.block_height <= self.height():
+            return
+        loop_start = float(self.loop_start)
+        if loop_start <= 0:
+            return
+        step = max(1, int(self.config["seamless_step_size"]))
+        self.offset = max(0.0, min(loop_start, self.offset))
+
+        def scroll_step():
+            if generation != self.generation:
+                return
+            next_position = self.offset + step
+            if next_position >= loop_start:
+                if self.config["seamless_loop_pause"] > 0:
+                    self.schedule(self.config["seamless_loop_pause"], reset_to_start)
+                else:
+                    reset_to_start()
+                return
+            self.offset = next_position
+            self.update()
+            self.schedule(self.config["seamless_step_interval"], scroll_step)
+
+        def reset_to_start():
+            if generation != self.generation:
+                return
+            self.offset = 0.0
+            self.update()
+            self.schedule(self.config["seamless_step_interval"], scroll_step)
+
+        self.schedule(self.config["seamless_start_delay"], scroll_step)
+
+    # --- 绘制 ---------------------------------------------------------
+    def paintEvent(self, _event):
+        if self.content_pixmap is None:
+            return
+        ratio = self.devicePixelRatioF() or 1.0
+
+        def snap(value):
+            return round(value * ratio) / ratio
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        painter.setOpacity(max(0.0, min(1.0, self.alpha)))
+        painter.drawPixmap(QPointF(0.0, snap(-self.offset)), self.content_pixmap)
+        if self._transition_items:
+            elapsed = max(0.0, time.monotonic() - self._transition_started)
+            leaving = self._transition_phase == "leaving"
+            duration = 0.7 if leaving else 0.5
+            progress = min(1.0, elapsed / duration)
+            eased = progress * progress * progress
+            opacity = 1.0 - eased if leaving else eased
+            for x, baseline, text, font, color in self._transition_items:
+                painter.save()
+                painter.setOpacity(max(0.0, min(1.0, self.alpha * opacity)))
+                painter.setPen(color)
+                if leaving:
+                    italic_font = QFont(font)
+                    italic_font.setItalic(True)
+                    painter.setFont(italic_font)
+                    scale = 1.0 - eased * 0.5
+                    painter.translate(x, baseline - self.offset)
+                    painter.scale(scale, scale)
+                    painter.drawText(QPointF(0.0, 0.0), text)
+                else:
+                    painter.setFont(font)
+                    slide_offset = (1.0 - eased) * 18
+                    painter.drawText(
+                        QPointF(x, baseline - self.offset + slide_offset),
+                        text,
+                    )
+                painter.restore()
+        if (
+            self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
+            and self.loop_start > 0
+        ):
+            painter.drawPixmap(
+                QPointF(0.0, snap(self.loop_start - self.offset)),
+                self.content_pixmap,
+            )
+        painter.end()
+
+    # --- 交互 ---------------------------------------------------------
+    def manual_scroll(self, steps):
+        self.generation += 1
+        self.cancel_schedule()
+        unit = self.height() * 0.1
+        self.offset = max(
+            0.0,
+            min(self.offset + steps * unit, self.scroll_limit()),
+        )
+        self.update()
+        self.schedule(self.start_delay(), self.auto_scroll)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta == 0:
+            event.ignore()
+            return
+        self.manual_scroll(-3 if delta > 0 else 3)
+        event.accept()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.close()
+            return
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            self.manual_scroll(-3 if key == Qt.Key.Key_Up else 3)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.generation += 1
+            self.cancel_schedule()
+            self._drag_origin_y = event.position().y()
+            self._drag_last_y = self._drag_origin_y
+            self._dragging = False
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_origin_y is None:
+            super().mouseMoveEvent(event)
+            return
+        position_y = event.position().y()
+        if not self._dragging and abs(position_y - self._drag_origin_y) >= 2:
+            self._dragging = True
+        if self._dragging:
+            delta = position_y - self._drag_last_y
+            self._drag_last_y = position_y
+            self.offset = max(
+                0.0,
+                min(self.offset - delta, self.scroll_limit()),
+            )
+            self.update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_origin_y is not None:
+            was_dragged = self._dragging
+            self._drag_origin_y = None
+            self._drag_last_y = None
+            self._dragging = False
+            if was_dragged:
+                self.schedule(self.start_delay(), self.auto_scroll)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    # --- 刷新与退出 ---------------------------------------------------
+    def reload(self):
+        try:
+            config, _sections, _data = load_document(self.assignment_data)
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            print("刷新作业列表失败：{}".format(error))
+            return
+        self._transition_timer.stop()
+        self._transition_suppressed.clear()
+        self._transition_items.clear()
+        self._transition_leaving_items.clear()
+        self._transition_entering_items.clear()
+        self._transition_phase = None
+        self._pending_assignment_snapshot = None
+        self.generation += 1
+        self.cancel_schedule()
+        self.config = config
+        self.max_alpha = config["window_alpha"] * 0.01
+        self.alpha = self.max_alpha
+        self.offset = 0.0
+        self.apply_geometry()
+        self.build_content()
+        self.update()
+        self.schedule(100, self.auto_scroll)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self.build_content()
+            self.update()
+        super().changeEvent(event)
+
+    def closeEvent(self, event):
+        self.generation += 1
+        self.cancel_schedule()
+        self._transition_timer.stop()
+        self._transition_suppressed.clear()
+        self._transition_items.clear()
+        self._transition_leaving_items.clear()
+        self._transition_entering_items.clear()
+        self._transition_phase = None
+        self._pending_assignment_snapshot = None
+        super().closeEvent(event)
 
 
 def main():
@@ -217,465 +879,58 @@ def main():
         return
 
     enable_high_dpi()
-    config, _ = load_document()
-    root = tk.Tk()
-    set_window_icon(root, __file__)
-    configure_tk_scaling(root)
-    root.title("今日作业")
-    root.overrideredirect(True)
-    transparent_color = "#010203"
-    root.configure(background=transparent_color)
-    root.attributes("-transparentcolor", transparent_color)
-    max_alpha = config["window_alpha"]
-    root.attributes("-alpha", max_alpha)
-
-    screen_width = root.winfo_screenwidth()
-    screen_height = root.winfo_screenheight()
-    def permill_x(value):
-        return max(1, round(screen_width * value / 1000))
-    def permill_y(value):
-        return max(1, round(screen_height * value / 1000))
-
-    window_left = int(screen_width * config["display_range_left_percent"] / 100)
-    window_right = int(screen_width * config["display_range_right_percent"] / 100)
-    left = window_left
-    window_width = window_right - window_left
-    top = int(screen_height * config["display_range_top_percent"] / 100)
-    window_bottom = int(screen_height * config["display_range_bottom_percent"] / 100)
-    window_height = window_bottom - top
-    root.geometry("{}x{}+{}+{}".format(window_width, window_height, left, top))
-
-    scroll_canvas = tk.Canvas(
-        root,
-        highlightthickness=0,
-        background=transparent_color,
-    )
-    scroll_canvas.pack(fill="both", expand=True)
-
-    content = tk.Frame(scroll_canvas, background=transparent_color)
-    content_window = scroll_canvas.create_window(
-        (0, 0),
-        window=content,
-        anchor="nw",
-    )
-    scroll_canvas.tag_raise(content_window)
-
-    def update_content_width(event):
-        scroll_canvas.itemconfigure(content_window, width=event.width)
-
-    def update_scroll_region(_event=None):
-        scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
-
-    scroll_canvas.bind("<Configure>", update_content_width)
-    content.bind("<Configure>", update_scroll_region)
-
-    def apply_window_config():
-        nonlocal max_alpha
-        max_alpha = config["window_alpha"]
-        root.attributes("-alpha", max_alpha)
-        window_left = int(screen_width * config["display_range_left_percent"] / 100)
-        window_right = int(screen_width * config["display_range_right_percent"] / 100)
-        top = int(screen_height * config["display_range_top_percent"] / 100)
-        window_bottom = int(screen_height * config["display_range_bottom_percent"] / 100)
-        root.geometry("{}x{}+{}+{}".format(
-            window_right - window_left,
-            window_bottom - top,
-            window_left,
-            top,
-        ))
-
-    original_content = None
-    duplicate_content = None
-
-    def render_assignment():
-        nonlocal config, original_content, duplicate_content
-        config, sections = load_document()
-        apply_window_config()
-        for child in content.winfo_children():
-            child.destroy()
-        original_content = None
-        duplicate_content = None
-
-        def render_sections(target):
-            for subject_name, assignments in sections:
-                section = tk.Frame(target, background=transparent_color)
-                section.pack(fill="x", anchor="e", pady=(0, permill_y(config["section_spacing_permill"])))
-
-                header_font = tkfont.Font(
-                    family="Microsoft YaHei UI", size=config["title_font_size"], weight="bold"
-                )
-                header_text = "{}".format(subject_name)
-                header_height = permill_y(config["title_length_permill"])
-                main_width = permill_x(config["title_width_permill"])
-                guide_line_width = permill_x(config.get("title_guide_line_width_permill", 10))
-                secondary_width = guide_line_width
-                canvas_width = main_width + secondary_width
-                header = tk.Canvas(
-                    section,
-                    width=canvas_width + 5,
-                    height=header_height + 4,
-                    highlightthickness=0,
-                    background=transparent_color,
-                )
-                primary = config["title_primary_color"]
-                secondary = config["title_secondary_color"]
-                opacity = max(0, min(100, int(config.get("title_outline_opacity", 25)))) / 100.0
-
-                def outline_color(color):
-                    if opacity <= 0:
-                        return transparent_color
-                    try:
-                        foreground = tuple(int(color[index:index + 2], 16) for index in (1, 3, 5))
-                        background = tuple(int(transparent_color[index:index + 2], 16) for index in (1, 3, 5))
-                        return "#" + "".join(
-                            "{:02X}".format(round(bg + (fg - bg) * opacity))
-                            for fg, bg in zip(foreground, background)
-                        )
-                    except (ValueError, TypeError, IndexError):
-                        return color
-
-                primary_outline = outline_color(primary)
-                secondary_outline = outline_color(secondary)
-                header.create_rectangle(0, 0, main_width, header_height, fill=primary, outline=primary_outline)
-                header.create_rectangle(main_width, 0, main_width + secondary_width, header_height, fill=secondary, outline=secondary_outline)
-                title_is_left = config["title_alignment"] == "靠左"
-                assignment_is_left = config["assignment_alignment"] == "靠左"
-                header.create_text(
-                    10 if title_is_left else main_width - 10,
-                    header_height // 2,
-                    text=header_text,
-                    anchor="w" if title_is_left else "e",
-                    font=header_font,
-                    fill=config["title_font_color"],
-                )
-                header.pack(anchor="w" if title_is_left else "e")
-
-                for assignment in assignments:
-                    is_secondary = assignment.get("secondary", False)
-                    label = tk.Label(
-                        section,
-                        text="{}{}{}".format(
-                            "" if assignment.get("ignore_prefix", False) else config["assignment_prefix"],
-                            assignment["assignment"],
-                            "" if assignment.get("ignore_suffix", False) else config["assignment_suffix"],
-                        ),
-                        anchor="w" if assignment_is_left else "e",
-                        justify="left" if assignment_is_left else "right",
-                        font=("Microsoft YaHei UI", config["secondary_assignment_font_size"] if is_secondary else config["assignment_font_size"]),
-                        foreground=config["secondary_assignment_font_color"] if is_secondary else config["assignment_font_color"],
-                        background=transparent_color,
-                    )
-                    label.pack(anchor="w" if assignment_is_left else "e", pady=(4, 0))
-
-        animation_name = config.get("display_animation", DEFAULT_CONFIG["display_animation"])
-        if animation_name == "seamless_scroll":
-            original_content = tk.Frame(content, background=transparent_color)
-            original_content.pack(fill="x", anchor="n")
-            render_sections(original_content)
-            duplicate_content = tk.Frame(content, background=transparent_color)
-            loop_gap_height = permill_y(config["seamless_loop_gap_permill"])
-            duplicate_content.pack(fill="x", anchor="n", pady=(loop_gap_height, 0))
-            render_sections(duplicate_content)
-        else:
-            original_content = tk.Frame(content, background=transparent_color)
-            original_content.pack(fill="x", anchor="n")
-            render_sections(original_content)
-
-        scroll_canvas.update_idletasks()
-        scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
-
-    render_assignment()
-    animation_generation = 0
-    animation_after_ids = []
-
-    def schedule_animation(delay_ms, callback, *args):
-        after_id = root.after(max(0, int(delay_ms)), callback, *args)
-        animation_after_ids.append(after_id)
-        return after_id
-
-    def cancel_animation_jobs():
-        for after_id in list(animation_after_ids):
-            try:
-                root.after_cancel(after_id)
-            except Exception:
-                pass
-        animation_after_ids.clear()
-
-    def get_animation_start_delay():
-        if config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll":
-            return config["seamless_start_delay"]
-        return config["scroll_start_delay"]
-
-    def manual_scroll(event):
-        """Allow wheel and arrow-key scrolling while the pointer is over the display."""
-        nonlocal animation_generation
-        if event.type == tk.EventType.MouseWheel:
-            steps = -3 if event.delta > 0 else 3
-        elif getattr(event, "num", None) == 4:
-            steps = -3
-        elif getattr(event, "num", None) == 5:
-            steps = 3
-        elif event.keysym == "Up":
-            steps = -3
-        elif event.keysym == "Down":
-            steps = 3
-        else:
-            return
-        pointer_x = event.x_root if hasattr(event, "x_root") else root.winfo_pointerx()
-        pointer_y = event.y_root if hasattr(event, "y_root") else root.winfo_pointery()
-        widget = root.winfo_containing(pointer_x, pointer_y)
-        if widget is None or not str(widget).startswith(str(root)):
-            return
-        cancel_animation_jobs()
-        animation_generation += 1
-        scroll_canvas.yview_scroll(steps, "units")
-        schedule_animation(get_animation_start_delay(), auto_scroll)
-        return "break"
-
-    touch_drag_y = None
-    touch_drag_start_y = None
-    touch_dragged = False
-
-    def touch_drag_start(event):
-        nonlocal touch_drag_y, touch_drag_start_y, touch_dragged, animation_generation
-        touch_drag_y = event.y_root
-        touch_drag_start_y = event.y_root
-        touch_dragged = False
-        cancel_animation_jobs()
-        animation_generation += 1
-
-    def touch_drag_motion(event):
-        nonlocal touch_drag_y, touch_dragged
-        if touch_drag_y is None:
-            return
-        delta_y = event.y_root - touch_drag_y
-        touch_drag_y = event.y_root
-        if abs(event.y_root - touch_drag_start_y) >= 2:
-            touch_dragged = True
-        if not touch_dragged:
-            return
-        bounds = scroll_canvas.bbox("all")
-        if not bounds:
-            return "break"
-        content_height = bounds[3] - bounds[1]
-        viewport_height = scroll_canvas.winfo_height()
-        if content_height > viewport_height:
-            first, _last = scroll_canvas.yview()
-            scroll_canvas.yview_moveto(
-                first - delta_y / content_height
-            )
-        return "break"
-
-    def touch_drag_end(_event):
-        nonlocal touch_drag_y, touch_drag_start_y
-        was_dragged = touch_dragged
-        touch_drag_y = None
-        touch_drag_start_y = None
-        if was_dragged:
-            schedule_animation(get_animation_start_delay(), auto_scroll)
-
-    root.bind_all("<ButtonPress-1>", touch_drag_start, add="+")
-    root.bind_all("<B1-Motion>", touch_drag_motion, add="+")
-    root.bind_all("<ButtonRelease-1>", touch_drag_end, add="+")
-
-    root.bind_all("<MouseWheel>", manual_scroll, add="+")
-    root.bind_all("<Button-4>", manual_scroll, add="+")
-    root.bind_all("<Button-5>", manual_scroll, add="+")
-    root.bind_all("<KeyPress-Up>", manual_scroll, add="+")
-    root.bind_all("<KeyPress-Down>", manual_scroll, add="+")
-
-    def reload_assignment():
-        nonlocal animation_generation
-        try:
-            cancel_animation_jobs()
-            render_assignment()
-            animation_generation += 1
-            root.attributes("-alpha", max_alpha)
-            scroll_canvas.yview_moveto(0)
-            schedule_animation(100, auto_scroll)
-        except (OSError, json.JSONDecodeError, ValueError) as error:
-            print("刷新作业列表失败：{}".format(error))
-
-    reload_event = create_config_reload_event()
+    # 尽早创建退出事件，避免启动过程中收到的退出请求被漏掉。
     shutdown_event = create_shutdown_event("display")
+    assignment_channel = None
+    reload_event = None
+    try:
+        reload_event = create_config_reload_event()
+        assignment_channel = create_display_assignment_channel()
+        config, sections, assignment_data = load_document()
+        app = QApplication(sys.argv)
+        app.setApplicationName("Homework Manager")
 
-    def wait_for_reload():
-        if wait_for_config_reload(reload_event):
-            root.after(0, reload_assignment)
-            threading.Thread(target=wait_for_reload, daemon=True).start()
+        window = AssignmentDisplay(config, sections, assignment_data)
+        # 浮窗是 Qt.Tool 窗口，默认不触发“最后一个窗口关闭即退出”，
+        # 关闭后进程会留在后台，因此此处显式声明随窗口退出。
+        window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
+        icon_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "icon.ico"
+        if icon_path.is_file():
+            window.setWindowIcon(QIcon(str(icon_path)))
+        window.show()
 
-    if reload_event is not None:
-        threading.Thread(target=wait_for_reload, daemon=True).start()
+        last_generation = [0]
 
-    def wait_for_shutdown_signal():
-        if wait_for_shutdown(shutdown_event):
-            root.after(0, close_display)
-
-    if shutdown_event is not None:
-        threading.Thread(target=wait_for_shutdown_signal, daemon=True).start()
-
-    def run_fade_out(generation):
-        nonlocal animation_generation
-        bounds = scroll_canvas.bbox("all")
-        if not bounds:
-            return
-
-        content_height = bounds[3] - bounds[1]
-        viewport_height = scroll_canvas.winfo_height()
-        scroll_step_pixels = config["scroll_step_size"]
-        fade_step = config["fade_step"] / 100.0
-        if viewport_height <= 1:
-            schedule_animation(100, auto_scroll)
-            return
-        if content_height <= viewport_height:
-            return
-
-        def scroll_step():
-            if generation != animation_generation:
-                return
-            first, last = scroll_canvas.yview()
-            if last >= 1:
-                schedule_animation(config["scroll_end_pause"], scroll_to_top)
-                return
-
-            scroll_canvas.yview_moveto(
-                min(first + scroll_step_pixels / max(1, content_height), 1)
-            )
-            schedule_animation(config["scroll_step_interval"], scroll_step)
-
-        def scroll_to_top():
-            fade_out()
-
-        def fade_out(alpha=max_alpha):
-            if generation != animation_generation:
-                return
-            alpha -= fade_step
-            if alpha <= 0:
-                root.attributes("-alpha", 0)
-                scroll_canvas.yview_moveto(0)
-                schedule_animation(config["restart_pause"], fade_in)
-                return
-
-            root.attributes("-alpha", alpha)
-            schedule_animation(config["fade_interval"], fade_out, alpha)
-
-        def fade_in(alpha=0):
-            if generation != animation_generation:
-                return
-            alpha += fade_step
-            if alpha >= max_alpha:
-                root.attributes("-alpha", max_alpha)
-                schedule_animation(config["scroll_start_delay"], scroll_step)
-                return
-
-            root.attributes("-alpha", alpha)
-            schedule_animation(config["fade_interval"], fade_in, alpha)
-
-        schedule_animation(config["scroll_start_delay"], scroll_step)
-
-    def run_seamless_scroll(generation):
-        scroll_canvas.update_idletasks()
-        bounds = scroll_canvas.bbox("all")
-        if not bounds:
-            return
-
-        viewport_height = scroll_canvas.winfo_height()
-        if viewport_height <= 1:
-            schedule_animation(100, auto_scroll)
-            return
-        if original_content is None:
-            return
-
-        loop_height = original_content.winfo_height()
-        total_height = bounds[3] - bounds[1]
-        if loop_height <= 0 or loop_height <= viewport_height:
-            return
-        if total_height <= loop_height:
-            return
-        if duplicate_content is None:
-            return
-
-        loop_start = duplicate_content.winfo_y()
-        step_size = max(1, int(config["seamless_step_size"]))
-        first, _last = scroll_canvas.yview()
-        position = max(0, min(loop_start, round(first * total_height)))
-
-        def scroll_step():
-            nonlocal position
-            if generation != animation_generation:
-                return
-            next_position = position + step_size
-            if next_position >= loop_start:
-                if config["seamless_loop_pause"] > 0:
-                    schedule_animation(
-                        config["seamless_loop_pause"],
-                        reset_to_start,
-                    )
+        def wait_for_reload():
+            if wait_for_config_reload(reload_event):
+                window.reload_requested.emit()
+                try:
+                    snapshot = read_display_assignment_snapshot(assignment_channel)
+                except (OSError, TimeoutError, ValueError) as error:
+                    print("读取作业 IPC 更新失败：{}".format(error))
                 else:
-                    reset_to_start()
-                return
+                    if snapshot is not None and snapshot[0] > last_generation[0]:
+                        last_generation[0] = snapshot[0]
+                        window.assignment_snapshot_requested.emit(snapshot[1])
+                threading.Thread(target=wait_for_reload, daemon=True).start()
 
-            position = next_position
-            scroll_canvas.yview_moveto(min(1.0, position / total_height))
-            schedule_animation(
-                config["seamless_step_interval"],
-                scroll_step,
-            )
+        def wait_for_shutdown_signal():
+            if wait_for_shutdown(shutdown_event):
+                window.shutdown_requested.emit()
 
-        def reset_to_start():
-            nonlocal position
-            if generation != animation_generation:
-                return
-            position = 0
-            scroll_canvas.yview_moveto(0)
-            schedule_animation(
-                config["seamless_step_interval"],
-                scroll_step,
-            )
+        def start_watchers():
+            if reload_event is not None:
+                threading.Thread(target=wait_for_reload, daemon=True).start()
+            if shutdown_event is not None:
+                threading.Thread(target=wait_for_shutdown_signal, daemon=True).start()
 
-        schedule_animation(
-            config["seamless_start_delay"],
-            scroll_step,
-        )
-
-    ANIMATION_RUNNERS = {
-        "fade-out": run_fade_out,
-        "seamless_scroll": run_seamless_scroll,
-    }
-
-    def auto_scroll():
-        nonlocal animation_generation
-        animation_generation += 1
-        generation = animation_generation
-        root.attributes("-alpha", max_alpha)
-
-        animation_name = config.get(
-            "display_animation",
-            DEFAULT_CONFIG["display_animation"],
-        )
-        runner = ANIMATION_RUNNERS.get(animation_name)
-        if runner is None:
-            runner = run_fade_out
-        runner(generation)
-
-    schedule_animation(100, auto_scroll)
-    def close_display():
-        cancel_animation_jobs()
+        # 事件循环开始后再监听，避免窗口在进入 exec 之前被关闭导致进程无法退出。
+        QTimer.singleShot(0, start_watchers)
+        return app.exec()
+    finally:
         close_config_reload_event(reload_event)
+        close_display_assignment_channel(assignment_channel)
         close_shutdown_event(shutdown_event)
-        if hasattr(root, "_hwm_old_window_proc"):
-            try:
-                ctypes.windll.user32.SetWindowLongPtrW(
-                    root._hwm_window_handle,
-                    -4,
-                    root._hwm_old_window_proc,
-                )
-            except (AttributeError, OSError):
-                pass
-        root.destroy()
-
-    root.bind("<Escape>", lambda _event: close_display())
-    root.mainloop()
 
 
 if __name__ == "__main__":

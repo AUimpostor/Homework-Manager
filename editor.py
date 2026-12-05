@@ -35,6 +35,7 @@ from runtime import (
     enable_high_dpi,
     enable_touch_keyboard,
     notify_config_saved,
+    notify_display_assignments_updated,
     show_windows_notification,
     place_window_bottom_right,
     set_window_size_percent,
@@ -137,7 +138,7 @@ class editor:
         self.root = root
         enable_touch_keyboard(root)
         set_window_icon(root, __file__)
-        self.root.title("Homework Manager 作业编辑器")
+        self.root.title("Homework Manager 作业编辑器（旧版）")
         self.assignment, self.config = load_assignment()
         configure_tk_scaling(root)
         set_window_size_percent(
@@ -362,8 +363,8 @@ class editor:
             button.pack(side="left", fill="x", expand=True)
             selected = tk.BooleanVar(value=key in visible)
             ttk.Checkbutton(row, variable=selected, command=lambda k=key, v=selected: self.set_action_visible(k, v.get())).pack(side="right", padx=(8, 0))
-            ttk.Button(row, text="↓", width=1.2, command=lambda k=key: self.move_action_order(k, 1)).pack(side="right", padx=(2, 0))
-            ttk.Button(row, text="↑", width=1.2, command=lambda k=key: self.move_action_order(k, -1)).pack(side="right", padx=(2, 0))
+            ttk.Button(row, text="↓", width=0.5, command=lambda k=key: self.move_action_order(k, 1)).pack(side="right", padx=(2, 0))
+            ttk.Button(row, text="↑", width=0.5, command=lambda k=key: self.move_action_order(k, -1)).pack(side="right", padx=(2, 0))
         def close_dialog():
             if getattr(self, "all_actions_dialog", None) is dialog:
                 self.all_actions_dialog = None
@@ -413,11 +414,11 @@ class editor:
 
     def open_dashboard(self):
         if getattr(sys, "frozen", False):
-            command = [sys.executable, "--component", "dashboard"]
+            command = [sys.executable, "--component", "fluent_dashboard"]
         else:
             executable = Path(sys.executable).with_name("pythonw.exe")
             command = [str(executable if executable.exists() else sys.executable),
-                       str(APPLICATION_DIR / "dashboard.py")]
+                       str(APPLICATION_DIR / "fluentDashboard.py")]
         subprocess.Popen(command, cwd=str(APPLICATION_DIR),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         dialog = getattr(self, "all_management_dialog", None)
@@ -1319,6 +1320,16 @@ class editor:
         self._context_status("已保存到 assignment.json")
         self.refresh_assignments()
         notify_config_saved()
+        try:
+            notify_display_assignments_updated([
+                {subject: entries} for subject, entries in self.assignment.items()
+            ])
+        except (OSError, TypeError, ValueError) as error:
+            messagebox.showwarning(
+                "显示器更新失败",
+                "作业已保存，但作业浮窗未能热更新：{}".format(error),
+                parent=self.root,
+            )
         show_windows_notification("已保存各科所有作业", "保存完成")
 
 
@@ -1326,7 +1337,7 @@ def main():
     enable_high_dpi()
     from runtime import acquire_single_instance, activate_window
     if not acquire_single_instance("assignment_editor"):
-        activate_window("Homework Manager 作业编辑器")
+        activate_window("Homework Manager 作业编辑器（旧版）")
         return
     root = tk.Tk()
     try:

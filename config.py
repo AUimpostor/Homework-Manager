@@ -15,9 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+import hashlib
 import json
 import shutil
+import tarfile
+import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 
@@ -118,38 +122,60 @@ def ensure_backup_layout(application_dir):
 
 
 DEFAULT_CONFIG = {
-    "title_width_permill": 45,
-    "title_length_permill": 45,
-    "title_font_size": 18,
-    "assignment_font_size": 17,
+    "title_width_permill": 55,
+    "title_length_permill": 55,
+    "title_font_size": 24,
+    "assignment_font_size": 22,
     "secondary_assignment_font_size": 14,
-    "assignment_font_color": "#F5F5F5",
+    "assignment_font_color": "#CFE8FF",
     "secondary_assignment_font_color": "#A9A9A9",
     "title_alignment": "靠右",
     "assignment_alignment": "靠右",
     "title_theme": "basic_color_block",
-    "auto_start_display": False,
-    "tray_click_action": "dashboard",
-    "open_action": "dashboard",
+    "auto_start_display": True,
+    "tray_click_action": "fluent_dashboard",
+    "open_action": "fluent_dashboard",
     "school": "",
     "class": "",
     "assignment_prefix": "",
     "assignment_suffix": " -",
     "dashboard_width_percent": 40,
     "dashboard_height_percent": 40,
+    "fluent_dashboard_geometry": {
+        "x": 527,
+        "y": 192,
+        "width": 984,
+        "height": 627,
+    },
     "editor_width_percent": 50,
     "editor_height_percent": 50,
     "editor_visible_actions": ["add", "edit", "toggle", "delete", "up", "down"],
     "editor_visible_management_actions": ["undo", "redo", "save"],
     "editor_management_action_order": ["undo", "redo", "save"],
-    "display_range_left_percent": 55,
-    "display_range_right_percent": 100,
-    "display_range_top_percent": 2,
-    "display_range_bottom_percent": 45,
-    "window_alpha": 0.9,
-    "section_spacing_permill": 12,
+    "tray_menu_visible_actions": [
+        "fluent_dashboard", "assignment_edit", "assignment_preview",
+        "restart", "exit",
+    ],
+    "tray_menu_action_order": [
+        "fluent_dashboard", "assignment_edit", "assignment_editor",
+        "assignment_preview", "restart", "exit",
+    ],
+    "display_range_left_percent": 35,
+    "display_range_right_percent": 98,
+    "display_range_top_percent": 4,
+    "display_range_bottom_percent": 55,
+    "window_alpha": 90,
+    "section_spacing_permill": 24,
     "display_animation": "fade-out",
 }
+TRAY_MENU_ACTIONS = (
+    ("fluent_dashboard", "现代仪表盘"),
+    ("assignment_edit", "编辑作业"),
+    ("assignment_editor", "作业编辑器（旧版）"),
+    ("assignment_preview", "预览作业"),
+    ("restart", "重启程序"),
+    ("exit", "退出"),
+)
 COLOR_PRESETS = (
     ("浅灰色", "#F5F5F5"),
     ("灰色", "#808080"),
@@ -193,10 +219,10 @@ DISPLAY_ANIMATION_REGISTRY = {
         "label": "无缝滚动",
         "defaults": {
             "seamless_start_delay": 1200,
-            "seamless_step_interval": 16,
+            "seamless_step_interval": 20,
             "seamless_step_size": 1,
             "seamless_loop_pause": 0,
-            "seamless_loop_gap_permill": 40,
+            "seamless_loop_gap_permill": 80,
         },
         "parameters": (
             ("seamless_start_delay", "首次滚动前停顿（ms）", "int"),
@@ -212,15 +238,60 @@ DISPLAY_ANIMATION_DEFAULTS = {
     name: dict(spec["defaults"])
     for name, spec in DISPLAY_ANIMATION_REGISTRY.items()
 }
-TITLE_THEME_DEFAULTS = {
+TITLE_THEME_REGISTRY = {
+    "none": {
+        "label": "无",
+        "defaults": {},
+        "parameters": (),
+    },
     "basic_color_block": {
-        "title_font_color": "#F5F5F5",
-        "title_primary_color": "#315E7D",
-        "title_secondary_color": "#4C8DB4",
-        "title_outline_opacity": 80,
-        "title_guide_line_width_permill": 10,
+        "label": "基础色块（默认）",
+        "defaults": {
+            "title_font_color": "#FFFFFF",
+            "title_primary_color": "#315E7D",
+            "title_secondary_color": "#4C8DB4",
+            "title_outline_opacity": 80,
+            "title_guide_line_width_permill": 8,
+        },
+        "parameters": (
+            ("title_font_color", "标题字体颜色", "color"),
+            ("title_primary_color", "标题主要颜色", "color"),
+            ("title_secondary_color", "标题次要颜色", "color"),
+            ("title_outline_opacity", "描边透明度（%）", "percent"),
+            ("title_guide_line_width_permill", "标题引导线粗（‰）", "permill"),
+        ),
     },
 }
+TITLE_THEME_DEFAULTS = {
+    name: dict(spec["defaults"])
+    for name, spec in TITLE_THEME_REGISTRY.items()
+}
+
+
+def normalize_tray_menu_preferences(config):
+    """Return a complete, duplicate-free tray menu order and visibility list."""
+    keys = [key for key, _label in TRAY_MENU_ACTIONS]
+    configured_order = config.get("tray_menu_action_order", keys)
+    if not isinstance(configured_order, (list, tuple)):
+        configured_order = keys
+    order = []
+    for key in configured_order:
+        if isinstance(key, str) and key in keys and key not in order:
+            order.append(key)
+    order.extend(key for key in keys if key not in order)
+
+    configured_visible = config.get(
+        "tray_menu_visible_actions",
+        DEFAULT_CONFIG["tray_menu_visible_actions"],
+    )
+    if not isinstance(configured_visible, (list, tuple)):
+        configured_visible = keys
+    visible_set = {
+        key for key in configured_visible
+        if isinstance(key, str) and key in keys
+    }
+    visible = [key for key in keys if key in visible_set]
+    return order, visible
 
 
 def data_directory(application_dir):
@@ -235,7 +306,13 @@ def custom_directory(application_dir):
 
 def load_custom_params(application_dir, directory, defaults_table, name, label):
     """Load a named preset's parameters from its custom data file."""
-    defaults = defaults_table.get(name) or next(iter(defaults_table.values()))
+    defaults = defaults_table.get(name)
+    if defaults is not None and not defaults:
+        return {}
+    if defaults is None:
+        defaults = next(
+            (values for values in defaults_table.values() if values), {}
+        )
     path = custom_directory(application_dir) / directory / "{}.json".format(name)
     if not path.is_file():
         save_custom_params(application_dir, directory, defaults_table, name, defaults)
@@ -269,6 +346,8 @@ def initialize_custom_params(application_dir):
         ("title_theme", TITLE_THEME_DEFAULTS),
     ):
         for name, defaults in defaults_table.items():
+            if not defaults:
+                continue
             path = custom_directory(application_dir) / directory / "{}.json".format(name)
             if not path.is_file():
                 save_custom_params(application_dir, directory, defaults_table, name, defaults)
@@ -276,7 +355,13 @@ def initialize_custom_params(application_dir):
 
 def save_custom_params(application_dir, directory, defaults_table, name, params):
     """Persist a preset's parameters under the custom data directory."""
-    defaults = defaults_table.get(name) or next(iter(defaults_table.values()))
+    defaults = defaults_table.get(name)
+    if defaults is not None and not defaults:
+        return
+    if defaults is None:
+        defaults = next(
+            (values for values in defaults_table.values() if values), {}
+        )
     normalized = {}
     for key in defaults:
         normalized[key] = params.get(key, defaults[key])
@@ -419,6 +504,25 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
+    # 旧版“仪表盘”入口已移除，统一回退到现代仪表盘
+    for key in ("open_action", "tray_click_action"):
+        if config.get(key) == "dashboard":
+            config[key] = "fluent_dashboard"
+    # 旧配置首次升级时套用新的托盘默认项：显示“编辑作业”，隐藏旧版编辑器
+    tray_order = config.get("tray_menu_action_order")
+    tray_visible = config.get("tray_menu_visible_actions")
+    if (
+        isinstance(tray_order, (list, tuple))
+        and isinstance(tray_visible, (list, tuple))
+        and "assignment_edit" not in tray_order
+        and "assignment_edit" not in tray_visible
+    ):
+        config["tray_menu_action_order"] = list(
+            DEFAULT_CONFIG["tray_menu_action_order"]
+        )
+        config["tray_menu_visible_actions"] = list(
+            DEFAULT_CONFIG["tray_menu_visible_actions"]
+        )
     return config
 
 
@@ -490,3 +594,262 @@ def save_assignment_data(assignment_file, data):
         json.dump(normalized, target, ensure_ascii=False, indent=4)
         target.write("\n")
     temporary.replace(path)
+
+
+STATS_FILENAME = "stats.json"
+_STATS_LOCK = threading.Lock()
+
+
+def stats_file(application_dir):
+    return data_directory(application_dir) / STATS_FILENAME
+
+
+def default_stats():
+    return {
+        "first_launch_at": "",
+        "settings_saved_count": 0,
+        "push_count": 0,
+        "push_email_count": 0,
+    }
+
+
+def load_stats(application_dir):
+    stats = default_stats()
+    try:
+        loaded = json.loads(
+            stats_file(application_dir).read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return stats
+    if not isinstance(loaded, dict):
+        return stats
+    for key, default in stats.items():
+        value = loaded.get(key)
+        if isinstance(default, int):
+            if isinstance(value, int) and value >= 0:
+                stats[key] = value
+        elif isinstance(value, str):
+            stats[key] = value
+    return stats
+
+
+def save_stats(application_dir, stats):
+    path = stats_file(application_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
+    with temporary.open("w", encoding="utf-8") as target:
+        json.dump(stats, target, ensure_ascii=False, indent=4)
+        target.write("\n")
+    temporary.replace(path)
+
+
+def _earliest_data_timestamp(application_dir):
+    candidates = (
+        data_directory(application_dir) / "config.json",
+        data_directory(application_dir) / "assignment.json",
+    )
+    timestamps = []
+    for path in candidates:
+        try:
+            timestamps.append(path.stat().st_ctime)
+        except OSError:
+            continue
+    return min(timestamps) if timestamps else None
+
+
+def record_first_launch(application_dir):
+    """在首次完成配置后写入首次启动时间，已有记录时保持不变。"""
+    with _STATS_LOCK:
+        stats = load_stats(application_dir)
+        if stats["first_launch_at"]:
+            return stats
+        timestamp = _earliest_data_timestamp(application_dir)
+        stats["first_launch_at"] = (
+            datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
+            if timestamp is not None
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        save_stats(application_dir, stats)
+        return stats
+
+
+def update_stats(
+    application_dir, settings_saved=0, push_count=0, push_emails=0
+):
+    with _STATS_LOCK:
+        stats = load_stats(application_dir)
+        stats["settings_saved_count"] += settings_saved
+        stats["push_count"] += push_count
+        stats["push_email_count"] += push_emails
+        save_stats(application_dir, stats)
+        return stats
+
+
+def backup_display_name(path):
+    path = Path(path)
+    name = path.name
+    for extension in BACKUP_EXTENSIONS.values():
+        if name.endswith(extension):
+            name = name[:-len(extension)]
+            break
+    if name.startswith("auto_"):
+        index = name[len("auto_"):]
+        if index.isdigit():
+            return "自动备份（{}）".format(index)
+    return name
+
+
+def backup_modified_time(path):
+    return datetime.fromtimestamp(Path(path).stat().st_mtime).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def backup_storage_type(path):
+    return "自动" if Path(path).name.startswith("auto_") else "手动"
+
+
+def list_backups(application_dir, backup_type):
+    if backup_type not in BACKUP_TYPES:
+        raise ValueError("未知备份类型: {}".format(backup_type))
+    ensure_backup_layout(application_dir)
+    extension = BACKUP_EXTENSIONS[backup_type]
+    return sorted(
+        (
+            path
+            for path in backup_directory(application_dir, backup_type).glob(
+                "*" + extension
+            )
+            if path.is_file()
+        ),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+
+
+def create_config_backup(application_dir):
+    config_file = data_directory(application_dir) / "config.json"
+    if not config_file.is_file():
+        return None
+    ensure_backup_layout(application_dir)
+    backup = next_backup_path(
+        backup_directory(application_dir, "config"), ".json.bak", automatic=True
+    )
+    shutil.copy2(config_file, backup)
+    return backup
+
+
+def custom_directory_hash(application_dir):
+    custom_dir = custom_directory(application_dir)
+    if not custom_dir.is_dir():
+        return None
+    files = sorted(path for path in custom_dir.rglob("*") if path.is_file())
+    if not files:
+        return None
+    hasher = hashlib.sha256()
+    for path in files:
+        hasher.update(
+            str(path.relative_to(custom_dir)).encode("utf-8", "replace")
+        )
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+    return hasher.hexdigest()
+
+
+def create_custom_backup(application_dir):
+    """仅在自定义数据内容变化时打包一份 tar 备份。"""
+    ensure_backup_layout(application_dir)
+    current_hash = custom_directory_hash(application_dir)
+    if current_hash is None:
+        return None
+    directory = backup_directory(application_dir, "custom")
+    state_file = directory / ".custom_backup_state.json"
+    last_hash = None
+    try:
+        last_hash = json.loads(
+            state_file.read_text(encoding="utf-8")
+        ).get("hash")
+    except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+        pass
+    if current_hash == last_hash:
+        return None
+    backup = next_backup_path(directory, ".tar", automatic=True)
+    custom_dir = custom_directory(application_dir)
+    with tarfile.open(backup, "w") as tar:
+        for path in sorted(
+            item for item in custom_dir.rglob("*") if item.is_file()
+        ):
+            tar.add(path, arcname=str(path.relative_to(custom_dir)))
+    state_file.write_text(
+        json.dumps({"hash": current_hash}, ensure_ascii=False, indent=4),
+        encoding="utf-8",
+    )
+    return backup
+
+
+def create_manual_backup(application_dir, backup_type, name):
+    if backup_type not in BACKUP_TYPES:
+        raise ValueError("未知备份类型: {}".format(backup_type))
+    name = validate_backup_name(name)
+    ensure_backup_layout(application_dir)
+    directory = backup_directory(application_dir, backup_type)
+    backup = next_backup_path(
+        directory, BACKUP_EXTENSIONS[backup_type], name=name
+    )
+    if backup_type == "config":
+        source = data_directory(application_dir) / "config.json"
+        if not source.is_file():
+            raise FileNotFoundError(str(source))
+        shutil.copy2(source, backup)
+    elif backup_type == "assignment":
+        source = data_directory(application_dir) / "assignment.json"
+        if not source.is_file():
+            raise FileNotFoundError(str(source))
+        shutil.copy2(source, backup)
+    else:
+        custom_dir = custom_directory(application_dir)
+        with tarfile.open(backup, "w") as tar:
+            if custom_dir.is_dir():
+                for path in sorted(
+                    item for item in custom_dir.rglob("*") if item.is_file()
+                ):
+                    tar.add(path, arcname=str(path.relative_to(custom_dir)))
+    return backup
+
+
+def restore_custom_backup(application_dir, path):
+    custom_dir = custom_directory(application_dir)
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    root_resolved = custom_dir.resolve()
+    with tarfile.open(path, "r") as tar:
+        for member in tar.getmembers():
+            target = (custom_dir / member.name).resolve()
+            if target != root_resolved and root_resolved not in target.parents:
+                raise ValueError("备份包含非法路径，已取消恢复")
+        tar.extractall(custom_dir)
+
+
+def restore_backup(application_dir, backup_type, backup_path):
+    backup_path = Path(backup_path)
+    if backup_type not in BACKUP_TYPES:
+        raise ValueError("未知备份类型: {}".format(backup_type))
+    if not backup_path.is_file():
+        raise FileNotFoundError(str(backup_path))
+    if backup_type == "custom":
+        restore_custom_backup(application_dir, backup_path)
+        return
+    if backup_type == "assignment":
+        assignment_file = data_directory(application_dir) / "assignment.json"
+        if assignment_file.is_file():
+            automatic = next_backup_path(
+                backup_directory(application_dir, "assignment"),
+                ".json.bak",
+                automatic=True,
+            )
+            shutil.copy2(assignment_file, automatic)
+        shutil.copy2(backup_path, assignment_file)
+        return
+    create_config_backup(application_dir)
+    shutil.copy2(
+        backup_path, data_directory(application_dir) / "config.json"
+    )

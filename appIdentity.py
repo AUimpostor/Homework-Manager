@@ -1,3 +1,20 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
 """Register and remove the Windows identity used by Homework Manager Toasts."""
 import os
 import sys
@@ -108,23 +125,53 @@ def set_shortcut_app_id(shortcut):
         ole32.CoUninitialize()
 
 
+def _notification_target():
+    directory = application_dir()
+    target = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else Path(sys.executable).resolve().with_name("pythonw.exe")
+    args = "" if getattr(sys, "frozen", False) else str(directory / "main.py")
+    return target, args
+
+
+def register_notification_protocol():
+    target, args = _notification_target()
+    command = '"{}"'.format(target)
+    if args:
+        command += ' "{}"'.format(args)
+    command += ' "%1"'
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\" + APP_ID) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:" + APP_ID)
+        winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKey(
+        winreg.HKEY_CURRENT_USER,
+        "Software\\Classes\\{}\\shell\\open\\command".format(APP_ID),
+    ) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
+    return APP_ID
+
+
+def notification_action_url(action):
+    return "{}:{}".format(register_notification_protocol(), action)
+
+
 def register_app():
-    from winotify._registry import Registry, P
     directory = application_dir()
     resources = Path(getattr(sys, "_MEIPASS", directory))
     icon = resources / "icon.ico"
     start_menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
     shortcut = start_menu / (APP_NAME + ".lnk")
-    target = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else Path(sys.executable).resolve().with_name("pythonw.exe")
-    args = "" if getattr(sys, "frozen", False) else str(directory / "main.py")
+    target, args = _notification_target()
     powershell = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut(\'{0}\');'
                   '$s.TargetPath=\'{1}\';$s.Arguments=\'{2}\';$s.IconLocation=\'{3}\';$s.Save()').format(shortcut, target, args, icon)
     import subprocess
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", powershell], capture_output=True)
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", powershell],
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     if result.returncode or not shortcut.is_file():
         raise OSError("无法创建开始菜单快捷方式")
     set_shortcut_app_id(shortcut)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REGISTRY_PATH) as key:
         winreg.SetValueEx(key, "displayName", 0, winreg.REG_SZ, APP_NAME)
         winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon))
-    Registry(APP_ID, executable=P(str(target), str(target)), script_path=args, force_override=True)
+    register_notification_protocol()

@@ -20,18 +20,20 @@ import importlib
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import json
 import uuid
 import shutil
+from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from config import (
     backup_directory,
@@ -42,27 +44,37 @@ from config import (
     load_config,
     load_assignment_data,
     next_backup_path,
+    record_first_launch,
     save_config,
     save_assignment_data,
+    update_stats,
+    TRAY_MENU_ACTIONS,
+    normalize_tray_menu_preferences,
 )
 from runtime import (
+    activate_window,
     close_main_control_events,
+    close_splash_event,
+    component_running,
     configure_tk_scaling,
     create_main_control_events,
+    create_splash_event,
     enable_high_dpi,
     enable_touch_keyboard,
     request_main_action,
+    request_dashboard_page,
     request_shutdown,
     SHUTDOWN_EVENTS,
     set_window_icon,
     set_window_size_percent,
     place_window_bottom_right,
-    notify_display_refresh,
+    notify_display_assignments_updated,
     wait_for_main_action,
+    wait_for_splash_event,
     show_windows_notification,
 )
 from subscriptionService import maybe_send_scheduled
-from appIdentity import register_app
+from appIdentity import APP_ID, register_app
 from assignment_schedule import schedule_is_active
 
 
@@ -84,13 +96,21 @@ DISPLAY_MUTEX_NAME = "Local\\displaySingleInstance"
 MAIN_MUTEX_NAME = "Local\\HomeworkManagerMainInstance"
 STORAGE_FILE = DATA_DIR / "storage.json"
 STORAGE_WRITE_INTERVAL_SECONDS = 15 * 60
+COMPONENT_PROCESSES = []
+
+# 启动画面与仪表盘保持一致：底色、标题、图片落盘位置与缩放基准。
+SPLASH_BACKGROUND = "#315E7D"
+SPLASH_FOREGROUND = "#ffffff"
+SPLASH_TITLE = "Homework Manager"
+SPLASH_IMAGE_FILE = Path(tempfile.gettempdir()) / "homework-manager-splash.png"
+REFERENCE_WIDTH = 1920
+REFERENCE_HEIGHT = 1080
+MIN_UI_SCALE = 0.9
+MAX_UI_SCALE = 1.8
 
 
 def create_assignment_backup(assignment_file, backup_dir):
-    """创建作业文件备份。若作业文件缺失，则先通知再新建默认文件。
-
-    返回 True 表示原文件缺失（已新建，未生成历史备份）；False 表示已生成备份。
-    """
+    # 创建作业文件备份
     backup_dir.mkdir(parents=True, exist_ok=True)
     if assignment_file.is_file():
         backup_file = next_backup_path(
@@ -129,6 +149,7 @@ def reset_assignment_if_new_day():
                         elif isinstance(entry, str):
                             assignments[index] = {"assignment": entry, "hide": True}
         save_assignment_data(assignment_file, assignment)
+        notify_display_assignments_updated(assignment)
         if not assignment_missing:
             show_windows_notification("已重置所有科目的所有作业", "重置完成")
 
@@ -154,7 +175,7 @@ def update_scheduled_visibility(now=None):
 
     if changed:
         save_assignment_data(ASSIGNMENT_FILE, assignments)
-        notify_display_refresh()
+        notify_display_assignments_updated(assignments)
     return changed
 
 
@@ -210,7 +231,7 @@ def python_executable():
     return str(executable if executable.exists() else sys.executable)
 
 
-def launch_component(component):
+def launch_component(component, extra_args=()):
     if getattr(sys, "frozen", False):
         command = [sys.executable] if component == "main" else [
             sys.executable, "--component", component
@@ -218,17 +239,257 @@ def launch_component(component):
     else:
         names = {
             "display": "display.py",
-            "dashboard": "dashboard.py",
+            "fluent_dashboard": "fluentDashboard.py",
             "assignment_editor": "editor.py",
-            "subscription_manager": "subscriptionManager.py",
             "assignment_preview": "preview.py",
             "main": "main.py",
         }
         target = APPLICATION_DIR / names[component]
         command = [python_executable(), str(target)]
+    command = list(command) + list(extra_args)
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.Popen(command, cwd=str(APPLICATION_DIR), creationflags=creation_flags)
+    process = subprocess.Popen(
+        command, cwd=str(APPLICATION_DIR), creationflags=creation_flags
+    )
+    # 回收已退出的组件进程句柄，只保留仍在运行的对象。
+    COMPONENT_PROCESSES[:] = [
+        item for item in COMPONENT_PROCESSES if item.poll() is None
+    ]
+    COMPONENT_PROCESSES.append(process)
+    return process
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _cursor_monitor():
+    """返回鼠标所在显示器的物理矩形、工作区矩形与 DPI 缩放。"""
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = wintypes.HANDLE
+    point = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    monitor = user32.MonitorFromPoint(point, 2)  # MONITOR_DEFAULTTONEAREST
+    info = _MonitorInfo()
+    info.cbSize = ctypes.sizeof(_MonitorInfo)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+
+    dpr = 1.0
+    try:
+        dpi_x = ctypes.c_uint()
+        dpi_y = ctypes.c_uint()
+        if ctypes.windll.shcore.GetDpiForMonitor(
+            monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
+        ) == 0 and dpi_x.value > 0:
+            dpr = dpi_x.value / 96.0
+    except (AttributeError, OSError):
+        dpr = 1.0
+    return info.rcMonitor, info.rcWork, dpr
+
+
+def dashboard_splash_spec():
+    """按仪表盘窗口同一套规则算出启动画面的物理像素矩形。"""
+    monitor = _cursor_monitor()
+    if monitor is None:
+        return None
+    monitor_rect, work_rect, dpr = monitor
+    dip_width = (monitor_rect.right - monitor_rect.left) / dpr
+    dip_height = (monitor_rect.bottom - monitor_rect.top) / dpr
+    if dip_width <= 0 or dip_height <= 0:
+        return None
+    scale = min(dip_width / REFERENCE_WIDTH, dip_height / REFERENCE_HEIGHT)
+    scale = max(MIN_UI_SCALE, min(MAX_UI_SCALE, scale))
+
+    left = round(work_rect.left / dpr)
+    top = round(work_rect.top / dpr)
+    right = round(work_rect.right / dpr)
+    bottom = round(work_rect.bottom / dpr)
+
+    edge = round(24 * scale)
+    minimum_width = max(1, min(round(520 * scale), right - left - edge))
+    minimum_height = max(1, min(round(400 * scale), bottom - top - edge))
+    max_width = max(minimum_width, right - left - edge)
+    max_height = max(minimum_height, bottom - top - edge)
+    saved = load_config(CONFIG_FILE).get("fluent_dashboard_geometry")
+    if (
+        isinstance(saved, dict)
+        and all(type(saved.get(key)) is int for key in ("x", "y", "width", "height"))
+    ):
+        width = min(max_width, max(minimum_width, saved["width"]))
+        height = min(max_height, max(minimum_height, saved["height"]))
+        x, y = saved["x"], saved["y"]
+    else:
+        width = min(
+            max_width,
+            max(minimum_width, min(round(680 * scale), round((right - left) * 0.66))),
+        )
+        height = min(
+            max_height,
+            max(minimum_height, min(round(480 * scale), round((bottom - top) * 0.62))),
+        )
+        x = left + ((right - left) - width) // 2
+        y = top + ((bottom - top) - height) // 2
+    x = min(max(left, x), max(left, right - width + 1))
+    y = min(max(top, y), max(top, bottom - height + 1))
+
+    return {
+        "x": round(x * dpr),
+        "y": round(y * dpr),
+        "width": round(width * dpr),
+        "height": round(height * dpr),
+        "scale": scale,
+        "dpr": dpr,
+    }
+
+
+def _splash_light_font():
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    for name in ("segoeuil.ttf", "segoeui.ttf"):
+        path = fonts / name
+        if path.is_file():
+            return path
+    return None
+
+
+def render_splash_bitmap(spec, path):
+    """把启动画面渲染成位图，Tk 与 Qt 两侧都显示这一张。"""
+    width, height = spec["width"], spec["height"]
+    scale, dpr = spec["scale"], spec["dpr"]
+    image = Image.new("RGB", (width, height), SPLASH_BACKGROUND)
+    draw = ImageDraw.Draw(image)
+
+    icon_size = max(32, round(72 * scale * dpr))
+    title_size = max(12, round(20 * scale * dpr))
+    gap = round(20 * scale * dpr)
+    font_path = _splash_light_font()
+    font = (
+        ImageFont.truetype(str(font_path), title_size)
+        if font_path is not None
+        else ImageFont.load_default()
+    )
+    text_box = draw.textbbox((0, 0), SPLASH_TITLE, font=font)
+    text_width = text_box[2] - text_box[0]
+    text_height = text_box[3] - text_box[1]
+    top = max(0, round((height - (icon_size + gap + text_height)) / 2))
+
+    icon = Image.open(TRAY_ICON_FILE).convert("RGBA").resize(
+        (icon_size, icon_size), Image.LANCZOS
+    )
+    image.paste(icon, (round((width - icon_size) / 2), top), icon)
+    draw.text(
+        (
+            round((width - text_width) / 2) - text_box[0],
+            top + icon_size + gap - text_box[1],
+        ),
+        SPLASH_TITLE,
+        font=font,
+        fill=SPLASH_FOREGROUND,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(path, "PNG")
+
+
+def _run_splash_window(spec, image_path, splash_event, process):
+    """在独立线程里显示 Tk 启动画面，等仪表盘首帧就绪后销毁。"""
+    root = None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        photo = tk.PhotoImage(file=str(image_path))
+        label = tk.Label(root, image=photo, borderwidth=0, highlightthickness=0)
+        label.image = photo
+        label.pack()
+        root.geometry(
+            "{}x{}+{}+{}".format(
+                spec["width"], spec["height"], spec["x"], spec["y"]
+            )
+        )
+        root.update_idletasks()
+        root.deiconify()
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if wait_for_splash_event(splash_event, 0.1):
+                break
+            if process.poll() is not None:
+                break
+    except (tk.TclError, OSError, RuntimeError):
+        pass
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+        close_splash_event(splash_event)
+
+
+def open_fluent_dashboard_window(page=None):
+    """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
+    page_args = ["--open-page", page] if page else []
+    if component_running("fluent_dashboard"):
+        launch_component("fluent_dashboard", page_args)
+        return
+    spec = dashboard_splash_spec()
+    if spec is None:
+        launch_component("fluent_dashboard", page_args)
+        return
+    try:
+        render_splash_bitmap(spec, SPLASH_IMAGE_FILE)
+    except (OSError, ValueError):
+        launch_component("fluent_dashboard", page_args)
+        return
+
+    splash_event = create_splash_event("fluent_dashboard")
+    process = launch_component(
+        "fluent_dashboard",
+        ["--splash-image", str(SPLASH_IMAGE_FILE)] + page_args,
+    )
+    threading.Thread(
+        target=_run_splash_window,
+        args=(spec, SPLASH_IMAGE_FILE, splash_event, process),
+        daemon=True,
+    ).start()
+
+
+def open_assignment_edit_page():
+    """打开现代仪表盘的“编辑作业”页面。"""
+    if component_running("fluent_dashboard"):
+        activate_window("Homework Manager 现代仪表盘")
+        request_dashboard_page("assignment")
+        return
+    open_fluent_dashboard_window(page="assignment")
+
+
+def wait_for_children_exit(timeout=5.0):
+    """等待本进程启动的组件退出，超时后结束残留进程。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        running = [process for process in COMPONENT_PROCESSES if process.poll() is None]
+        if not running:
+            return
+        time.sleep(0.1)
+    running = [process for process in COMPONENT_PROCESSES if process.poll() is None]
+    for process in running:
+        process.terminate()
+    for process in running:
+        try:
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
 
 
 def wait_for_process_exit(process_id):
@@ -297,14 +558,18 @@ def ensure_display_running():
 
 def load_tray_click_action():
     config = load_config(CONFIG_FILE)
-    action = config.get("tray_click_action", "dashboard")
-    return action if action in ("dashboard", "assignment_editor", "menu") else "dashboard"
+    action = config.get("tray_click_action", "fluent_dashboard")
+    return action if action in (
+        "fluent_dashboard", "assignment_edit", "assignment_editor", "menu"
+    ) else "fluent_dashboard"
 
 
 def load_open_action():
     config = load_config(CONFIG_FILE)
-    action = config.get("open_action", "dashboard")
-    return action if action in ("dashboard", "assignment_editor") else "dashboard"
+    action = config.get("open_action", "fluent_dashboard")
+    return action if action in (
+        "fluent_dashboard", "assignment_edit", "assignment_editor"
+    ) else "fluent_dashboard"
 
 
 def show_school_class_prompt():
@@ -334,7 +599,7 @@ def show_school_class_prompt():
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
         outer,
-        text=" “坐下来，轻松一下，对屏幕上的选项做一个短暂的浏览。”\n\n 首次启动 Homework Manager 需要填写学校和班级，\n      之后可以在仪表盘中修改这两项。\n\n 本程序数据保存在程序目录，不会上传到服务器。\n\n 推送管理器中的 SMTP 密码使用 Windows DPAPI 加密。\n\n 当您点击“保存并继续”后，即授权本程序：\n      - 提供程序的服务；\n      - 在自身目录的 data 文件夹中创建若干文件用于存储数据；\n      - 注册开始菜单快捷方式及通知应用标识。",
+        text=" “坐下来，轻松一下，对屏幕上的选项做一个短暂的浏览。”\n\n 首次启动 Homework Manager 需要填写学校和班级，\n      之后可以在仪表盘中修改这两项。\n\n 本程序数据保存在程序目录，不会上传到服务器。\n\n 推送设置中的 SMTP 密码使用 Windows DPAPI 加密。\n\n 当您点击“保存并继续”后，即授权本程序：\n      - 提供程序的服务；\n      - 在自身目录的 data 文件夹中创建若干文件用于存储数据；\n      - 注册开始菜单快捷方式及通知应用标识。",
         foreground="#000000",
         font=("Microsoft YaHei UI", 9),
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
@@ -394,7 +659,8 @@ def create_tray_image():
 
 def shutdown_components():
     for component in (
-        "config_editor", "assignment_editor", "subscription_manager", "assignment_preview", "display"
+        "fluent_dashboard", "assignment_editor",
+        "assignment_preview", "display"
     ):
         request_shutdown(component)
 
@@ -407,15 +673,16 @@ def main():
         request_main_action("open")
         return
     pystray = importlib.import_module("pystray")
-    # 尽早创建控制事件，避免重复启动时发出的“打开”请求丢失。
     main_control_events = create_main_control_events()
 
-    prompt_succeeded, first_run_completed = show_school_class_prompt()
+    prompt_succeeded, _ = show_school_class_prompt()
     if not prompt_succeeded:
         return
     initialize_data_directory(RESOURCE_DIR)
-    if not first_run_completed:
-        register_app()
+    try:
+        record_first_launch(RESOURCE_DIR)
+    except OSError:
+        pass
     reset_assignment_if_new_day()
     try:
         update_scheduled_visibility()
@@ -433,7 +700,14 @@ def main():
         last_schedule_error = None
         while True:
             try:
-                maybe_send_scheduled(RESOURCE_DIR)
+                sent = maybe_send_scheduled(RESOURCE_DIR)
+                if sent:
+                    try:
+                        update_stats(
+                            RESOURCE_DIR, push_count=1, push_emails=sent
+                        )
+                    except OSError:
+                        pass
             except Exception as error:
                 try:
                     with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
@@ -461,8 +735,11 @@ def main():
 
     threading.Thread(target=schedule_loop, daemon=True).start()
 
-    def open_dashboard(_icon=None, _item=None):
-        launch_component("dashboard")
+    def open_fluent_dashboard(_icon=None, _item=None):
+        open_fluent_dashboard_window()
+
+    def open_assignment_edit(_icon=None, _item=None):
+        open_assignment_edit_page()
 
     def open_assignment_editor(_icon=None, _item=None):
         launch_component("assignment_editor")
@@ -471,10 +748,13 @@ def main():
         launch_component("assignment_preview")
 
     def open_default_window():
-        if load_open_action() == "assignment_editor":
+        action = load_open_action()
+        if action == "assignment_edit":
+            open_assignment_edit_page()
+        elif action == "assignment_editor":
             open_assignment_editor()
         else:
-            open_dashboard()
+            open_fluent_dashboard()
 
     def stop_hwm(icon, restart=False):
         if restart:
@@ -507,19 +787,32 @@ def main():
     def on_icon_stop(_icon):
         close_main_control_events(main_control_events)
 
-    default_dashboard = tray_click_action == "dashboard"
-    default_editor = tray_click_action == "assignment_editor"
-    menu = pystray.Menu(
-        pystray.MenuItem("仪表盘", open_dashboard, default=default_dashboard),
+    menu_config = load_config(CONFIG_FILE)
+    menu_order, visible_menu_actions = normalize_tray_menu_preferences(menu_config)
+    visible_menu_actions = set(visible_menu_actions)
+    menu_action_handlers = {
+        "fluent_dashboard": open_fluent_dashboard,
+        "assignment_edit": open_assignment_edit,
+        "assignment_editor": open_assignment_editor,
+        "assignment_preview": open_assignment_preview,
+        "restart": restart_hwm,
+        "exit": exit_hwm,
+    }
+    default_menu_actions = {
+        "fluent_dashboard": tray_click_action == "fluent_dashboard",
+        "assignment_edit": tray_click_action == "assignment_edit",
+        "assignment_editor": tray_click_action == "assignment_editor",
+    }
+    menu_labels = dict(TRAY_MENU_ACTIONS)
+    menu = pystray.Menu(*[
         pystray.MenuItem(
-            "作业编辑器",
-            open_assignment_editor,
-            default=default_editor,
-        ),
-        pystray.MenuItem("预览作业...", open_assignment_preview),
-        pystray.MenuItem("重启程序", restart_hwm),
-        pystray.MenuItem("退出", exit_hwm),
-    )
+            menu_labels[action],
+            menu_action_handlers[action],
+            default=default_menu_actions.get(action, False),
+            visible=action in visible_menu_actions,
+        )
+        for action in menu_order
+    ])
     icon = pystray.Icon("HomeworkManager", create_tray_image(), "Homework Manager", menu)
 
     if tray_click_action == "menu":
@@ -541,9 +834,15 @@ def main():
         open_default_window()
     icon.run()
     on_icon_stop(icon)
+    wait_for_children_exit()
 
 
 def run_entry_point():
+    restart_action = APP_ID.lower() + ":restart"
+    if any(argument.lower().rstrip("/") == restart_action for argument in sys.argv[1:]):
+        request_main_action("restart")
+        return
+
     if "--restart-after" in sys.argv:
         index = sys.argv.index("--restart-after")
         if index + 1 >= len(sys.argv):
@@ -560,23 +859,14 @@ def run_entry_point():
         component = sys.argv[component_index + 1]
         component_modules = {
             "display": "display",
-            "dashboard": "dashboard",
+            "fluent_dashboard": "fluentDashboard",
             "assignment_editor": "editor",
-            "subscription_manager": "subscriptionManager",
             "assignment_preview": "preview",
         }
         if component not in component_modules:
             raise ValueError("未知组件: {}".format(component))
         module = importlib.import_module(component_modules[component])
-        if component == "dashboard":
-            backup_type = None
-            if "--backup-type" in sys.argv:
-                index = sys.argv.index("--backup-type")
-                if index + 1 < len(sys.argv):
-                    backup_type = sys.argv[index + 1]
-            module.main(backup_type)
-        else:
-            module.main()
+        module.main()
     else:
         main()
 
