@@ -14,7 +14,7 @@ Official version has undergone at least one week of real-world usage testing wit
 
 ## 概要
 
-通过简单的方式将当天的作业显示在桌面上。你还可以在现代仪表盘中配置推送（订阅账户、定时推送、SMTP 推送源与邮件格式），将每天的作业通过邮件发出！
+通过简单的方式将当天的作业显示在桌面上。你还可以在现代仪表盘中配置推送（邮件或钉钉），将每天的作业发出给同学、家长，或其他人！
 
 ## 使用须知
 
@@ -62,7 +62,7 @@ Official version has undergone at least one week of real-world usage testing wit
 
 ## Description
 
-Display the day's homework on your desktop in a simple way. You can also configure push in the modern dashboard (subscription accounts, scheduled push, SMTP push source, and email format) to send out each day's homework by email!
+Display the day's homework on your desktop in a simple way. You can also configure push in the modern dashboard (email or DingTalk) to send out each day's homework to classmates, parents, or others!
 
 ## Important Notes
 
