@@ -30,16 +30,14 @@ def fail(message: str) -> "NoReturn":
     raise SystemExit(message)
 
 
-def bump_build_number() -> int:
-    """把 appInfo.py 中的 APP_BUILD 加一并写回，返回本次构建号。"""
-    source = APP_INFO_PATH.read_text(encoding="utf-8")
+def bump_build_number(source: str) -> "tuple[str, int]":
+    """把 appInfo.py 原文中的 APP_BUILD 加一，返回更新后的原文与新的构建号。"""
     match = BUILD_NUMBER_PATTERN.search(source)
     if match is None:
         fail("appInfo.py 中找不到 APP_BUILD 定义，无法递增构建号")
     build_number = int(match.group(1)) + 1
     updated = source[: match.start()] + f"APP_BUILD = {build_number}" + source[match.end():]
-    APP_INFO_PATH.write_text(updated, encoding="utf-8")
-    return build_number
+    return updated, build_number
 
 
 def run_pyinstaller(arguments: list[str], log_path: Path, append: bool) -> None:
@@ -171,26 +169,38 @@ def verify_output(output_dir: Path) -> None:
 
 
 def main() -> None:
-    # 先递增并写回 appInfo.py，再导入，保证读取到的是本次构建号
-    build_number = bump_build_number()
+    parser = argparse.ArgumentParser(description="Build Homework Manager with PyInstaller.")
+    parser.add_argument("--output-directory", "-o", default="release", help="输出目录（相对项目根目录，默认 release）")
+    options = parser.parse_args()
+
+    version_check = subprocess.run([sys.executable, "-m", "PyInstaller", "--version"])
+    if version_check.returncode != 0:
+        fail("当前 Python 没有安装 PyInstaller，请先执行: python -m pip install pyinstaller")
+
+    # 打包过程中 appInfo.py 需要已是新构建号才能被一起打入，因此先写入；
+    # 打包失败时回滚，保证构建号只在打包完成后才真正 +1
+    original_source = APP_INFO_PATH.read_text(encoding="utf-8")
+    updated_source, build_number = bump_build_number(original_source)
+    APP_INFO_PATH.write_text(updated_source, encoding="utf-8")
     print(f"Build number: {build_number}")
 
+    try:
+        build_project(options, build_number)
+    except BaseException:
+        APP_INFO_PATH.write_text(original_source, encoding="utf-8")
+        print("Build failed, build number reverted")
+        raise
+
+
+def build_project(options: argparse.Namespace, build_number: int) -> None:
     from appInfo import APP_NAME, APP_VERSION
 
     app_dir_name = APP_NAME
     release_dir_name = f"homework_manager_{APP_VERSION}_win64"
 
-    parser = argparse.ArgumentParser(description="Build Homework Manager with PyInstaller.")
-    parser.add_argument("--output-directory", "-o", default="release", help="输出目录（相对项目根目录，默认 release）")
-    options = parser.parse_args()
-
     output_dir = (PROJECT_DIR / options.output_directory).resolve()
     build_dir = PROJECT_DIR / "build"
     build_log = PROJECT_DIR / "build.log"
-
-    version_check = subprocess.run([sys.executable, "-m", "PyInstaller", "--version"])
-    if version_check.returncode != 0:
-        fail("当前 Python 没有安装 PyInstaller，请先执行: python -m pip install pyinstaller")
 
     tk_runtime_dir = prepare_tk_runtime(build_dir)
     license_dir = prepare_license_bundle(build_dir, tk_runtime_dir)
