@@ -8373,6 +8373,18 @@ class CloseSnapshot(QWidget):
         painter.end()
 
 
+class _WindowShell(QWidget):
+    """窗口外壳：自绘主题色描边，避免用底色填充而影响半透明侧边栏"""
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(
+            self, painter, QColor(ACCENT), 1, force_single_pixel=True
+        )
+        painter.end()
+
+
 class FluentDashboard(QMainWindow):
     def __init__(self, initial_page=None):
         super().__init__()
@@ -8432,7 +8444,7 @@ class FluentDashboard(QMainWindow):
         self._apply_scale(self._scale)
 
     def _build_ui(self):
-        shell = QWidget()
+        shell = _WindowShell()
         shell.setObjectName("windowShell")
         shell_layout = QVBoxLayout(shell)
         shell_layout.setContentsMargins(1, 1, 1, 1)
