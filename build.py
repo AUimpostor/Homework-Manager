@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata as metadata
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,14 +22,24 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from appInfo import APP_NAME, APP_VERSION
-
-APP_DIR_NAME = APP_NAME
-RELEASE_DIR_NAME = f"homework_manager_{APP_VERSION}_win64"
+APP_INFO_PATH = PROJECT_DIR / "appInfo.py"
+BUILD_NUMBER_PATTERN = re.compile(r"^APP_BUILD[ \t]*=[ \t]*(\d+)[ \t]*$", re.MULTILINE)
 
 
 def fail(message: str) -> "NoReturn":
     raise SystemExit(message)
+
+
+def bump_build_number() -> int:
+    """把 appInfo.py 中的 APP_BUILD 加一并写回，返回本次构建号。"""
+    source = APP_INFO_PATH.read_text(encoding="utf-8")
+    match = BUILD_NUMBER_PATTERN.search(source)
+    if match is None:
+        fail("appInfo.py 中找不到 APP_BUILD 定义，无法递增构建号")
+    build_number = int(match.group(1)) + 1
+    updated = source[: match.start()] + f"APP_BUILD = {build_number}" + source[match.end():]
+    APP_INFO_PATH.write_text(updated, encoding="utf-8")
+    return build_number
 
 
 def run_pyinstaller(arguments: list[str], log_path: Path, append: bool) -> None:
@@ -160,6 +171,15 @@ def verify_output(output_dir: Path) -> None:
 
 
 def main() -> None:
+    # 先递增并写回 appInfo.py，再导入，保证读取到的是本次构建号
+    build_number = bump_build_number()
+    print(f"Build number: {build_number}")
+
+    from appInfo import APP_NAME, APP_VERSION
+
+    app_dir_name = APP_NAME
+    release_dir_name = f"homework_manager_{APP_VERSION}_win64"
+
     parser = argparse.ArgumentParser(description="Build Homework Manager with PyInstaller.")
     parser.add_argument("--output-directory", "-o", default="release", help="输出目录（相对项目根目录，默认 release）")
     options = parser.parse_args()
@@ -203,7 +223,7 @@ def main() -> None:
         "--hidden-import", "runtime",
         "--hidden-import", "pystray",
         "--hidden-import", "winotify",
-        "--name", APP_DIR_NAME,
+        "--name", app_dir_name,
         "--distpath", str(output_dir),
         "--workpath", str(build_dir / "onefile"),
         "--specpath", str(build_dir),
@@ -213,15 +233,15 @@ def main() -> None:
     print("Building Homework Manager.exe...")
     run_pyinstaller(pyinstaller_arguments, build_log, append=False)
 
-    built_app_dir = output_dir / APP_DIR_NAME
-    if not (built_app_dir / f"{APP_DIR_NAME}.exe").is_file():
-        fail(f"Build completed but the executable was not found: {built_app_dir / f'{APP_DIR_NAME}.exe'}")
+    built_app_dir = output_dir / app_dir_name
+    if not (built_app_dir / f"{app_dir_name}.exe").is_file():
+        fail(f"Build completed but the executable was not found: {built_app_dir / f'{app_dir_name}.exe'}")
 
-    main_app_dir = output_dir / RELEASE_DIR_NAME
+    main_app_dir = output_dir / release_dir_name
     shutil.rmtree(main_app_dir, ignore_errors=True)
     built_app_dir.rename(main_app_dir)
 
-    executable = main_app_dir / f"{APP_DIR_NAME}.exe"
+    executable = main_app_dir / f"{app_dir_name}.exe"
     if not executable.is_file():
         fail(f"Renamed the output directory but the executable was not found: {executable}")
 
@@ -256,8 +276,9 @@ def main() -> None:
     verify_output(output_dir)
 
     (output_dir / "build-version.txt").write_text(
-        "Built: {0}\nSource: {1}\nExecutable: {2}\nUninstaller: {3}\n".format(
+        "Built: {0}\nBuild: {1}\nSource: {2}\nExecutable: {3}\nUninstaller: {4}\n".format(
             datetime.now().astimezone().isoformat(),
+            build_number,
             PROJECT_DIR,
             executable,
             uninstaller,

@@ -16,8 +16,10 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
+import ctypes
 import html
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -58,6 +60,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QLinearGradient,
     QPainter,
     QPalette,
     QPen,
@@ -131,7 +134,7 @@ from config import (
     update_stats,
 )
 from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
-from appInfo import APP_VERSION
+from appInfo import APP_BUILD, APP_VERSION
 from runtime import (
     acquire_single_instance,
     activate_window,
@@ -930,8 +933,8 @@ class TitleBar(QWidget):
             self._layout.setContentsMargins(0, 0, 0, 0)
             if sidebar_width is not None:
                 self._leading_area.setFixedWidth(max(1, sidebar_width))
-            current_page = self._window._stack.currentWidget()
-            collapsed = bool(getattr(current_page, "_sidebar_collapsed", False))
+            current_page = self._window._active_page
+            collapsed = self._window._sidebar_collapsed
             if collapsed:
                 self._leading_layout.removeWidget(self._title)
                 self._layout.removeWidget(self._caption_title_spacer)
@@ -1065,8 +1068,10 @@ class WindowResizeHandler(QObject):
         ):
             self._window._position_title_bar()
 
+        home_exit_button = getattr(self._window, "home_exit_button", None)
         if (
-            watched is self._window.home_exit_button.parentWidget()
+            home_exit_button is not None
+            and watched is home_exit_button.parentWidget()
             and event.type() == QEvent.Type.Resize
         ):
             self._window._position_home_exit()
@@ -1797,6 +1802,9 @@ class LongTextEdit(QPlainTextEdit):
         super().__init__(parent)
         self._scale = 1.0
         self._border_width = self.BORDER_WIDTH
+        self._hover_progress = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
+        self._hover_animation.setDuration(180)
         self._text_padding = max(6, round(8 * self._scale))
         self._height_update_pending = False
         self.setObjectName("longTextEdit")
@@ -1822,24 +1830,61 @@ class LongTextEdit(QPlainTextEdit):
         font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
         font.setPixelSize(max(10, round(14 * scale)))
         self.setFont(font)
-        self.document().setDocumentMargin(max(2, round(5 * scale)))
         self._text_padding = max(6, round(8 * scale))
-        self.setViewportMargins(
-            self._text_padding,
-            self._text_padding,
-            self._text_padding,
-            self._text_padding,
+        self.document().setDocumentMargin(
+            max(2, round(5 * scale)) + self._text_padding
         )
+        self.setViewportMargins(0, 0, 0, 0)
         self.setStyleSheet(
             "QPlainTextEdit#longTextEdit {{ background: #ffffff; "
-            "color: #242328; border: {}px solid {}; }}"
-            "QPlainTextEdit#longTextEdit:hover {{ border-color: {}; }}".format(
-                self._border_width,
-                SettingsLineEdit.NORMAL_BORDER_COLOR.name(),
-                SettingsLineEdit.HOVER_BORDER_COLOR.name(),
-            )
+            "color: #242328; border: none; }}"
         )
         self._queue_height_update()
+
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.viewport().update()
+
+    def _border_color(self):
+        return _interpolate_color(
+            SettingsLineEdit.NORMAL_BORDER_COLOR,
+            SettingsLineEdit.HOVER_BORDER_COLOR,
+            self._hover_progress,
+        )
+
+    def _animate_hover(self, hovered):
+        if hovered and not self.isEnabled():
+            return
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(1.0 if hovered else 0.0)
+        self._hover_animation.start()
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Enter:
+            self._animate_hover(True)
+        elif event.type() == QEvent.Type.Leave:
+            self._animate_hover(False)
+        return super().viewportEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(
+            self,
+            painter,
+            self._border_color(),
+            self._border_width,
+            left_border=True,
+            right_border=True,
+        )
+        painter.end()
 
     def _minimum_document_height(self):
         margins = self.contentsMargins()
@@ -1847,7 +1892,6 @@ class LongTextEdit(QPlainTextEdit):
             self.fontMetrics().lineSpacing() * 3
             + self.document().documentMargin() * 2
             + self._border_width * 2
-            + self._text_padding * 2
             + margins.top()
             + margins.bottom()
         )
@@ -1873,7 +1917,11 @@ class LongTextEdit(QPlainTextEdit):
 
     def _update_height(self):
         self._height_update_pending = False
-        if not self.isVisible() and self.width() <= 0:
+        if not self.isVisible():
+            height = self._minimum_document_height()
+            if self.height() != height:
+                self.setFixedHeight(height)
+                self.updateGeometry()
             return
         document_height = self._document_content_height()
         margins = self.contentsMargins()
@@ -1881,7 +1929,7 @@ class LongTextEdit(QPlainTextEdit):
             self._minimum_document_height(),
             round(document_height)
             + self._border_width * 2
-            + self._text_padding * 2
+            + self.document().documentMargin() * 2
             + margins.top()
             + margins.bottom(),
         )
@@ -1891,6 +1939,10 @@ class LongTextEdit(QPlainTextEdit):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._queue_height_update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
         self._queue_height_update()
 
 class AnimatedActionMenu(QMenu):
@@ -2505,6 +2557,12 @@ class SettingsSwitch(QCheckBox):
         self._track_width = 46
         self._track_height = 24
         self._text_gap = 10
+        self._thumb_progress = 1.0 if self.isChecked() else 0.0
+        self._thumb_animation = QPropertyAnimation(
+            self, b"thumbProgress", self
+        )
+        self._thumb_animation.setDuration(180)
+        self.toggled.connect(self._animate_thumb)
         self.apply_scale(1.0)
 
     def apply_scale(self, scale):
@@ -2539,6 +2597,25 @@ class SettingsSwitch(QCheckBox):
         )
         self.update()
 
+    @Property(float)
+    def thumbProgress(self):
+        return self._thumb_progress
+
+    @thumbProgress.setter
+    def thumbProgress(self, value):
+        self._thumb_progress = value
+        self.update()
+
+    def _animate_thumb(self, checked):
+        # 开启时小球由慢到快平移，关闭时按相反曲线回退
+        self._thumb_animation.stop()
+        self._thumb_animation.setEasingCurve(
+            QEasingCurve.Type.InQuad if checked else QEasingCurve.Type.OutQuad
+        )
+        self._thumb_animation.setStartValue(self._thumb_progress)
+        self._thumb_animation.setEndValue(1.0 if checked else 0.0)
+        self._thumb_animation.start()
+
     def hitButton(self, pos):
         return self.rect().contains(pos)
 
@@ -2553,31 +2630,35 @@ class SettingsSwitch(QCheckBox):
             self._track_width,
             self._track_height,
         )
-        if checked:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#b9c3c9" if disabled else ACCENT))
+        if disabled:
+            off_fill, on_fill = QColor("#f6f6f6"), QColor("#b9c3c9")
+            off_border = QColor("#c3c3c3")
+            off_thumb, on_thumb = QColor("#c3c3c3"), QColor("#f2f2f2")
         else:
-            border_width = max(1.0, 1.4 * self._scale)
-            track_rect.adjust(
-                border_width / 2,
-                border_width / 2,
-                -border_width / 2,
-                -border_width / 2,
-            )
-            border = QPen(QColor("#c3c3c3" if disabled else "#5c5c5c"))
-            border.setWidthF(border_width)
-            painter.setPen(border)
-            painter.setBrush(QColor("#f6f6f6" if disabled else "#ffffff"))
+            off_fill, on_fill = QColor("#ffffff"), QColor(ACCENT)
+            off_border = QColor("#5c5c5c")
+            off_thumb, on_thumb = QColor("#4d4d4d"), QColor("#ffffff")
+        # 轨道与滑块颜色随小球位移插值，避免瞬间变色
+        progress = self._thumb_progress
+        border_width = max(1.0, 1.4 * self._scale)
+        track_rect.adjust(
+            border_width / 2,
+            border_width / 2,
+            -border_width / 2,
+            -border_width / 2,
+        )
+        border = QPen(_interpolate_color(off_border, on_fill, progress))
+        border.setWidthF(border_width)
+        painter.setPen(border)
+        painter.setBrush(_interpolate_color(off_fill, on_fill, progress))
         radius = track_rect.height() / 2
         painter.drawRoundedRect(track_rect, radius, radius)
 
         thumb_diameter = max(8.0, self._track_height - 8 * self._scale)
         thumb_margin = (self._track_height - thumb_diameter) / 2
-        thumb_x = (
-            track_rect.right() - thumb_margin - thumb_diameter
-            if checked
-            else track_rect.left() + thumb_margin
-        )
+        off_x = track_rect.left() + thumb_margin
+        on_x = track_rect.right() - thumb_margin - thumb_diameter
+        thumb_x = off_x + (on_x - off_x) * progress
         thumb_rect = QRectF(
             thumb_x,
             track_rect.center().y() - thumb_diameter / 2,
@@ -2585,10 +2666,7 @@ class SettingsSwitch(QCheckBox):
             thumb_diameter,
         )
         painter.setPen(Qt.PenStyle.NoPen)
-        if checked:
-            painter.setBrush(QColor("#f2f2f2" if disabled else "#ffffff"))
-        else:
-            painter.setBrush(QColor("#c3c3c3" if disabled else "#4d4d4d"))
+        painter.setBrush(_interpolate_color(off_thumb, on_thumb, progress))
         painter.drawEllipse(thumb_rect)
 
         painter.setPen(QColor("#a6a6a6" if disabled else "#242328"))
@@ -2941,9 +3019,30 @@ class SidebarButton(QToolButton):
 
 
 class AnimatedSidebar(QWidget):
+    _acrylic_noise_tile = None
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        if AnimatedSidebar._acrylic_noise_tile is None:
+            tile = QPixmap(128, 128)
+            tile.fill(QColor(0, 0, 0, 0))
+            painter = QPainter(tile)
+            noise = random.Random(0xAC71C)
+            for _ in range(1200):
+                x = noise.randrange(tile.width())
+                y = noise.randrange(tile.height())
+                color = (
+                    QColor(255, 255, 255, 24)
+                    if noise.randrange(3)
+                    else QColor(45, 70, 88, 16)
+                )
+                painter.setPen(color)
+                painter.drawPoint(x, y)
+            painter.end()
+            AnimatedSidebar._acrylic_noise_tile = tile
 
     @Property(int)
     def animatedWidth(self):
@@ -2956,8 +3055,26 @@ class AnimatedSidebar(QWidget):
         if parent is not None and parent.layout() is not None:
             parent.layout().activate()
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        rect = self.rect()
+        if rect.isEmpty():
+            return
+        painter = QPainter(self)
+        gradient = QLinearGradient(0, 0, rect.width(), rect.height())
+        gradient.setColorAt(0.0, QColor(248, 251, 253, 220))
+        gradient.setColorAt(0.52, QColor(232, 240, 246, 208))
+        gradient.setColorAt(1.0, QColor(216, 231, 240, 218))
+        painter.fillRect(rect, gradient)
+        painter.setOpacity(0.4)
+        painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
+        painter.setOpacity(1.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 112), 1))
+        painter.drawLine(rect.width() - 1, 0, rect.width() - 1, rect.height())
+        painter.end()
 
-class SidebarToggleSlot(QWidget):
+
+class SidebarButtonSlideSlot(QWidget):
     def __init__(self, button, parent=None):
         super().__init__(parent)
         self._button = button
@@ -2988,83 +3105,124 @@ class SidebarToggleSlot(QWidget):
         )
 
 
-def build_standard_dashboard_page(page, categories):
-    """构建现代仪表盘的双栏界面标准
+def build_shared_dashboard_sidebar(dashboard):
+    sidebar = AnimatedSidebar()
+    sidebar.setObjectName("settingsSidebar")
+    sidebar_layout = QVBoxLayout(sidebar)
+    sidebar_layout.setContentsMargins(0, 0, 0, 0)
+    sidebar_layout.setSpacing(0)
+    sidebar._sidebar_top_gap = QSpacerItem(
+        0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+    )
+    sidebar_layout.addItem(sidebar._sidebar_top_gap)
 
-    ``categories`` 中的每项必须写明 ``display_name``（侧边栏与大标题）和
-    ``content``（小标题/分类说明）；另可提供 ``glyph`` 与 ``builder``标准固定
-    提供侧边栏的外观容器与行距、折叠按钮、搜索框，以及大标题、小标题、内容和
-    备注四种内容格式页面特有的页脚由调用方追加到返回的右侧布局中
-    """
+    sidebar.sidebar_toggle = SidebarButton()
+    sidebar.sidebar_toggle.setObjectName("settingsNav")
+    sidebar.sidebar_toggle.setIcon(_font_glyph_icon("\uE700", "#25252a", 22))
+    sidebar.sidebar_toggle.setIconSize(QSize(22, 22))
+    sidebar.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
+    sidebar.sidebar_toggle.setToolTip("折叠侧边栏")
+    sidebar.sidebar_toggle.setToolButtonStyle(
+        Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+    )
+    sidebar.sidebar_toggle.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.sidebar_toggle.clicked.connect(dashboard._toggle_sidebar)
+    sidebar.sidebar_toggle_slot = SidebarButtonSlideSlot(sidebar.sidebar_toggle)
+    sidebar._button_slide_slots = [sidebar.sidebar_toggle_slot]
+
+    sidebar.home_button = SidebarButton()
+    sidebar.home_button.setObjectName("settingsNav")
+    sidebar.home_button.setText("\u00a0\u00a0主页")
+    sidebar.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
+    sidebar.home_button.setIconSize(QSize(22, 22))
+    sidebar.home_button.setAccessibleName("主页")
+    sidebar.home_button.setToolButtonStyle(
+        Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+    )
+    sidebar.home_button.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.home_button.clicked.connect(dashboard._show_home)
+    sidebar.home_button_slot = SidebarButtonSlideSlot(sidebar.home_button)
+    sidebar._button_slide_slots.append(sidebar.home_button_slot)
+
+    sidebar.search = SearchLineEdit()
+    sidebar.search.setObjectName("settingsSearch")
+    sidebar.search.setPlaceholderText("查找项目和功能")
+    sidebar.search.setClearButtonEnabled(True)
+    sidebar.search.configure_responsive()
+    sidebar.search.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.search_container = QWidget()
+    search_layout = QHBoxLayout(sidebar.search_container)
+    search_layout.setContentsMargins(0, 0, 0, 0)
+    search_layout.addWidget(sidebar.search)
+
+    sidebar.group_container = QWidget()
+    group_layout = QHBoxLayout(sidebar.group_container)
+    group_layout.setContentsMargins(0, 0, 0, 0)
+    sidebar.group_label = QLabel("设置")
+    sidebar.group_label.setObjectName("settingsGroupLabel")
+    group_layout.addWidget(sidebar.group_label)
+
+    sidebar.category_nav_stack = QStackedWidget()
+    sidebar.category_nav_stack.setObjectName("settingsSidebarNavStack")
+    skeleton_nav = QWidget()
+    skeleton_nav.setObjectName("settingsSidebarScrollContent")
+    skeleton_layout = QVBoxLayout(skeleton_nav)
+    skeleton_layout.setContentsMargins(0, 0, 0, 0)
+    skeleton_layout.setSpacing(0)
+    sidebar._skeleton_rows = []
+    for _ in range(5):
+        row = QFrame()
+        row.setObjectName("dashboardSidebarSkeletonRow")
+        row.setFixedHeight(40)
+        skeleton_layout.addWidget(row)
+        sidebar._skeleton_rows.append(row)
+    skeleton_layout.addStretch(1)
+    sidebar._skeleton_nav = skeleton_nav
+    sidebar.category_nav_stack.addWidget(skeleton_nav)
+
+    sidebar_schema = (
+        ("fixed", sidebar.sidebar_toggle_slot),
+        ("fixed", sidebar.home_button_slot),
+        ("fixed", sidebar.search_container),
+        ("group", sidebar.group_container),
+        ("categories", sidebar.category_nav_stack),
+    )
+    for kind, widget in sidebar_schema:
+        if kind == "categories":
+            sidebar_layout.addWidget(widget, 1)
+        else:
+            sidebar_layout.addWidget(widget)
+    return sidebar
+
+
+def build_standard_dashboard_page(page, categories):
+    """构建共享侧边栏与页面专属内容区域"""
     page.setObjectName("settingsPage")
-    layout = QHBoxLayout(page)
+    layout = QVBoxLayout(page)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(0)
 
-    page.sidebar = AnimatedSidebar()
-    page.sidebar.setObjectName("settingsSidebar")
-    sidebar_layout = QVBoxLayout(page.sidebar)
-    sidebar_layout.setContentsMargins(0, 0, 0, 0)
-    sidebar_layout.setSpacing(0)
-    layout.addWidget(page.sidebar)
-
-    # Sidebar composition is schema-driven. The three core controls remain fixed
-    # widgets, while their positions and the dynamic category region are described
-    # by this layout schema.
-    sidebar_schema = (
-        {"type": "fixed", "key": "toggle"},
-        {"type": "fixed", "key": "home"},
-        {"type": "fixed", "key": "search"},
-        {"type": "group", "label": getattr(page, "SIDEBAR_GROUP_LABEL", "设置")},
-        {"type": "categories"},
-    )
-    page._sidebar_top_gap = QSpacerItem(
-        0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-    )
-    sidebar_layout.addItem(page._sidebar_top_gap)
-
-    # Fixed: collapse control.
-    page.sidebar_toggle = SidebarButton()
-    page.sidebar_toggle.setObjectName("settingsNav")
-    page.sidebar_toggle.setIcon(_font_glyph_icon("\uE700", "#25252a", 22))
-    page.sidebar_toggle.setIconSize(QSize(22, 22))
-    page.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
-    page.sidebar_toggle.setToolTip("折叠侧边栏")
-    page.sidebar_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-    page.sidebar_toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-    page.sidebar_toggle.clicked.connect(page._toggle_sidebar)
-    page.sidebar_toggle_slot = SidebarToggleSlot(page.sidebar_toggle)
-
-    # Fixed: home control.
-    page.home_button = SidebarButton()
-    page.home_button.setObjectName("settingsNav")
-    page.home_button.setText("\u00a0\u00a0主页")
-    page.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
-    page.home_button.setIconSize(QSize(22, 22))
-    page.home_button.setAccessibleName("主页")
-    page.home_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-    page.home_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-    page.home_button.clicked.connect(page.dashboard._show_home)
-    page._nav_icons.append((page.home_button, "\uE80F"))
-
-    # Fixed: search control.
-    page.search = SearchLineEdit()
-    page.search.setObjectName("settingsSearch")
-    page.search.setPlaceholderText("查找项目和功能")
-    page.search.setClearButtonEnabled(True)
-    page.search.configure_responsive()
-    page.search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-    page.search_container = QWidget()
-    search_layout = QHBoxLayout(page.search_container)
-    search_layout.setContentsMargins(0, 0, 0, 0)
-    search_layout.addWidget(page.search)
-
-    page.group_container = QWidget()
-    group_layout = QHBoxLayout(page.group_container)
-    group_layout.setContentsMargins(0, 0, 0, 0)
-    page.group_label = QLabel()
-    page.group_label.setObjectName("settingsGroupLabel")
-    group_layout.addWidget(page.group_label)
+    shared_sidebar = page.dashboard._shared_sidebar
+    page.sidebar = shared_sidebar
+    page._sidebar_top_gap = shared_sidebar._sidebar_top_gap
+    page.sidebar_toggle = shared_sidebar.sidebar_toggle
+    page.sidebar_toggle_slot = shared_sidebar.sidebar_toggle_slot
+    page.home_button = shared_sidebar.home_button
+    page.search = shared_sidebar.search
+    page.search_container = shared_sidebar.search_container
+    page.group_container = shared_sidebar.group_container
+    page.group_label = shared_sidebar.group_label
+    page.group_label.setText(page.SIDEBAR_GROUP_LABEL)
+    page._nav_icons.extend([
+        (page.sidebar_toggle, "\uE700"),
+        (page.home_button, "\uE80F"),
+    ])
 
     page.category_header = QWidget()
     page.category_header.setObjectName("settingsContentHeader")
@@ -3139,25 +3297,15 @@ def build_standard_dashboard_page(page, categories):
     category_nav_layout.setContentsMargins(0, 0, 0, 0)
     category_nav_layout.setSpacing(0)
     for widget in category_widgets:
-        category_nav_layout.addWidget(widget)
+        button_slot = SidebarButtonSlideSlot(widget)
+        shared_sidebar._button_slide_slots.append(button_slot)
+        category_nav_layout.addWidget(button_slot)
     category_nav_layout.addStretch(1)
     page.category_nav_scroll.setWidget(page.category_nav_content)
     enable_auto_hide_scrollbars(page.category_nav_scroll)
     enable_touch_scrolling(page.category_nav_scroll)
 
-    fixed_widgets = {"toggle": page.sidebar_toggle_slot, "home": page.home_button,
-                     "search": page.search_container}
-    for slot in sidebar_schema:
-        kind = slot["type"]
-        if kind == "fixed":
-            sidebar_layout.addWidget(fixed_widgets[slot["key"]])
-        elif kind == "group":
-            page.group_label.setText(slot["label"])
-            sidebar_layout.addWidget(page.group_container)
-        elif kind == "categories":
-            sidebar_layout.addWidget(page.category_nav_scroll, 1)
-        else:
-            raise ValueError(f"未知侧栏 Schema 类型: {kind!r}")
+    shared_sidebar.category_nav_stack.addWidget(page.category_nav_scroll)
 
     right = QWidget()
     right.setObjectName("settingsRight")
@@ -3207,7 +3355,7 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             font-family: "Segoe UI", "Microsoft YaHei UI";
         }}
         QWidget#settingsSidebar {{
-            background-color: rgba(235, 239, 242, 218);
+            background-color: transparent;
         }}
         QWidget#settingsRight, QScrollArea#settingsScroll,
         QWidget#settingsContentHeader {{
@@ -3237,6 +3385,13 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
         QToolButton#settingsNav[sidebarCollapsed="true"] {{
             text-align: center;
             padding-left: 0px;
+        }}
+        QFrame#dashboardSidebarSkeletonRow {{
+            background: rgba(255, 255, 255, 48);
+            border: none;
+            border-left: {round(3 * scale)}px solid transparent;
+            margin: {round(6 * scale)}px {round(14 * scale)}px;
+            min-height: {round(28 * scale)}px;
         }}
         QScrollArea#settingsSidebarScroll {{
             background: transparent;
@@ -4242,7 +4397,7 @@ class DashboardSettingsPage(QWidget):
             "builder": "_build_appearance_category",
         },
         {
-            "display_name": "自定义信息",
+            "display_name": "信息",
             "content": "学校、班级",
             "glyph": "\uE77B",
             "builder": "_build_custom_info_category",
@@ -4285,9 +4440,9 @@ class DashboardSettingsPage(QWidget):
         self._nav_icons = []
         self._row_layouts = []
         self._row_text_layouts = []
-        self._sidebar_transitioning = False
         self._sidebar_width_animation = None
         self._sidebar_toggle_animation = None
+        self._sidebar_button_slide_animation = None
         self._settings_footer = None
         self._build_ui()
         self._load_values()
@@ -4495,8 +4650,8 @@ class DashboardSettingsPage(QWidget):
     def _build_custom_info_category(self):
         page, content = self._new_category()
         entries = [{"type":"title","label":"信息","children":[
-            {"type":"item","key":"school","control_type":"text","label":"学校","note":"将会用于推送邮件中的发件标识"},
-            {"type":"item","key":"class","control_type":"text","label":"班级","note":"将会用于推送邮件中的发件标识"},
+            {"type":"item","key":"school","control_type":"text","label":"学校"},
+            {"type":"item","key":"class","control_type":"text","label":"班级"},
         ]}]
         self._render_schema(page, entries)
         return page
@@ -4851,7 +5006,7 @@ class DashboardSettingsPage(QWidget):
         if (
             record
             and index != current
-            and self.dashboard._stack.currentWidget() is self
+            and self.dashboard._active_page is self
         ):
             self.dashboard._remember_view()
         self.category_stack.setCurrentIndex(index)
@@ -4864,12 +5019,12 @@ class DashboardSettingsPage(QWidget):
             button.setChecked(button_index == index)
 
     def _toggle_sidebar(self):
-        if self._sidebar_transitioning:
+        if self.dashboard._sidebar_transitioning:
             return
 
-        collapsed = not getattr(self, "_sidebar_collapsed", False)
-        self._sidebar_collapsed = collapsed
-        self._sidebar_transitioning = True
+        collapsed = not self.dashboard._sidebar_collapsed
+        self.dashboard._sidebar_collapsed = collapsed
+        self.dashboard._sidebar_transitioning = True
         self._set_expanded_sidebar_button_widths()
 
         start_width = self.sidebar.width()
@@ -4880,7 +5035,10 @@ class DashboardSettingsPage(QWidget):
         else:
             target_width = max(
                 210,
-                min(round(330 * self._scale), round(self.width() * 0.36)),
+                min(
+                    round(330 * self._scale),
+                    round(self.dashboard._stack.width() * 0.36),
+                ),
             )
             slide_out = self.sidebar_toggle_slot.width()
             easing = QEasingCurve.Type.InCubic
@@ -4910,6 +5068,59 @@ class DashboardSettingsPage(QWidget):
         self._sidebar_toggle_animation.start()
 
     def _finish_sidebar_transition(self, collapsed, easing):
+        self._apply_sidebar_mode(collapsed)
+        self.apply_sidebar_width(
+            self.dashboard._stack.width(), force=True
+        )
+        self.dashboard._sync_settings_titlebar()
+
+        if not collapsed:
+            sidebar_layout = self.sidebar.layout()
+            if sidebar_layout is not None:
+                sidebar_layout.activate()
+            nav_stack_layout = self.sidebar.category_nav_stack.layout()
+            if nav_stack_layout is not None:
+                nav_stack_layout.activate()
+            nav = self.sidebar.category_nav_stack.currentWidget()
+            nav_layout = nav.layout() if nav is not None else None
+            if nav_layout is not None:
+                nav_layout.activate()
+
+            animation = QParallelAnimationGroup(self)
+            for slot in self.sidebar._button_slide_slots:
+                slot.slideOffset = -slot.width()
+                button_animation = QPropertyAnimation(
+                    slot, b"slideOffset", animation
+                )
+                button_animation.setDuration(80)
+                button_animation.setStartValue(-slot.width())
+                button_animation.setEndValue(0)
+                button_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+                animation.addAnimation(button_animation)
+            animation.finished.connect(self._complete_sidebar_transition)
+            self._sidebar_button_slide_animation = animation
+            animation.start()
+            return
+
+        slide_in = (
+            self.sidebar_toggle_slot.width()
+        )
+        self.sidebar_toggle_slot.slideOffset = slide_in
+        self._sidebar_toggle_animation = QPropertyAnimation(
+            self.sidebar_toggle_slot, b"slideOffset", self
+        )
+        self._sidebar_toggle_animation.setDuration(90)
+        self._sidebar_toggle_animation.setStartValue(slide_in)
+        self._sidebar_toggle_animation.setEndValue(0)
+        self._sidebar_toggle_animation.setEasingCurve(easing)
+        self._sidebar_toggle_animation.finished.connect(
+            self._complete_sidebar_transition
+        )
+        self._sidebar_toggle_animation.start()
+
+    def _apply_sidebar_mode(self, collapsed=None):
+        if collapsed is None:
+            collapsed = self.dashboard._sidebar_collapsed
         style = (
             Qt.ToolButtonStyle.ToolButtonIconOnly
             if collapsed
@@ -4932,29 +5143,9 @@ class DashboardSettingsPage(QWidget):
         self.sidebar_toggle.setToolTip(
             "展开侧边栏" if collapsed else "折叠侧边栏"
         )
-        self.apply_sidebar_width(force=True)
-        self.dashboard._sync_settings_titlebar()
-
-        slide_in = (
-            self.sidebar_toggle_slot.width()
-            if collapsed
-            else -self.sidebar_toggle_slot.width()
-        )
-        self.sidebar_toggle_slot.slideOffset = slide_in
-        self._sidebar_toggle_animation = QPropertyAnimation(
-            self.sidebar_toggle_slot, b"slideOffset", self
-        )
-        self._sidebar_toggle_animation.setDuration(90)
-        self._sidebar_toggle_animation.setStartValue(slide_in)
-        self._sidebar_toggle_animation.setEndValue(0)
-        self._sidebar_toggle_animation.setEasingCurve(easing)
-        self._sidebar_toggle_animation.finished.connect(
-            self._complete_sidebar_transition
-        )
-        self._sidebar_toggle_animation.start()
 
     def _complete_sidebar_transition(self):
-        self._sidebar_transitioning = False
+        self.dashboard._sidebar_transitioning = False
 
     def _set_expanded_sidebar_button_widths(self):
         for button, _title, _description in self._category_buttons:
@@ -5087,10 +5278,10 @@ class DashboardSettingsPage(QWidget):
         self.dashboard.show_message_popup("设置无效", message)
 
     def apply_sidebar_width(self, width=None, force=False):
-        if self._sidebar_transitioning and not force:
+        if self.dashboard._sidebar_transitioning and not force:
             return
         width = self.width() if width is None else width
-        if getattr(self, "_sidebar_collapsed", False):
+        if self.dashboard._sidebar_collapsed:
             width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
             self.sidebar.setFixedWidth(width)
             for button, _title, _description in self._category_buttons:
@@ -5105,17 +5296,7 @@ class DashboardSettingsPage(QWidget):
 
     def apply_scale(self, scale):
         self._scale = scale
-        self.apply_sidebar_width()
-        self.sidebar.layout().setContentsMargins(
-            0, round(10 * scale), 0, round(14 * scale)
-        )
-        self.search_container.layout().setContentsMargins(
-            round(16 * scale), round(8 * scale), round(14 * scale), round(8 * scale)
-        )
-        self.group_container.layout().setContentsMargins(
-            round(16 * scale), 0, round(14 * scale), 0
-        )
-        self.search.set_border_width(self.search.BORDER_WIDTH * scale)
+        self.apply_sidebar_width(self.dashboard._stack.width())
         combo_width = round(260 * scale)
         for control in self._controls.values():
             if isinstance(control, SettingsComboBox):
@@ -5144,9 +5325,6 @@ class DashboardSettingsPage(QWidget):
             _font_glyph_icon("\uE73E", "#25252a", cancel_icon_size)
         )
         self.status.setContentsMargins(round(10 * scale), 0, 0, 0)
-        self._sidebar_top_gap.changeSize(
-            0, round(24 * scale), QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-        )
         title_bar = getattr(self.dashboard, "_title_bar", None)
         caption_height = (
             title_bar.height()
@@ -5282,7 +5460,7 @@ class DashboardSettingsPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._scale:
-            self.apply_sidebar_width()
+            self.apply_sidebar_width(self.dashboard._stack.width())
             self.dashboard._sync_settings_titlebar()
 
 
@@ -5846,10 +6024,10 @@ class DashboardPushPage(DashboardSettingsPage):
 
     SIDEBAR_GROUP_LABEL = "推送"
     PUSH_CATEGORIES = (
-        ("定时推送", "设置每日自动推送", "\uE121", "推送计划与通知"),
-        ("邮件订阅", "管理作业邮件接收账户与发件服务", "\uE77B", "邮件订阅与 SMTP 配置"),
-        ("钉钉订阅", "管理钉钉群机器人订阅", "\uE902", "添加、编辑和排序钉钉订阅"),
-        ("格式", "自定义邮件与钉钉消息格式", "\uE790", "邮件和钉钉模板"),
+        ("定时推送", "设置每日自动推送", "\uE121"),
+        ("邮件", "管理收件邮箱和发件邮箱", "\uE715"),
+        ("钉钉", "管理钉钉接收群组", "\uE902"),
+        ("格式", "编辑消息格式", "\uE790"),
     )
     CATEGORY_DEFINITIONS = tuple(
         {
@@ -5858,7 +6036,7 @@ class DashboardPushPage(DashboardSettingsPage):
             "glyph": glyph,
             "builder": builder,
         }
-        for (title, description, glyph, _detail), builder in zip(
+        for (title, description, glyph), builder in zip(
             PUSH_CATEGORIES,
             ("_build_schedule", "_build_subscribers",
              "_build_dingtalk_subscribers", "_build_format"),
@@ -5994,14 +6172,14 @@ class DashboardPushPage(DashboardSettingsPage):
         entries = [
             {
                 "type": "title",
-                "label": "邮件接收账户",
-                "note": "禁用的账户不会收到邮件",
+                "label": "收件",
+                "note": "哪些邮箱会收到推送",
             },
             list_spec,
             {
                 "type": "title",
-                "label": "邮件发件服务",
-                "note": "配置并检测 SMTP 发件服务",
+                "label": "发件",
+                "note": "配置 SMTP 发件服务",
             },
             {
                 "type": "actions",
@@ -6016,7 +6194,7 @@ class DashboardPushPage(DashboardSettingsPage):
         self._render_schema(page, entries)
         self.subscriber_list = list_spec["widget"]
         self.send_push_button = self._add_push_footer_action(
-            1, "发送邮件", self._show_send_push_confirm, ACCENT
+            1, "推送作业", self._show_send_push_confirm, ACCENT
         )
         self._update_send_push_button()
         return page
@@ -6047,9 +6225,9 @@ class DashboardPushPage(DashboardSettingsPage):
         )
         if dingtalk_button is not None:
             dingtalk_button.setEnabled(has_dingtalk and not self._push_in_progress)
-        test_button = getattr(self, "test_dingtalk_button", None)
-        if test_button is not None:
-            test_button.setEnabled(
+        message_button = getattr(self, "dingtalk_message_button", None)
+        if message_button is not None:
+            message_button.setEnabled(
                 has_dingtalk
                 and not self._push_in_progress
             )
@@ -6059,7 +6237,7 @@ class DashboardPushPage(DashboardSettingsPage):
             return
         self.dashboard.show_confirmation_menu(
             self.send_push_button,
-            "\u00a0\u00a0确定发送邮件",
+            "\u00a0\u00a0确定推送作业（邮件）",
             self._send_push_now,
             icon="\uE73E",
         )
@@ -6086,7 +6264,7 @@ class DashboardPushPage(DashboardSettingsPage):
             return
         self._start_push_worker("dingtalk", recipients)
 
-    def _start_push_worker(self, channel, recipients, test=False):
+    def _start_push_worker(self, channel, recipients, manual=False, text=None):
         settings = dict(self.push_settings)
         settings["source"] = dict(self.push_settings.get("source", {}))
         settings["subscribers"] = list(self.push_settings.get("subscribers", []))
@@ -6095,7 +6273,7 @@ class DashboardPushPage(DashboardSettingsPage):
         )
         self._push_in_progress = True
         self._update_send_push_button()
-        status = "正在发送测试消息…" if test else (
+        status = (
             "正在发送邮件…" if channel == "email" else "正在发送钉钉消息…"
         )
         self.status.setText(status)
@@ -6107,10 +6285,10 @@ class DashboardPushPage(DashboardSettingsPage):
                     result = (channel, True, send_push(
                         settings, recipients=recipients
                     ), [])
-                elif test:
-                    from subscriptionService import send_dingtalk_test
-                    send_dingtalk_test(recipients[0])
-                    result = ("dingtalk_test", True, 1, [])
+                elif manual:
+                    from subscriptionService import send_dingtalk_message
+                    send_dingtalk_message(recipients[0], text)
+                    result = ("dingtalk_manual", True, 1, [])
                 else:
                     from subscriptionService import send_dingtalk
                     outcome = send_dingtalk(settings, recipients=recipients)
@@ -6120,7 +6298,7 @@ class DashboardPushPage(DashboardSettingsPage):
                     )
             except Exception as error:
                 result = (
-                    "dingtalk_test" if test else channel,
+                    "dingtalk_manual" if manual else channel,
                     False, 0, [str(error)],
                 )
             self._emit_worker_signal("push_finished", result)
@@ -6131,7 +6309,7 @@ class DashboardPushPage(DashboardSettingsPage):
         channel, succeeded, count, errors = result
         self._push_in_progress = False
         self._update_send_push_button()
-        if count and channel != "dingtalk_test":
+        if count and channel != "dingtalk_manual":
             try:
                 update_stats(
                     APPLICATION_DIR,
@@ -6143,10 +6321,10 @@ class DashboardPushPage(DashboardSettingsPage):
                 pass
         if channel == "email" and succeeded:
             self.status.setText("邮件已发送至 {} 个订阅账户".format(count))
-        elif channel == "dingtalk_test" and succeeded:
-            self.status.setText("钉钉测试消息已发送")
+        elif channel == "dingtalk_manual" and succeeded:
+            self.status.setText("钉钉消息已发送")
         elif channel == "dingtalk" and not errors:
-            self.status.setText("钉钉消息已发送至 {} 个群".format(count))
+            self.status.setText("钉钉消息已发送至 {} 个接收群组".format(count))
         elif count and errors:
             self.status.setText(
                 "{} 个目标发送成功，{} 个失败：{}".format(
@@ -6274,7 +6452,7 @@ class DashboardPushPage(DashboardSettingsPage):
             },
         ]
         self.dashboard.show_top_level_popup(
-            "编辑订阅账户" if editing else "添加订阅账户",
+            "编辑收件邮箱" if editing else "添加收件邮箱",
             entries=entries,
         )
         sync_custom_row()
@@ -6299,7 +6477,7 @@ class DashboardPushPage(DashboardSettingsPage):
             button = self.subscriber_list
         self.dashboard.show_confirmation_menu(
             button,
-            "\u00a0\u00a0确定移除订阅账户",
+            "\u00a0\u00a0确定移除收件邮箱",
             lambda: self._confirm_remove_subscriber(index),
             icon="\uE73E",
         )
@@ -6357,12 +6535,12 @@ class DashboardPushPage(DashboardSettingsPage):
             "selection": "single",
             "key": "webhook",
             "add_entry": True,
-            "add_title": "添加群机器人",
+            "add_title": "添加接收群组",
             "add_icon": "\uE710",
             "add_callback": lambda: self._open_dingtalk_editor(),
             "icon": {
                 "field": "enabled",
-                "enabled": "\uE715",
+                "enabled": "\uE902",
                 "disabled": "\uEA39",
             },
             "reorder_callback": self._reorder_dingtalk_cards,
@@ -6391,7 +6569,7 @@ class DashboardPushPage(DashboardSettingsPage):
                     "menu_only": True,
                 },
             ]},
-            "empty_text": "暂无钉钉订阅",
+            "empty_text": "暂无接收群组",
             "item": {"title": "name"},
         }
         list_spec = {
@@ -6403,14 +6581,14 @@ class DashboardPushPage(DashboardSettingsPage):
         self._render_schema(page, [
             {
                 "type": "title",
-                "label": "钉钉群机器人",
-                "note": "每个订阅对应一个钉钉群自定义机器人 Webhook",
+                "label": "接收群组",
+                "note": "通过哪些 Webhook 推送到群组",
             },
             list_spec,
         ])
         self.dingtalk_list = list_spec["widget"]
-        self.test_dingtalk_button = self._add_push_footer_action(
-            2, "发送测试消息", self._test_dingtalk_connection
+        self.dingtalk_message_button = self._add_push_footer_action(
+            2, "发送消息", self._open_dingtalk_message_popup
         )
         self.send_dingtalk_button = self._add_push_footer_action(
             2, "发送钉钉", self._show_send_dingtalk_confirm, ACCENT
@@ -6451,7 +6629,7 @@ class DashboardPushPage(DashboardSettingsPage):
             }
             if not subscriber["name"]:
                 self.dashboard.show_message_popup(
-                    "信息不完整", "请填写钉钉群名称"
+                    "信息不完整", "请填写接收群组名称"
                 )
                 return
             try:
@@ -6466,7 +6644,7 @@ class DashboardPushPage(DashboardSettingsPage):
                     continue
                 if existing.get("webhook", "").casefold() == subscriber["webhook"].casefold():
                     self.dashboard.show_message_popup(
-                        "订阅已存在", "该钉钉 Webhook 已添加"
+                        "接收群组已存在", "该自定义机器人 Webhook 已添加"
                     )
                     return
             subscribers = self.push_settings.setdefault(
@@ -6480,7 +6658,7 @@ class DashboardPushPage(DashboardSettingsPage):
                 self.dingtalk_list.set_data(subscribers)
                 self._update_send_push_button()
                 self.status.setText(
-                    "已{}钉钉订阅：{}".format(
+                    "已{}接收群组：{}".format(
                         "编辑" if editing else "添加", subscriber["name"]
                     )
                 )
@@ -6491,11 +6669,11 @@ class DashboardPushPage(DashboardSettingsPage):
                 subscribers.pop()
 
         self.dashboard.show_top_level_popup(
-            "编辑钉钉订阅" if editing else "添加钉钉订阅",
-            description="Webhook 和加签密钥会加密保存在本机配置中",
+            "编辑接收群组" if editing else "添加接收群组",
+            description="自定义机器人 Webhook 和加签密钥会加密保存在本机配置中",
             entries=[
-                {"type": "item", "label": "钉钉群名称", "control": name},
-                {"type": "item", "label": "机器人 Webhook", "control": webhook},
+                {"type": "item", "label": "接收群组名称", "control": name},
+                {"type": "item", "label": "自定义机器人 Webhook", "control": webhook},
                 {"type": "item", "label": "加签密钥（可选）", "control": secret},
                 {
                     "type": "actions",
@@ -6531,7 +6709,7 @@ class DashboardPushPage(DashboardSettingsPage):
             return
         self.dashboard.show_confirmation_menu(
             button or self.dingtalk_list,
-            "\u00a0\u00a0确定移除钉钉订阅",
+            "\u00a0\u00a0确定移除接收群组",
             lambda: self._confirm_remove_dingtalk_subscriber(index),
             icon="\uE73E",
         )
@@ -6582,16 +6760,51 @@ class DashboardPushPage(DashboardSettingsPage):
             icon="\uE73E",
         )
 
-    def _test_dingtalk_connection(self):
+    def _open_dingtalk_message_popup(self):
+        if self._push_in_progress:
+            return
         subscriber = self.dingtalk_list.selected_data()
         if subscriber is None:
             self.dashboard.show_message_popup(
-                "尚未选择钉钉订阅", "请选择一个钉钉群后发送测试消息"
+                "尚未选择接收群组", "请先选择一个接收群组"
             )
             return
-        if self._push_in_progress:
-            return
-        self._start_push_worker("dingtalk", [dict(subscriber)], test=True)
+        message = self._configure_component(LongTextEdit(), track=False)
+
+        def commit():
+            text = message.toPlainText().strip()
+            if not text:
+                self.dashboard.show_message_popup(
+                    "消息为空", "请输入要发送的消息内容"
+                )
+                return
+            self.dashboard.close_popup_page()
+            self._start_push_worker(
+                "dingtalk", [dict(subscriber)], manual=True, text=text
+            )
+
+        self.dashboard.show_top_level_popup(
+            "发送钉钉消息",
+            description="消息将以 Markdown 格式发送至所选的接收群组",
+            entries=[
+                {
+                    "type": "item",
+                    "label": "消息内容",
+                    "control": message,
+                    "full_width": True,
+                },
+                {
+                    "type": "actions",
+                    "buttons": [
+                        {
+                            "label": "取消",
+                            "callback": self.dashboard.close_popup_page,
+                        },
+                        {"label": "发送", "callback": commit, "color": ACCENT},
+                    ],
+                },
+            ],
+        )
 
     def _build_schedule(self):
         page, content = self._new_category()
@@ -6623,33 +6836,32 @@ class DashboardPushPage(DashboardSettingsPage):
             {
                 "type": "title",
                 "label": "推送计划",
-                "note": "每日在指定时间向所选渠道中的已启用订阅发送作业；"
-                        "仅在 Homework Manager 运行时执行",
+                "note": "每日在指定时间向所选渠道中的已启用订阅发送作业",
                 "children": [
                     {
                         "type": "item",
-                        "label": "启用每日定时推送",
+                        "label": "启用定时推送",
                         "control": self.schedule_enabled,
                     },
                     {
                         "type": "item",
-                        "label": "定时发送邮件",
+                        "label": "定时邮件",
                         "control": self.schedule_email_enabled,
                     },
                     {
                         "type": "item",
-                        "label": "定时发送钉钉",
+                        "label": "定时钉钉",
                         "control": self.schedule_dingtalk_enabled,
                     },
                     {
                         "type": "item",
-                        "label": "发送成功通知",
+                        "label": "发送成功后通知",
                         "control": self.schedule_notification,
                     },
                     {
                         "type": "item",
-                        "label": "时间（HH:MM:SS）",
-                        "note": "例如 18:30:00",
+                        "label": "定时",
+                        "note": "时间格式为 HH:MM:SS，例如：18:30:00",
                         "control": self.schedule_time,
                     },
                 ],
@@ -6934,9 +7146,28 @@ class DashboardPushPage(DashboardSettingsPage):
                     },
                 ],
             },
+            {
+                "type": "link",
+                "label": "更改学校与班级",
+                "mode": "goto",
+                "action": self._open_custom_info_settings,
+            },
         ]
         self._render_schema(page, entries)
         return page
+
+    def _open_custom_info_settings(self):
+        index = next(
+            (
+                position for position, category in enumerate(
+                    DashboardSettingsPage.CATEGORY_DEFINITIONS
+                )
+                if category["display_name"] == "信息"
+            ),
+            0,
+        )
+        # 先选中目标分类再切换页面，保证转场截取的是目标分类
+        self.dashboard._show_settings(index)
 
     def _save_format(self):
         from subscriptionService import DEFAULTS
@@ -6994,7 +7225,7 @@ class DashboardPushPage(DashboardSettingsPage):
                         not isinstance(subscriber, dict)
                         for subscriber in dingtalk_subscribers
                     ):
-                        raise ValueError("每个钉钉订阅必须是 JSON 对象")
+                        raise ValueError("每个接收群组必须是 JSON 对象")
                     original_source = original_data.get("source", {})
                     original_password = (
                         original_source.get("password", "")
@@ -7052,7 +7283,7 @@ class DashboardPushPage(DashboardSettingsPage):
                             elif value.startswith("dpapi:"):
                                 raise ValueError(
                                     "修改钉钉凭据时请填写明文，"
-                                    "或保留原密文并在钉钉订阅页面更新"
+                                    "或保留原密文并在接收群组页面更新"
                                 )
                     if "schedule_channels" in document and not isinstance(
                         document["schedule_channels"], list
@@ -7224,7 +7455,7 @@ class DashboardPushPage(DashboardSettingsPage):
                 "glyph": glyph,
                 "target": ("push", index, None),
             }
-            for index, (title, description, glyph, _detail)
+            for index, (title, description, glyph)
             in enumerate(self.PUSH_CATEGORIES)
         ]
 
@@ -7316,7 +7547,7 @@ class DashboardDataPage(DashboardSettingsPage):
             "settings": "更改设置次数：{} 次".format(
                 stats.get("settings_saved_count", 0)
             ),
-            "push": "推送总数：{} 次成功推送，共 {} 封邮件、{} 个钉钉群".format(
+            "push": "推送总数：{} 次成功推送，共 {} 封邮件、{} 个接收群组".format(
                 stats.get("push_count", 0),
                 stats.get("push_email_count", 0),
                 stats.get("push_dingtalk_count", 0),
@@ -7670,6 +7901,7 @@ class DashboardAppPage(DashboardSettingsPage):
                 "note": "适用于信息化教学的简单作业显示工具",
                 "children": [
                     {"type": "text", "text": "版本 {}".format(APP_VERSION)},
+                    {"type": "text", "text": "Build {}".format(APP_BUILD)},
                     {
                         "type": "link",
                         "label": "在 GitHub 上查看项目",
@@ -8142,8 +8374,9 @@ class CloseSnapshot(QWidget):
 
 
 class FluentDashboard(QMainWindow):
-    def __init__(self):
+    def __init__(self, initial_page=None):
         super().__init__()
+        self._initial_page = initial_page if initial_page == "assignment" else None
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("fluentDashboard")
         self.setWindowTitle(WINDOW_TITLE)
@@ -8153,6 +8386,9 @@ class FluentDashboard(QMainWindow):
             | Qt.WindowType.WindowSystemMenuHint
             | Qt.WindowType.WindowMinMaxButtonsHint
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._native_backdrop_enabled = False
+        self._backdrop_configured = False
         self._shutdown_event = None
         self._shutdown_bridge = ShutdownBridge(self)
         self._shutdown_bridge.requested.connect(self.close)
@@ -8166,6 +8402,12 @@ class FluentDashboard(QMainWindow):
         self._popup_layer = None
         self._cards = []
         self._page_history = []
+        self._lazy_build_pending = False
+        self._home_initialized = False
+        self._active_page = None
+        self._sidebar_collapsed = False
+        self._sidebar_transitioning = False
+        self._page_reveal_callback = None
         self._scale = compute_ui_scale(_target_screen())
         self._screen_hooked = False
         self._build_ui()
@@ -8174,6 +8416,19 @@ class FluentDashboard(QMainWindow):
         self._input_lock_timer.setSingleShot(True)
         self._input_lock_timer.timeout.connect(self._input_guard.hide)
         self._click_debouncer = _ClickDebouncer(QApplication.instance())
+        initial_page_attribute = {
+            "assignment": "_assignment_page",
+        }.get(self._initial_page)
+        if initial_page_attribute is not None:
+            page = self._ensure_page(initial_page_attribute)
+            self._active_page = page
+            self._shared_sidebar.category_nav_stack.setCurrentWidget(
+                page.category_nav_scroll
+            )
+            self._shared_sidebar.group_label.setText(page.SIDEBAR_GROUP_LABEL)
+            self._page_stack.setCurrentWidget(page)
+            self._stack.setCurrentWidget(self._page_shell)
+            self._page_preparers[initial_page_attribute]()
         self._apply_scale(self._scale)
 
     def _build_ui(self):
@@ -8184,6 +8439,7 @@ class FluentDashboard(QMainWindow):
         shell_layout.setSpacing(0)
 
         self._stack = QStackedWidget()
+        self._stack.setObjectName("dashboardStack")
         shell_layout.addWidget(self._stack)
 
         central = QWidget()
@@ -8196,9 +8452,120 @@ class FluentDashboard(QMainWindow):
         enable_touch_scrolling(scroll_area)
         scroll_area.setWidget(central)
         self._stack.addWidget(scroll_area)
+        self._home_scroll_area = scroll_area
+        self._home_central = central
+
+        self._page_shell = QWidget()
+        self._page_shell.setObjectName("dashboardPageShell")
+        page_shell_layout = QHBoxLayout(self._page_shell)
+        page_shell_layout.setContentsMargins(0, 0, 0, 0)
+        page_shell_layout.setSpacing(0)
+        self._shared_sidebar = build_shared_dashboard_sidebar(self)
+        page_shell_layout.addWidget(self._shared_sidebar)
+        self._page_stack = QStackedWidget()
+        self._page_stack.setObjectName("dashboardContentStack")
+        page_shell_layout.addWidget(self._page_stack, 1)
+        self._stack.addWidget(self._page_shell)
+
+        self._loading_page = QWidget()
+        self._loading_page.setObjectName("dashboardLoadingPage")
+        self._loading_page.setAttribute(
+            Qt.WidgetAttribute.WA_StyledBackground, True
+        )
+        loading_layout = QVBoxLayout(self._loading_page)
+        loading_layout.setContentsMargins(0, 0, 0, 0)
+        loading_layout.setSpacing(0)
+        self._loading_header = QWidget()
+        self._loading_header.setObjectName("dashboardLoadingHeader")
+        self._loading_header.setFixedHeight(170)
+        loading_layout.addWidget(self._loading_header)
+        loading_body = QWidget()
+        loading_body.setObjectName("dashboardLoadingBody")
+        self._loading_body_layout = QVBoxLayout(loading_body)
+        self._loading_body_layout.setContentsMargins(30, 12, 30, 28)
+        self._loading_body_layout.setSpacing(18)
+        self._loading_rows = []
+        for _ in range(3):
+            row = QFrame()
+            row.setObjectName("dashboardLoadingRow")
+            row.setFixedHeight(74)
+            self._loading_body_layout.addWidget(row)
+            self._loading_rows.append(row)
+        self._loading_body_layout.addStretch(1)
+        loading_layout.addWidget(loading_body, 1)
+        self._page_stack.addWidget(self._loading_page)
         self.setCentralWidget(shell)
         self._content = central
 
+        features = (
+            ("设置", "屏幕浮窗、作业样式、自定义信息、程序", "\uE713", "internal_settings"),
+            ("推送", "邮件订阅、钉钉接收群组、定时推送和邮件服务", "\uE724", "internal_push"),
+            ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
+            ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
+            ("数据", "使用统计、备份管理", "\uE9D9", "internal_data"),
+            ("应用", "关于、更新", "\uE946", "internal_app"),
+        )
+        self._home_features = features
+        self._feature_search_entries = [
+            {
+                "title": title,
+                "description": description,
+                "glyph": glyph,
+                "target": ("component", component),
+            }
+            for title, description, glyph, component in features
+        ]
+        self._feature_search_entries.insert(
+            0,
+            {
+                "title": "主页",
+                "description": "现代仪表盘功能入口",
+                "glyph": "\uE80F",
+                "target": ("home",),
+            },
+        )
+
+        self._page_factories = {
+            "_settings_page": DashboardSettingsPage,
+            "_assignment_page": DashboardAssignmentPage,
+            "_push_page": DashboardPushPage,
+            "_data_page": DashboardDataPage,
+            "_app_page": DashboardAppPage,
+        }
+        self._page_preparers = {
+            "_settings_page": self._prepare_settings_page,
+            "_assignment_page": self._prepare_assignment_page,
+            "_push_page": self._prepare_push_page,
+            "_data_page": self._prepare_data_page,
+            "_app_page": self._prepare_app_page,
+        }
+
+        if self._initial_page is None:
+            self._build_home_page()
+
+        search_sources = [self._shared_sidebar.search]
+        if self._home_initialized:
+            search_sources.append(self.search)
+        self._global_search = GlobalSearchController(self, search_sources)
+        self._reveal_overlay = PageRevealOverlay(self._stack)
+        self._reveal_animation = QPropertyAnimation(
+            self._reveal_overlay, b"revealScale", self
+        )
+        self._reveal_animation.setDuration(180)
+        self._reveal_animation.finished.connect(self._finish_reveal)
+        self._reveal_fade = QPropertyAnimation(
+            self._reveal_overlay, b"revealOpacity", self
+        )
+        self._reveal_fade.setDuration(50)
+        self._reveal_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._title_bar = TitleBar(self, self._stack)
+        self._position_title_bar()
+        self._resize_handler = WindowResizeHandler(self, shell)
+        QApplication.instance().installEventFilter(self._global_search)
+
+    def _build_home_page(self):
+        central = self._home_central
+        scroll_area = self._home_scroll_area
         page = QVBoxLayout(central)
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(0)
@@ -8239,33 +8606,7 @@ class FluentDashboard(QMainWindow):
         page.addItem(self._search_gap)
 
         self._flow = FlowLayout()
-        features = (
-            ("设置", "屏幕浮窗、作业样式、自定义信息、程序", "\uE713", "internal_settings"),
-            ("推送", "邮件订阅、钉钉订阅、定时推送和邮件服务", "\uE724", "internal_push"),
-            ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
-            ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
-            ("数据", "使用统计、备份管理", "\uE9D9", "internal_data"),
-            ("应用", "关于、更新", "\uE946", "internal_app"),
-        )
-        self._feature_search_entries = [
-            {
-                "title": title,
-                "description": description,
-                "glyph": glyph,
-                "target": ("component", component),
-            }
-            for title, description, glyph, component in features
-        ]
-        self._feature_search_entries.insert(
-            0,
-            {
-                "title": "主页",
-                "description": "现代仪表盘功能入口",
-                "glyph": "\uE80F",
-                "target": ("home",),
-            },
-        )
-        for title, description, glyph, component in features:
+        for title, description, glyph, component in self._home_features:
             card = FeatureCard(title, description, glyph)
             card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
             self._cards.append((card, title, description))
@@ -8283,31 +8624,15 @@ class FluentDashboard(QMainWindow):
         self.home_exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_exit_button.clicked.connect(self._show_home_exit_popup)
         self.home_exit_button.raise_()
+        self._home_initialized = True
+        if hasattr(self, "_global_search"):
+            self._global_search.register_source(self.search)
 
-        # 页面按需构建：首屏只创建首页，减少启动时的窗口构建与缩放耗时
-        self._page_factories = {
-            "_settings_page": DashboardSettingsPage,
-            "_assignment_page": DashboardAssignmentPage,
-            "_push_page": DashboardPushPage,
-            "_data_page": DashboardDataPage,
-            "_app_page": DashboardAppPage,
-        }
-        self._global_search = GlobalSearchController(self, (self.search,))
-        self._reveal_overlay = PageRevealOverlay(self._stack)
-        self._reveal_animation = QPropertyAnimation(
-            self._reveal_overlay, b"revealScale", self
-        )
-        self._reveal_animation.setDuration(180)
-        self._reveal_animation.finished.connect(self._finish_reveal)
-        self._reveal_fade = QPropertyAnimation(
-            self._reveal_overlay, b"revealOpacity", self
-        )
-        self._reveal_fade.setDuration(50)
-        self._reveal_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
-        self._title_bar = TitleBar(self, self._stack)
-        self._position_title_bar()
-        self._resize_handler = WindowResizeHandler(self, shell)
-        QApplication.instance().installEventFilter(self._global_search)
+    def _ensure_home_page(self):
+        if self._home_initialized:
+            return
+        self._build_home_page()
+        self._apply_scale(self._scale)
 
     def _ensure_page(self, attribute):
         """首次进入时构建页面，避免拖慢窗口启动"""
@@ -8315,11 +8640,11 @@ class FluentDashboard(QMainWindow):
         if page is not None:
             return page
         page = self._page_factories[attribute](self)
-        self._stack.addWidget(page)
+        self._page_stack.addWidget(page)
         setattr(self, attribute, page)
         if abs(page._scale - self._scale) >= 0.01:
             page.apply_scale(self._scale)
-        page.setGeometry(self._stack.rect())
+        page.setGeometry(self._page_stack.rect())
         if page.layout() is not None:
             page.layout().activate()
         page.apply_sidebar_width(self._stack.width())
@@ -8345,6 +8670,62 @@ class FluentDashboard(QMainWindow):
         )
         self.home_exit_button.raise_()
 
+    def _toggle_sidebar(self):
+        if self._active_page is not None:
+            self._active_page._toggle_sidebar()
+
+    def _apply_shared_sidebar_width(self):
+        if self._active_page is not None:
+            self._active_page.apply_sidebar_width(self._stack.width())
+            return
+        if self._sidebar_collapsed:
+            width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+            self._shared_sidebar.setFixedWidth(width)
+            self._shared_sidebar.home_button.setFixedSize(width, width)
+            self._shared_sidebar.sidebar_toggle.setFixedSize(width, width)
+            return
+        self._shared_sidebar.setFixedWidth(
+            max(
+                210,
+                min(round(330 * self._scale), round(self._stack.width() * 0.36)),
+            )
+        )
+
+    def _apply_shared_sidebar_scale(self, scale):
+        sidebar = self._shared_sidebar
+        sidebar.layout().setContentsMargins(
+            0, round(10 * scale), 0, round(14 * scale)
+        )
+        sidebar._sidebar_top_gap.changeSize(
+            0, round(24 * scale),
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        sidebar.search.set_border_width(sidebar.search.BORDER_WIDTH * scale)
+        sidebar.search.configure_responsive(scale)
+        sidebar.search_container.layout().setContentsMargins(
+            round(16 * scale), round(8 * scale),
+            round(14 * scale), round(8 * scale)
+        )
+        sidebar.group_container.layout().setContentsMargins(
+            round(16 * scale), 0, round(14 * scale), 0
+        )
+        for button in (sidebar.home_button, sidebar.sidebar_toggle):
+            button.setMinimumWidth(0)
+            button.setMaximumWidth(16777215)
+            button.setMinimumSize(0, round(48 * scale))
+            button.setMaximumHeight(16777215)
+        icon_size = max(14, round(22 * scale))
+        sidebar.sidebar_toggle.setIcon(
+            _font_glyph_icon("\uE700", "#25252a", icon_size)
+        )
+        sidebar.sidebar_toggle.setIconSize(QSize(icon_size, icon_size))
+        sidebar.home_button.setIcon(
+            _font_glyph_icon("\uE80F", "#25252a", icon_size)
+        )
+        sidebar.home_button.setIconSize(QSize(icon_size, icon_size))
+        sidebar.layout().invalidate()
+        sidebar.layout().activate()
+
     def _show_home_exit_popup(self):
         menu = self._new_action_menu()
         menu.addAction(
@@ -8369,46 +8750,67 @@ class FluentDashboard(QMainWindow):
         self._apply_style()
         self._title_bar.apply_scale(scale)
         self._position_title_bar()
+        self._apply_shared_sidebar_scale(scale)
+        for row in self._shared_sidebar._skeleton_rows:
+            row.setFixedHeight(max(30, round(40 * scale)))
+        self._loading_header.setFixedHeight(max(120, round(170 * scale)))
+        self._loading_body_layout.setContentsMargins(
+            round(30 * scale),
+            round(12 * scale),
+            round(30 * scale),
+            round(28 * scale),
+        )
+        self._loading_body_layout.setSpacing(round(18 * scale))
+        for row in self._loading_rows:
+            row.setFixedHeight(max(48, round(74 * scale)))
 
         margin_x = max(12, round(36 * scale))
         margin_top = max(10, round(24 * scale)) + self._title_bar.height()
         margin_bottom = max(10, round(26 * scale))
-        self._page.setContentsMargins(margin_x, margin_top, margin_x, margin_bottom)
+        if self._home_initialized:
+            self._page.setContentsMargins(
+                margin_x, margin_top, margin_x, margin_bottom
+            )
 
-        line_height = self._base_line_height()
-        self._title_gap.changeSize(
-            0, line_height * 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-        )
-        self._search_gap.changeSize(
-            0, line_height * 3, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-        )
-        self._page.invalidate()
+            line_height = self._base_line_height()
+            self._title_gap.changeSize(
+                0, line_height * 2,
+                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            self._search_gap.changeSize(
+                0, line_height * 3,
+                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            self._page.invalidate()
 
-        self._flow.setSpacing(max(4, round(14 * scale)))
-        self._flow.invalidate()
-        for card, _title, _description in self._cards:
-            card.apply_scale(scale)
+            self._flow.setSpacing(max(4, round(14 * scale)))
+            self._flow.invalidate()
+            for card, _title, _description in self._cards:
+                card.apply_scale(scale)
 
-        exit_icon_size = max(16, round(18 * scale))
-        exit_button_size = max(32, round(40 * scale))
-        self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
-        self.home_exit_button.setIcon(
-            _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
-        )
-        self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
-        exit_font = QFont(self.font())
-        exit_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        exit_font.setPixelSize(max(9, round(14 * scale)))
-        self.home_exit_button.setFont(exit_font)
-        self._position_home_exit()
+            exit_icon_size = max(16, round(18 * scale))
+            exit_button_size = max(32, round(40 * scale))
+            self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
+            self.home_exit_button.setIcon(
+                _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
+            )
+            self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
+            exit_font = QFont(self.font())
+            exit_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+            exit_font.setPixelSize(max(9, round(14 * scale)))
+            self.home_exit_button.setFont(exit_font)
+            self._position_home_exit()
 
         for attribute in self._page_factories:
             page = getattr(self, attribute, None)
             if page is not None:
                 page.apply_scale(scale)
+        if self._active_page is None:
+            self._apply_shared_sidebar_width()
         if hasattr(self, "_settings_page"):
             self._sync_settings_titlebar()
-        self.search.set_border_width(self.search.BORDER_WIDTH * scale)
+        if self._home_initialized:
+            self.search.set_border_width(self.search.BORDER_WIDTH * scale)
         self._resize_search()
         self._global_search.refresh()
         self._apply_window_limits(scale)
@@ -8425,13 +8827,27 @@ class FluentDashboard(QMainWindow):
         self.setStyleSheet(
             f"""
             QWidget#windowShell {{
-                background: #315E7D;
+                background: transparent;
             }}
             QWidget#central {{
                 background: #ffffff;
                 color: #242328;
                 font-family: "Segoe UI", "Microsoft YaHei UI";
                 font-size: {base_size}px;
+            }}
+            QWidget#dashboardPageShell,
+            QStackedWidget#dashboardStack {{
+                background: transparent;
+            }}
+            QWidget#dashboardLoadingPage,
+            QWidget#dashboardLoadingHeader,
+            QWidget#dashboardLoadingBody {{
+                background: #ffffff;
+            }}
+            QFrame#dashboardLoadingRow {{
+                background: #f0f2f4;
+                border: none;
+                border-radius: 0px;
             }}
             QScrollArea#contentScroll {{
                 background: #ffffff;
@@ -8523,19 +8939,30 @@ class FluentDashboard(QMainWindow):
             }}
             """
         )
+        self._shared_sidebar.setStyleSheet(
+            standard_dashboard_page_chrome_style(
+                scale, search_pad_left, search_pad_right
+            )
+        )
 
     def _resize_search(self):
-        self.search.ensurePolished()
-        height = self.search.fontMetrics().height() + round(12 * self._scale)
-        self.search.configure_responsive(self._scale)
-        home_available_width = max(1, self.search.parentWidget().width())
-        self.search.setFixedWidth(
-            min(round(SearchLineEdit.MAX_WIDTH * self._scale), home_available_width)
+        if self._home_initialized:
+            self.search.ensurePolished()
+            height = self.search.fontMetrics().height() + round(12 * self._scale)
+            self.search.configure_responsive(self._scale)
+            home_available_width = max(1, self.search.parentWidget().width())
+            self.search.setFixedWidth(
+                min(
+                    round(SearchLineEdit.MAX_WIDTH * self._scale),
+                    home_available_width,
+                )
+            )
+        self._shared_sidebar.search.ensurePolished()
+        height = (
+            self._shared_sidebar.search.fontMetrics().height()
+            + round(12 * self._scale)
         )
-        for attribute in self._page_factories:
-            page = getattr(self, attribute, None)
-            if page is not None:
-                page.search.configure_responsive(self._scale)
+        self._shared_sidebar.search.configure_responsive(self._scale)
         if hasattr(self, "_settings_page"):
             for control in self._settings_page._controls.values():
                 if isinstance(control, (SettingsComboBox, SettingsLineEdit)):
@@ -8560,12 +8987,8 @@ class FluentDashboard(QMainWindow):
             self._input_guard.setGeometry(self.rect())
         if self._popup_layer is not None:
             self._popup_layer._position_contents()
-        if hasattr(self, "_settings_page"):
-            for attribute in self._page_factories:
-                page = getattr(self, attribute, None)
-                if page is not None:
-                    page.apply_sidebar_width(self._stack.width())
-            self._resize_search()
+        self._apply_shared_sidebar_width()
+        self._resize_search()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -8576,10 +8999,38 @@ class FluentDashboard(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._configure_acrylic_backdrop()
         handle = self.windowHandle()
         if handle is not None and not self._screen_hooked:
             handle.screenChanged.connect(self._on_screen_changed)
             self._screen_hooked = True
+
+    def _configure_acrylic_backdrop(self):
+        if self._backdrop_configured:
+            return
+        self._backdrop_configured = True
+        if sys.platform == "win32":
+            try:
+                dwmapi = ctypes.WinDLL("dwmapi")
+                set_attribute = dwmapi.DwmSetWindowAttribute
+                set_attribute.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_uint,
+                    ctypes.c_void_p,
+                    ctypes.c_uint,
+                ]
+                set_attribute.restype = ctypes.c_long
+                backdrop_type = ctypes.c_int(3)
+                # DWMWA_SYSTEMBACKDROP_TYPE=38, DWMSBT_TRANSIENTWINDOW=3
+                result = set_attribute(
+                    ctypes.c_void_p(int(self.winId())),
+                    38,
+                    ctypes.byref(backdrop_type),
+                    ctypes.sizeof(backdrop_type),
+                )
+                self._native_backdrop_enabled = result == 0
+            except (AttributeError, OSError, TypeError, ValueError):
+                self._native_backdrop_enabled = False
 
     def _on_screen_changed(self, screen):
         if screen is None:
@@ -8633,6 +9084,8 @@ class FluentDashboard(QMainWindow):
         return entries
 
     def _activate_search_entry(self, entry):
+        if self._lazy_build_pending:
+            return
         target = entry["target"]
         kind = target[0]
         if kind == "home":
@@ -8640,34 +9093,30 @@ class FluentDashboard(QMainWindow):
         elif kind == "component":
             self._open_component(target[1])
         elif kind == "settings":
-            self._show_settings()
-            self._settings_page.show_search_result(target[1], target[2])
+            self._show_settings(target[1], target[2])
         elif kind == "push":
-            self._show_push()
-            self._push_page._select_category(target[1], record=False)
+            self._show_push(target[1])
         elif kind == "assignment":
-            self._show_assignment()
-            self._assignment_page._select_category(target[1], record=False)
+            self._show_assignment(target[1])
         elif kind == "data":
-            self._show_data()
-            self._data_page._select_category(target[1], record=False)
+            self._show_data(target[1])
         elif kind == "app":
-            self._show_app()
-            self._app_page._select_category(target[1], record=False)
+            self._show_app(target[1])
 
     def _current_view(self):
         """返回当前视图标识，供导航历史使用"""
-        widget = self._stack.currentWidget()
-        if widget is getattr(self, "_settings_page", None):
-            return ("settings", widget.category_stack.currentIndex())
-        if widget is getattr(self, "_assignment_page", None):
-            return ("assignment", widget.category_stack.currentIndex())
-        if widget is getattr(self, "_push_page", None):
-            return ("push", widget.category_stack.currentIndex())
-        if widget is getattr(self, "_data_page", None):
-            return ("data", widget.category_stack.currentIndex())
-        if widget is getattr(self, "_app_page", None):
-            return ("app", widget.category_stack.currentIndex())
+        widget = self._active_page
+        if widget is not None:
+            if widget is getattr(self, "_settings_page", None):
+                return ("settings", widget.category_stack.currentIndex())
+            if widget is getattr(self, "_assignment_page", None):
+                return ("assignment", widget.category_stack.currentIndex())
+            if widget is getattr(self, "_push_page", None):
+                return ("push", widget.category_stack.currentIndex())
+            if widget is getattr(self, "_data_page", None):
+                return ("data", widget.category_stack.currentIndex())
+            if widget is getattr(self, "_app_page", None):
+                return ("app", widget.category_stack.currentIndex())
         return ("home",)
 
     def _remember_view(self):
@@ -8678,6 +9127,8 @@ class FluentDashboard(QMainWindow):
 
     def _navigate_back(self):
         """返回到上一页（刚刚浏览的页面），历史为空时回到主页"""
+        if self._lazy_build_pending:
+            return
         current = self._current_view()
         target = None
         while self._page_history:
@@ -8690,7 +9141,7 @@ class FluentDashboard(QMainWindow):
             return
         if target[0] == "settings":
             self._settings_page._select_category(target[1], record=False)
-            if self._stack.currentWidget() is not self._settings_page:
+            if self._active_page is not self._settings_page:
                 self._switch_page(
                     self._settings_page,
                     entering=False,
@@ -8699,7 +9150,7 @@ class FluentDashboard(QMainWindow):
             return
         if target[0] == "assignment":
             self._assignment_page._select_category(target[1], record=False)
-            if self._stack.currentWidget() is not self._assignment_page:
+            if self._active_page is not self._assignment_page:
                 self._switch_page(
                     self._assignment_page,
                     entering=False,
@@ -8708,7 +9159,7 @@ class FluentDashboard(QMainWindow):
             return
         if target[0] == "app":
             self._app_page._select_category(target[1], record=False)
-            if self._stack.currentWidget() is not self._app_page:
+            if self._active_page is not self._app_page:
                 self._switch_page(
                     self._app_page,
                     entering=False,
@@ -8717,7 +9168,7 @@ class FluentDashboard(QMainWindow):
             return
         if target[0] == "data":
             self._data_page._select_category(target[1], record=False)
-            if self._stack.currentWidget() is not self._data_page:
+            if self._active_page is not self._data_page:
                 self._switch_page(
                     self._data_page,
                     entering=False,
@@ -8725,7 +9176,7 @@ class FluentDashboard(QMainWindow):
                 )
             return
         self._push_page._select_category(target[1], record=False)
-        if self._stack.currentWidget() is not self._push_page:
+        if self._active_page is not self._push_page:
             self._switch_page(
                 self._push_page,
                 entering=False,
@@ -8733,70 +9184,98 @@ class FluentDashboard(QMainWindow):
             )
 
     def _show_home(self):
+        if self._lazy_build_pending:
+            return
+        self._ensure_home_page()
         self._page_history.clear()
-        built_pages = [
-            page for page in (
-                getattr(self, attribute, None)
-                for attribute in self._page_factories
-            )
-            if page is not None
-        ]
-        if self._stack.currentWidget() in built_pages:
+        if self._stack.currentWidget() is self._page_shell:
             self._switch_page(self._stack.widget(0), entering=False)
         else:
+            self._active_page = None
             self._stack.setCurrentIndex(0)
         self._title_bar._title.setText("仪表盘")
         self._title_bar.set_settings_mode(False)
 
-    def _show_settings(self):
-        page = self._ensure_page("_settings_page")
-        if self._stack.currentWidget() is page:
+    def _show_settings(self, category=None, row=None):
+        self._show_page("_settings_page", category, row)
+
+    def _show_push(self, category=None):
+        self._show_page("_push_page", category)
+
+    def _show_assignment(self, category=None):
+        self._show_page("_assignment_page", category)
+
+    def _show_app(self, category=None):
+        self._show_page("_app_page", category)
+
+    def _show_data(self, category=None):
+        self._show_page("_data_page", category)
+
+    def _show_page(self, attribute, category=None, row=None):
+        if self._lazy_build_pending:
+            return
+        page = getattr(self, attribute, None)
+        if page is None:
+            self._start_lazy_page_build(attribute, category, row)
+            return
+        if category is not None:
+            if attribute == "_settings_page":
+                page.show_search_result(category, row)
+            else:
+                page._select_category(category, record=False)
+        if self._active_page is page:
             self._sync_settings_titlebar()
             return
         self._remember_view()
         self._switch_page(
-            page, entering=True, prepare=self._prepare_settings_page
+            page, entering=True, prepare=self._page_preparers[attribute]
         )
 
-    def _show_push(self):
-        page = self._ensure_page("_push_page")
-        if self._stack.currentWidget() is page:
-            self._sync_settings_titlebar()
+    def _start_lazy_page_build(self, attribute, category=None, row=None):
+        """先播放进入空白页的转场，动画结束后再构建目标页并从空白页渐入"""
+        if self._lazy_build_pending:
             return
+        self._lazy_build_pending = True
         self._remember_view()
-        self._switch_page(page, entering=True, prepare=self._prepare_push_page)
-
-    def _show_assignment(self):
-        page = self._ensure_page("_assignment_page")
-        if self._stack.currentWidget() is page:
-            self._sync_settings_titlebar()
-            return
-        self._remember_view()
-        self._switch_page(
-            page,
-            entering=True,
-            prepare=self._prepare_assignment_page,
+        self._apply_shared_sidebar_width()
+        page_factory = self._page_factories[attribute]
+        self._shared_sidebar.group_label.setText(
+            page_factory.SIDEBAR_GROUP_LABEL
+        )
+        self._title_bar._title.setText("仪表盘")
+        self._title_bar.set_settings_mode(
+            True, self._shared_sidebar.width()
         )
 
-    def _show_app(self):
-        page = self._ensure_page("_app_page")
-        if self._stack.currentWidget() is page:
-            self._sync_settings_titlebar()
-            return
-        self._remember_view()
-        self._switch_page(
-            page, entering=True, prepare=self._prepare_app_page
-        )
+        def build():
+            if self._closing or self._close_overlay is not None:
+                self._lazy_build_pending = False
+                return
+            self._input_guard.setGeometry(self.rect())
+            self._input_guard.show()
+            self._input_guard.raise_()
+            page = None
+            try:
+                page = self._ensure_page(attribute)
+                if category is not None:
+                    if attribute == "_settings_page":
+                        page.show_search_result(category, row)
+                    else:
+                        page._select_category(category, record=False)
+            finally:
+                self._input_guard.hide()
+                self._lazy_build_pending = False
+            if page is not None and not self._closing and self._close_overlay is None:
+                self._switch_page(
+                    page,
+                    entering=True,
+                    prepare=self._page_preparers[attribute],
+                    fade_only=True,
+                )
 
-    def _show_data(self):
-        page = self._ensure_page("_data_page")
-        if self._stack.currentWidget() is page:
-            self._sync_settings_titlebar()
-            return
-        self._remember_view()
-        self._switch_page(
-            page, entering=True, prepare=self._prepare_data_page
-        )
+        # 等空白页的进入动画播放完毕后再开始构建，避免构建阻塞转场
+        self._page_reveal_callback = build
+        self._switch_page(self._loading_page, entering=True)
 
     def _prepare_data_page(self):
         self._data_page.apply_sidebar_width(self._stack.width())
@@ -8833,27 +9312,49 @@ class FluentDashboard(QMainWindow):
         guard.raise_()
         self._input_lock_timer.start(duration)
 
-    def _switch_page(self, page, entering, prepare=None):
+    def _switch_page(self, page, entering, prepare=None, fade_only=False):
         self._lock_input()
         outgoing = self._stack.currentWidget().grab()
-        self._stack.setCurrentWidget(page)
         self._stack.layout().activate()
-        page.setGeometry(self._stack.rect())
-        page_layout = page.layout()
-        if page_layout is not None:
-            page_layout.activate()
+        if page is self._home_scroll_area:
+            self._active_page = None
+            self._stack.setCurrentWidget(page)
+        else:
+            self._stack.setCurrentWidget(self._page_shell)
+            self._page_stack.setCurrentWidget(page)
+            self._page_stack.layout().activate()
+            page.setGeometry(self._page_stack.rect())
+            page_layout = page.layout()
+            if page_layout is not None:
+                page_layout.activate()
+            if page is self._loading_page:
+                self._active_page = None
+                self._apply_shared_sidebar_width()
+                self._shared_sidebar.category_nav_stack.setCurrentWidget(
+                    self._shared_sidebar._skeleton_nav
+                )
+            else:
+                self._active_page = page
+                self._shared_sidebar.category_nav_stack.setCurrentWidget(
+                    page.category_nav_scroll
+                )
+                self._shared_sidebar.group_label.setText(
+                    page.SIDEBAR_GROUP_LABEL
+                )
+                page._apply_sidebar_mode()
+                page.apply_sidebar_width(self._stack.width())
         if prepare is not None:
             prepare()
         self._play_page_transition(
-            self._stack.currentWidget().grab(), outgoing, entering
+            self._stack.currentWidget().grab(), outgoing, entering, fade_only
         )
 
-    def _play_page_transition(self, incoming, outgoing, entering):
+    def _play_page_transition(self, incoming, outgoing, entering, fade_only=False):
         overlay = self._reveal_overlay
         overlay.setGeometry(self._stack.rect())
         overlay.set_images(outgoing, incoming)
         overlay.revealOpacity = 0.0
-        start_scale = 0.9 if entering else 1.1
+        start_scale = 1.0 if fade_only else (0.9 if entering else 1.1)
         overlay.revealScale = start_scale
         overlay.show()
         overlay.raise_()
@@ -8864,6 +9365,7 @@ class FluentDashboard(QMainWindow):
         self._reveal_animation.setEndValue(1.0)
         self._reveal_animation.start()
         self._reveal_fade.stop()
+        self._reveal_fade.setDuration(180 if fade_only else 50)
         self._reveal_fade.setStartValue(0.0)
         self._reveal_fade.setEndValue(1.0)
         self._reveal_fade.start()
@@ -8871,6 +9373,10 @@ class FluentDashboard(QMainWindow):
     def _finish_reveal(self):
         self._reveal_overlay.hide()
         self._reveal_overlay.clear_images()
+        callback = self._page_reveal_callback
+        self._page_reveal_callback = None
+        if callback is not None:
+            callback()
 
     def _sync_settings_titlebar(self):
         pages = [
@@ -8880,7 +9386,7 @@ class FluentDashboard(QMainWindow):
             )
             if page is not None
         ]
-        current = self._stack.currentWidget()
+        current = self._active_page
         if current is not None and current in pages:
             self._title_bar.set_settings_mode(True, current.sidebar.width())
 
@@ -9054,6 +9560,8 @@ class FluentDashboard(QMainWindow):
         )
 
     def _open_component(self, component):
+        if self._lazy_build_pending:
+            return
         if component == "internal_settings":
             self._show_settings()
             return
@@ -9107,7 +9615,7 @@ class FluentDashboard(QMainWindow):
             self._page_bridge.requested.emit("assignment")
 
     def _open_requested_page(self, page):
-        if page != "assignment":
+        if page != "assignment" or self._lazy_build_pending:
             return
         self.showNormal()
         self.raise_()
@@ -9433,7 +9941,7 @@ def main():
         set_splash_event("fluent_dashboard")
 
     try:
-        window = FluentDashboard()
+        window = FluentDashboard(initial_page=_open_page_from_args())
     except (OSError, TypeError, ValueError) as error:
         if splash is not None:
             splash.close()
@@ -9470,8 +9978,6 @@ def main():
     window.set_page_event(page_event)
     QTimer.singleShot(0, window.start_shutdown_watcher)
     QTimer.singleShot(0, window.start_page_watcher)
-    if _open_page_from_args() == "assignment":
-        QTimer.singleShot(0, window._show_assignment)
     return app.exec()
 
 

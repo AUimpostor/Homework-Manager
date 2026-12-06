@@ -156,7 +156,7 @@ def load_settings(directory=APP_DIR):
             raise ValueError("dingtalk_subscribers 必须是 JSON 数组")
         for subscriber in result["dingtalk_subscribers"]:
             if not isinstance(subscriber, dict):
-                raise ValueError("每个钉钉订阅必须是 JSON 对象")
+                raise ValueError("每个接收群组必须是 JSON 对象")
             if not isinstance(subscriber.get("webhook", ""), str):
                 raise ValueError("钉钉 Webhook 必须是字符串")
             if not isinstance(subscriber.get("secret", ""), str):
@@ -400,7 +400,7 @@ def _signed_dingtalk_webhook(webhook, secret, timestamp=None):
         or parts.path.rstrip("/") != "/robot/send"
         or not any(key == "access_token" and value for key, value in parse_qsl(parts.query))
     ):
-        raise ValueError("请填写有效的钉钉群机器人 Webhook")
+        raise ValueError("请填写有效的钉钉自定义机器人 Webhook")
     if not secret:
         return parts.geturl()
     timestamp = int(timestamp if timestamp is not None else time.time() * 1000)
@@ -461,7 +461,7 @@ def send_dingtalk(settings, directory=APP_DIR, recipients=None):
         if subscriber.get("enabled", True) is not False
     ]
     if not targets:
-        raise ValueError("没有已启用的钉钉订阅")
+        raise ValueError("没有已启用的接收群组")
     text = render_dingtalk_content(settings, directory)
     title = _dingtalk_message_title(text)
     sent = 0
@@ -472,15 +472,18 @@ def send_dingtalk(settings, directory=APP_DIR, recipients=None):
             sent += 1
         except ValueError as error:
             errors.append("{}：{}".format(
-                subscriber.get("name", "钉钉群"), error
+                subscriber.get("name", "接收群组"), error
             ))
     return {"sent": sent, "errors": errors}
 
 
-def send_dingtalk_test(subscriber):
-    title = "Homework Manager 钉钉连接测试"
+def send_dingtalk_message(subscriber, text):
+    """向单个钉钉接收群组发送自定义文本消息"""
+    message = str(text).strip()
+    if not message:
+        raise ValueError("钉钉消息内容不能为空")
     _post_dingtalk_message(
-        subscriber, title, "连接测试成功\n\n此消息用于确认钉钉机器人配置正常"
+        subscriber, _dingtalk_message_title(message), message
     )
 
 
