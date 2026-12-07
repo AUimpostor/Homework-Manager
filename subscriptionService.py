@@ -253,6 +253,7 @@ def render_assignment_html(directory=APP_DIR):
 
 def _render_assignment_html(sections, app_config):
     html_sections = []
+    alignment = "left" if app_config.get("assignment_alignment") == "靠左" else "right"
     for name, assignments in sections:
         html_assignments = []
         for assignment in assignments:
@@ -265,10 +266,13 @@ def _render_assignment_html(sections, app_config):
             # adjacent inline divs and repeated <br> elements may be collapsed.
             row_spacing = "12px" if assignment.get("secondary", False) else "0"
             html_assignments.append(
-                '<table role="presentation" cellpadding="0" cellspacing="0" '
-                'style="border-collapse:collapse;width:100%"><tr>'
-                '<td style="font-size:{};padding:0 0 {} 0">{}</td>'
-                '</tr></table>'.format(font_size, row_spacing, html_text)
+                '<table role="presentation" align="{}" cellpadding="0" cellspacing="0" '
+                'style="border-collapse:collapse;width:100%;text-align:{}"><tr>'
+                '<td align="{}" style="font-size:{};text-align:{};padding:0 0 {} 0">{}</td>'
+                '</tr></table>'.format(
+                    alignment, alignment, alignment, font_size, alignment,
+                    row_spacing, html_text,
+                )
             )
         html_sections.append(
             '<strong style="font-size: large">{}</strong><br>{}<br>'.format(
@@ -276,7 +280,6 @@ def _render_assignment_html(sections, app_config):
             )
         )
 
-    alignment = "left" if app_config.get("assignment_alignment") == "靠左" else "right"
     content = "".join(html_sections) if html_sections else "（今天没有作业）"
     return '<div style="text-align: {}">{}</div>'.format(alignment, content)
 
@@ -315,9 +318,12 @@ def _render_push_content(settings, person, sections, app_config):
             safe_body = safe_body.replace(token, html.escape(str(value)))
     asg_html = _render_assignment_html(sections, app_config)
     safe_body = safe_body.replace("%asg%", asg_html)
+    # 163's reading-pane iframe forces white-space: normal !important
+    # Preserve template line breaks with markup instead of relying on CSS.
+    safe_body = safe_body.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
     html_body = (
         "<div style=\"font-family:Arial,'Microsoft YaHei',sans-serif;"
-        "line-height:1.65;white-space:pre-wrap\">{}</div>".format(safe_body)
+        "line-height:1.65\">{}</div>".format(safe_body)
     )
     return title, body, html_body
 
