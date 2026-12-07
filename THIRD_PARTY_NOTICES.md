@@ -11,6 +11,7 @@ Homework Manager uses or may bundle the following third-party components. They r
 | Pillow | MIT-CMU | <https://github.com/python-pillow/Pillow/blob/main/LICENSE> |
 | PySide6 / Qt for Python | LGPL-3.0, GPL-2.0, GPL-3.0, or commercial; the applicable option depends on the component and distribution | <https://doc.qt.io/qtforpython-6/licenses.html> and <https://www.qt.io/development/open-source-lgpl-obligations> |
 | PyInstaller | GPL-2.0-or-later with a special bootloader exception; bundled runtime hooks include Apache-2.0-licensed material | <https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt> |
+| pypdf | BSD-3-Clause | <https://github.com/py-pdf/pypdf/blob/main/LICENSE> |
 
 The source tree includes the project's GPL-3.0-or-later text in `LICENSE.md` and the LGPL-3.0 text in `third_party_licenses/pystray-COPYING.LGPL`; the build places both in the packaged `distribution-licenses` directory. Python, Tcl/Tk, Pillow, pystray, PyInstaller, and winotify license materials are also bundled there.
 

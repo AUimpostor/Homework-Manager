@@ -17,12 +17,13 @@
 
 import hashlib
 import json
+import ntpath
 import shutil
 import tarfile
 import threading
 import uuid
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 BACKUP_TYPES = ("config", "custom", "assignment")
@@ -35,7 +36,7 @@ BACKUP_EXTENSIONS = {
 
 def backup_directory(application_dir, backup_type):
     if backup_type not in BACKUP_TYPES:
-        raise ValueError("未知备份类型: {}".format(backup_type))
+        raise ValueError("未知档案类型: {}".format(backup_type))
     return data_directory(application_dir) / "backup" / backup_type
 
 
@@ -74,7 +75,7 @@ def validate_backup_name(name):
         or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in name)
         or name.split(".", 1)[0].upper() in reserved_names
     ):
-        raise ValueError("备份名称不能为空或包含无效字符")
+        raise ValueError("档案名称不能为空或包含无效字符")
     return name
 
 
@@ -126,6 +127,7 @@ DEFAULT_CONFIG = {
     "title_length_permill": 55,
     "title_font_size": 24,
     "assignment_font_size": 22,
+    "assignment_clipboard_buttons": [],
     "secondary_assignment_font_size": 14,
     "assignment_font_color": "#CFE8FF",
     "secondary_assignment_font_color": "#A9A9A9",
@@ -139,14 +141,13 @@ DEFAULT_CONFIG = {
     "class": "",
     "assignment_prefix": "",
     "assignment_suffix": " -",
-    "dashboard_width_percent": 40,
-    "dashboard_height_percent": 40,
     "fluent_dashboard_geometry": {
         "x": 527,
         "y": 192,
         "width": 984,
         "height": 627,
     },
+    "dashboard_full_acrylic": True,
     "editor_width_percent": 50,
     "editor_height_percent": 50,
     "editor_visible_actions": ["add", "edit", "toggle", "delete", "up", "down"],
@@ -191,7 +192,7 @@ COLOR_PRESETS = (
 )
 DEFAULT_SUBJECTS = (
     "chinese", "maths", "english", "history", "politics", "physics",
-    "chemistry", "biology", "geography", "it", "pe", "art", "other",
+    "chemistry", "biology", "geography", "it", "pe", "music", "art", "other",
 )
 DISPLAY_ANIMATION_REGISTRY = {
     "fade-out": {
@@ -206,13 +207,13 @@ DISPLAY_ANIMATION_REGISTRY = {
             "fade_step": 3,
         },
         "parameters": (
-            ("scroll_start_delay", "首次滚动前停顿（ms）", "int"),
-            ("scroll_step_interval", "滚动间隔（ms）", "int"),
-            ("scroll_step_size", "每次滚动幅度（px）", "positive_int"),
-            ("scroll_end_pause", "滚动到末尾停留（ms）", "int"),
-            ("restart_pause", "回到顶部后停留（ms）", "int"),
-            ("fade_interval", "淡入淡出间隔（ms）", "int"),
-            ("fade_step", "淡入淡出步长（%）", "percent"),
+            "scroll_start_delay",
+            "scroll_step_interval",
+            "scroll_step_size",
+            "scroll_end_pause",
+            "restart_pause",
+            "fade_interval",
+            "fade_step",
         ),
     },
     "seamless_scroll": {
@@ -225,11 +226,11 @@ DISPLAY_ANIMATION_REGISTRY = {
             "seamless_loop_gap_permill": 80,
         },
         "parameters": (
-            ("seamless_start_delay", "首次滚动前停顿（ms）", "int"),
-            ("seamless_step_interval", "滚动间隔（ms）", "int"),
-            ("seamless_step_size", "每次滚动幅度（px）", "positive_int"),
-            ("seamless_loop_pause", "循环重置停顿（ms）", "nonnegative_int"),
-            ("seamless_loop_gap_permill", "循环间留空（‰）", "permill"),
+            "seamless_start_delay",
+            "seamless_step_interval",
+            "seamless_step_size",
+            "seamless_loop_pause",
+            "seamless_loop_gap_permill",
         ),
     },
 }
@@ -445,7 +446,7 @@ def _write_default_config(config_file):
 
 def load_config_document(config_file):
     try:
-        with Path(config_file).open("r", encoding="utf-8") as source:
+        with Path(config_file).open("r", encoding="utf-8-sig") as source:
             document = json.load(source)
         config = DEFAULT_CONFIG.copy()
         data = []
@@ -475,7 +476,9 @@ def load_config_document(config_file):
                         config[new_key] = config_item[old_key]
                     config.pop(old_key, None)
                 for obsolete_key in (
-                    "dashboard_width", "dashboard_height", "editor_width",
+                    "dashboard_width", "dashboard_height",
+                    "dashboard_width_percent", "dashboard_height_percent",
+                    "editor_width",
                     "editor_height", "editor_subject_width",
                     "subject_list_width_percent",
                     "content_padding_x_permill", "content_padding_y_permill",
@@ -698,7 +701,7 @@ def backup_display_name(path):
     if name.startswith("auto_"):
         index = name[len("auto_"):]
         if index.isdigit():
-            return "自动备份（{}）".format(index)
+            return "自动档案（{}）".format(index)
     return name
 
 
@@ -714,7 +717,7 @@ def backup_storage_type(path):
 
 def list_backups(application_dir, backup_type):
     if backup_type not in BACKUP_TYPES:
-        raise ValueError("未知备份类型: {}".format(backup_type))
+        raise ValueError("未知档案类型: {}".format(backup_type))
     ensure_backup_layout(application_dir)
     extension = BACKUP_EXTENSIONS[backup_type]
     return sorted(
@@ -760,7 +763,7 @@ def custom_directory_hash(application_dir):
 
 
 def create_custom_backup(application_dir):
-    """仅在自定义数据内容变化时打包一份 tar 备份。"""
+    """仅在自定义数据内容变化时打包一份 tar 档案"""
     ensure_backup_layout(application_dir)
     current_hash = custom_directory_hash(application_dir)
     if current_hash is None:
@@ -792,7 +795,7 @@ def create_custom_backup(application_dir):
 
 def create_manual_backup(application_dir, backup_type, name):
     if backup_type not in BACKUP_TYPES:
-        raise ValueError("未知备份类型: {}".format(backup_type))
+        raise ValueError("未知档案类型: {}".format(backup_type))
     name = validate_backup_name(name)
     ensure_backup_layout(application_dir)
     directory = backup_directory(application_dir, backup_type)
@@ -820,22 +823,80 @@ def create_manual_backup(application_dir, backup_type, name):
     return backup
 
 
+def copy_archive_file(source, destination, validate=None):
+    destination = Path(destination)
+    temporary = destination.with_name(f".{uuid.uuid4().hex}.tmp")
+    created = False
+    try:
+        with temporary.open("xb") as target:
+            created = True
+            with Path(source).open("rb") as original:
+                shutil.copyfileobj(original, target)
+        if validate is not None:
+            validate(temporary)
+        temporary.replace(destination)
+    finally:
+        if created:
+            temporary.unlink(missing_ok=True)
+
+
+def _custom_archive_members(archive):
+    members = {}
+    for member in archive.getmembers():
+        path = PurePosixPath(member.name)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or not (member.isfile() or member.isdir())
+            or (not path.parts and not member.isdir())
+            or any(
+                part.endswith((".", " "))
+                or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in part)
+                or (
+                    ntpath.isreserved(part) if hasattr(ntpath, "isreserved")
+                    else PureWindowsPath(part).is_reserved()
+                )
+                for part in path.parts
+            )
+        ):
+            raise ValueError(f"TAR 包含不支持的路径或文件类型：{member.name}")
+        key = tuple(part.casefold() for part in path.parts)
+        if key in members:
+            raise ValueError(f"TAR 包含重复路径：{member.name}")
+        members[key] = member
+    for path, member in members.items():
+        if any(parent in members and not members[parent].isdir() for parent in (
+            path[:length] for length in range(1, len(path))
+        )):
+            raise ValueError(f"TAR 路径的上级不是目录：{member.name}")
+    return list(members.values())
+
+
+def validate_custom_archive(path):
+    with tarfile.open(path, "r:") as archive:
+        _custom_archive_members(archive)
+        archive.fileobj.seek(archive.offset)
+        if archive.fileobj.read(1024) != bytes(1024):
+            raise ValueError("TAR 不完整或结束标记无效")
+
+
 def restore_custom_backup(application_dir, path):
     custom_dir = custom_directory(application_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
     root_resolved = custom_dir.resolve()
-    with tarfile.open(path, "r") as tar:
-        for member in tar.getmembers():
+    with tarfile.open(path, "r:") as tar:
+        members = _custom_archive_members(tar)
+        for member in members:
             target = (custom_dir / member.name).resolve()
             if target != root_resolved and root_resolved not in target.parents:
-                raise ValueError("备份包含非法路径，已取消恢复")
-        tar.extractall(custom_dir)
+                raise ValueError("档案包含非法路径，已取消恢复")
+        tar.extractall(custom_dir, members=members, filter="data")
 
 
 def restore_backup(application_dir, backup_type, backup_path):
     backup_path = Path(backup_path)
     if backup_type not in BACKUP_TYPES:
-        raise ValueError("未知备份类型: {}".format(backup_type))
+        raise ValueError("未知档案类型: {}".format(backup_type))
     if not backup_path.is_file():
         raise FileNotFoundError(str(backup_path))
     if backup_type == "custom":

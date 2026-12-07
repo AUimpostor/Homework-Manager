@@ -108,6 +108,13 @@ def prepare_license_bundle(build_dir: Path, tk_runtime_dir: Path) -> Path:
             shutil.copy2(item, license_dir / "third_party_licenses")
 
     shutil.copy2(find_winotify_license(), license_dir / "third_party_licenses" / "winotify-LICENSE")
+    pypdf = metadata.distribution("pypdf")
+    for entry in pypdf.files or []:
+        if entry.name == "LICENSE" and entry.parts[0].endswith(".dist-info"):
+            shutil.copy2(pypdf.locate_file(entry), license_dir / "third_party_licenses" / "pypdf-LICENSE")
+            break
+    else:
+        fail("The installed pypdf package license was not found.")
 
     python_license = Path(sys.prefix) / "LICENSE.txt"
     if python_license.is_file():
@@ -196,7 +203,7 @@ def build_project(options: argparse.Namespace, build_number: int) -> None:
     from appInfo import APP_NAME, APP_VERSION
 
     app_dir_name = APP_NAME
-    release_dir_name = f"homework_manager_{APP_VERSION}_win64"
+    release_dir_name = f"homework_manager_{APP_VERSION}_win64({build_number})"
 
     output_dir = (PROJECT_DIR / options.output_directory).resolve()
     build_dir = PROJECT_DIR / "build"
@@ -224,6 +231,8 @@ def build_project(options: argparse.Namespace, build_number: int) -> None:
         "--hidden-import", "editor",
         "--hidden-import", "fluentDashboard",
         "--hidden-import", "PySide6.QtSvg",
+        "--hidden-import", "pymupdf",
+        "--hidden-import", "pypdf",
         "--hidden-import", "appIdentity",
         "--hidden-import", "appInfo",
         "--hidden-import", "preview",

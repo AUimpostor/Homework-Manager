@@ -110,7 +110,7 @@ MAX_UI_SCALE = 1.8
 
 
 def create_assignment_backup(assignment_file, backup_dir):
-    # 创建作业文件备份
+    # 将作业文件备份为档案
     backup_dir.mkdir(parents=True, exist_ok=True)
     if assignment_file.is_file():
         backup_file = next_backup_path(

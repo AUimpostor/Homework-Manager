@@ -59,7 +59,7 @@ ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 SUBJECT_NAMES = {
     "chinese": "语文",
     "maths": "数学",
-    "english": "英语",
+    "english": "外语",
     "history": "历史",
     "politics": "政治",
     "physics": "物理",

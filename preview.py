@@ -23,7 +23,7 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 from pathlib import Path
 
-from config import backup_directory, data_directory, load_config, load_assignment_data
+from config import backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
 from runtime import (
     close_shutdown_event,
     configure_tk_scaling,
@@ -45,7 +45,7 @@ DATA_DIR = data_directory(APPLICATION_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "英语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
     "geography": "地理", "it": "信息", "pe": "体育", "art": "美术", "other": "其他",
 }
@@ -79,12 +79,6 @@ def visible_sections(data=None):
             if visible:
                 sections.append((SUBJECT_NAMES.get(subject, subject), visible))
     return sections
-
-
-def backup_display_name(path):
-    if path.name.endswith(".json.bak"):
-        return path.name[:-len(".json.bak")]
-    return path.name
 
 
 def backup_creation_time(path):
@@ -231,7 +225,7 @@ class Assignmentpreview:
         preview = self.preview
         preview.delete("1.0", "end")
         if not self.sections:
-            message = "（今天没有作业）" if self.viewing_today else "（该备份没有作业）"
+            message = "（今天没有作业）" if self.viewing_today else "（该档案没有作业）"
             preview.insert("end", message, "empty")
             return
         for section_index, (name, assignments) in enumerate(self.sections):
@@ -256,7 +250,7 @@ class Assignmentpreview:
             with path.open("r", encoding="utf-8") as source:
                 data = json.load(source)
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-            messagebox.showerror("无法读取备份", str(error), parent=self.root)
+            messagebox.showerror("无法读取档案", str(error), parent=self.root)
             return False
         automatic = path.name.startswith("auto_")
         title = backup_display_name(path)

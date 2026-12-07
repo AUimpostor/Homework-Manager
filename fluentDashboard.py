@@ -16,8 +16,10 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
+import csv
 import ctypes
 import html
+import io
 import json
 import random
 import re
@@ -65,7 +67,9 @@ from PySide6.QtGui import (
     QPalette,
     QPen,
     QPixmap,
+    QRegion,
     QDesktopServices,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -86,6 +90,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QFileDialog,
     QPushButton,
     QScrollArea,
     QScroller,
@@ -107,12 +112,14 @@ from PySide6.QtWidgets import QTimeEdit, QSpinBox, QCheckBox
 from config import (
     DEFAULT_CONFIG,
     DEFAULT_SUBJECTS,
+    BACKUP_EXTENSIONS,
     DISPLAY_ANIMATION_REGISTRY,
     TITLE_THEME_REGISTRY,
     TRAY_MENU_ACTIONS,
     backup_directory,
     backup_display_name,
     backup_modified_time,
+    copy_archive_file,
     create_config_backup,
     create_custom_backup,
     create_manual_backup,
@@ -132,9 +139,326 @@ from config import (
     save_config,
     save_assignment_data,
     update_stats,
+    validate_custom_archive,
 )
 from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
 from appInfo import APP_BUILD, APP_VERSION
+
+
+_UAF_DATE_PATTERN = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+    r"(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?"
+)
+_UAF_PAYLOAD_NAME = "uaf_payload.csv"
+_UAF_HEADER = "subject,date,content,tags"
+_UAF_WATERMARK = "本文件符合UAF标准规范"
+_UAF_CSV_FIELD = r'(?:"(?:[^"]|"")*"|[^,"\r\n]*)'
+_UAF_CSV_RECORD = re.compile(
+    rf"{_UAF_CSV_FIELD}(?:,{_UAF_CSV_FIELD}){{3}}(?:\r\n|\r|\n|$)"
+)
+
+
+def _validate_uaf_date(value):
+    if not isinstance(value, str) or not _UAF_DATE_PATTERN.fullmatch(value):
+        raise ValueError("日期格式无效")
+    datetime.fromisoformat(value.removesuffix("Z"))
+
+
+def _validate_uaf_tags(tags):
+    if not isinstance(tags, list) or len(tags) > 20 or any(
+        not isinstance(tag, str) or not 1 <= len(tag) <= 50 or ";" in tag
+        for tag in tags
+    ):
+        raise ValueError("最多可有 20 个标签，每个须为 1 至 50 个字符且不含英文分号")
+
+
+def _parse_uaf_payload(payload):
+    csv_text = payload.decode("utf-8")
+    header = re.match(r"subject,date,content,tags(?:\r\n|\r|\n|$)", csv_text)
+    if header is None:
+        raise ValueError("UAF CSV 必须使用无 BOM 的 UTF-8 和固定表头")
+    records = []
+    position = header.end()
+    while position < len(csv_text):
+        index = len(records) + 1
+        record = _UAF_CSV_RECORD.match(csv_text, position)
+        if record is None:
+            raise ValueError(f"UAF 第 {index} 项的 CSV 列数或引号无效")
+        subject, date, content, label_text = next(
+            csv.reader(io.StringIO(record[0], newline=""), strict=True)
+        )
+        tags = label_text.split(";") if label_text else []
+        if not 1 <= len(subject) <= 200 or not 1 <= len(content) <= 2000:
+            raise ValueError(f"UAF 第 {index} 项的科目或正文长度无效")
+        try:
+            _validate_uaf_date(date)
+            _validate_uaf_tags(tags)
+        except ValueError as error:
+            raise ValueError(f"UAF 第 {index} 项：{error}") from error
+        records.append((subject, date, content, tags))
+        position = record.end()
+    if not records:
+        raise ValueError("UAF 至少需要一项作业")
+    return records
+
+
+def _read_uaf_archive(path):
+    try:
+        from pypdf import PdfReader
+        from pypdf.errors import PyPdfError
+        import pymupdf
+    except ImportError as error:
+        raise ValueError("导入 UAF PDF 需要 pypdf 和 PyMuPDF") from error
+
+    try:
+        with path.open("rb") as source:
+            pdf = PdfReader(source, strict=True)
+            if pdf.is_encrypted or not len(pdf.pages):
+                raise ValueError("UAF 必须是可读取且至少有一页的 PDF")
+            payloads = [
+                file for file in pdf.attachment_list
+                if _UAF_PAYLOAD_NAME in (file.name, file.alternative_name)
+            ]
+            if len(payloads) != 1 or payloads[0].pdf_object.get("/UF") != _UAF_PAYLOAD_NAME:
+                raise ValueError(f"PDF 必须包含唯一且文件名正确的 {_UAF_PAYLOAD_NAME} 附件")
+            records = _parse_uaf_payload(payloads[0].content)
+            source.seek(0)
+            with pymupdf.open(stream=source.read(), filetype="pdf") as document:
+                for index, page in enumerate(document, 1):
+                    if _UAF_WATERMARK not in re.sub(r"\s+", "", page.get_text()):
+                        raise ValueError(f"PDF 第 {index} 页无法识别 UAF 水印文字")
+    except (PyPdfError, KeyError, AttributeError, TypeError, RuntimeError, csv.Error) as error:
+        raise ValueError(f"无法读取 UAF PDF：{error}") from error
+
+    archive = {}
+    subject_keys = {name: key for key, name in ASSIGNMENT_SUBJECT_NAMES.items()}
+    for index, (subject, date, content, tags) in enumerate(records):
+        archive.setdefault(subject_keys.get(subject, subject), []).append({
+            "assignment": content,
+            "date_modified": date,
+            "tags": tags,
+            "uaf_subject": subject,
+            "uaf_order": index,
+        })
+    return _validate_assignment_archive(archive)
+
+
+def _validate_assignment_archive(raw):
+    groups = [raw] if isinstance(raw, dict) else raw
+    if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+        raise ValueError("作业档案必须按科目分组")
+    archive = {}
+    for group in groups:
+        for subject, items in group.items():
+            if not subject.strip() or not isinstance(items, list):
+                raise ValueError("科目名称不能为空，且每科作业须为列表")
+            if subject in archive:
+                raise ValueError(f"档案包含重复的科目“{subject}”")
+            for index, item in enumerate(items, 1):
+                location = f"科目“{subject}”第 {index} 项作业"
+                if isinstance(item, dict):
+                    content = item.get("assignment")
+                    for key in ("hide", "secondary", "ignore_prefix", "ignore_suffix"):
+                        if key in item and not isinstance(item[key], bool):
+                            raise ValueError(f"{location}的 {key} 必须为布尔值")
+                    try:
+                        normalize_schedule(item.get("schedule"))
+                        if "tags" in item:
+                            _validate_uaf_tags(item["tags"])
+                        if item.get("date_modified") not in (None, ""):
+                            _validate_uaf_date(item["date_modified"])
+                    except ValueError as error:
+                        raise ValueError(f"{location}：{error}") from error
+                else:
+                    content = item
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(f"{location}的正文须为非空文本")
+            archive[subject] = items
+    return archive
+
+
+def _read_archive_json(path):
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"JSON 字段“{key}”重复")
+            result[key] = value
+        return result
+
+    raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
+    # 写入前检查非有限数值和无法编码的 Unicode
+    json.dumps(raw, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    return raw
+
+
+def _read_json_archive(path):
+    return _validate_assignment_archive(_read_archive_json(path))
+
+
+def _validate_config_archive(path):
+    raw = _read_archive_json(path)
+    if isinstance(raw, list):
+        if any(not isinstance(item, dict) for item in raw):
+            raise ValueError("旧版配置档案必须包含配置对象")
+        sections = [item["config"] for item in raw if "config" in item]
+    else:
+        sections = [raw.get("config", raw)] if isinstance(raw, dict) else []
+    if not sections or any(not isinstance(section, dict) for section in sections):
+        raise ValueError("配置档案必须包含配置对象")
+    known_fields = DEFAULT_CONFIG.keys() | {
+        "font_color", "title_width", "title_length", "section_spacing",
+        "display_range_left", "display_range_right", "display_range_top", "display_range_bottom",
+    }
+    for section in sections:
+        if section and not known_fields.intersection(section):
+            raise ValueError("JSON 文件中没有可识别的配置项")
+        for key in DEFAULT_CONFIG.keys() & section.keys():
+            expected = type(DEFAULT_CONFIG[key])
+            value = section[key]
+            if expected is int:
+                valid = type(value) in (int, float)
+            else:
+                valid = isinstance(value, expected)
+            if not valid:
+                raise ValueError(f"配置项“{key}”的数据类型无效")
+
+
+def _uaf_assignments(raw, backup_date):
+    groups = [raw] if isinstance(raw, dict) else raw
+    if not isinstance(groups, list):
+        raise ValueError("作业档案必须按科目分组")
+
+    assignments = []
+    original_order = []
+    for group in groups:
+        if not isinstance(group, dict):
+            raise ValueError("科目分组必须是 JSON 对象")
+        for subject, items in group.items():
+            name = ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
+            if not isinstance(items, list):
+                raise ValueError(f"科目“{name}”的作业必须是列表")
+            for index, item in enumerate(items, 1):
+                location = f"科目“{name}”第 {index} 项作业"
+                if not 1 <= len(name) <= 200:
+                    raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
+                if isinstance(item, dict):
+                    content, tags = item.get("assignment"), item.get("tags", [])
+                    modified = item.get("date_modified")
+                    uaf_subject = item.get("uaf_subject", name)
+                    uaf_order = item.get("uaf_order")
+                else:
+                    content, tags = item, []
+                    modified = None
+                    uaf_subject, uaf_order = name, None
+                if not isinstance(uaf_subject, str) or not 1 <= len(uaf_subject) <= 200:
+                    raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
+                if not isinstance(content, str) or not 1 <= len(content) <= 2000:
+                    raise ValueError(f"{location}的正文须为 1 至 2000 个字符")
+                try:
+                    _validate_uaf_tags(tags)
+                except ValueError as error:
+                    raise ValueError(f"{location}：{error}") from error
+                if modified is None or modified == "":
+                    assignment_date = backup_date.isoformat()
+                else:
+                    try:
+                        _validate_uaf_date(modified)
+                    except ValueError as error:
+                        raise ValueError(f"{location}的修改时间不符合 UAF 日期格式") from error
+                    assignment_date = modified
+                assignments.append((uaf_subject, assignment_date, content, ";".join(tags)))
+                original_order.append(uaf_order)
+    if not assignments:
+        raise ValueError("没有可导出的作业")
+    if all(type(index) is int for index in original_order) and sorted(original_order) == list(range(len(assignments))):
+        return [record for _, record in sorted(zip(original_order, assignments))]
+    return assignments
+
+
+def export_uaf_pdf(raw, output_path, backup_date):
+    from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSaveFile, QSizeF
+    from PySide6.QtGui import QPageSize, QPdfWriter, QTextDocument, QTextOption
+
+    if output_path.suffix.lower() != ".pdf":
+        raise ValueError("UAF 文件名须以 .pdf 结尾")
+    try:
+        import pymupdf
+    except ImportError as error:
+        raise ValueError("生成 UAF PDF 需要 PyMuPDF") from error
+
+    assignments = _uaf_assignments(raw, backup_date)
+    payload_buffer = io.StringIO(newline="")
+    payload_buffer.write(_UAF_HEADER + "\n")
+    # 为所有数据字段加引号，包括含独立 CR 的字段
+    writer = csv.writer(payload_buffer, lineterminator="\n", quoting=csv.QUOTE_ALL)
+    writer.writerows(assignments)
+    payload = payload_buffer.getvalue().encode("utf-8")
+
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    pdf_writer = QPdfWriter(buffer)
+    pdf_writer.setResolution(72)
+    pdf_writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    pdf_writer.setPageMargins(QMarginsF(16, 16, 16, 16))
+    pdf_writer.setTitle("作业")
+
+    font = QFont("Microsoft YaHei")
+    font.setPixelSize(12)
+    document = QTextDocument()
+    document.setDefaultFont(font)
+    options = document.defaultTextOption()
+    options.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    document.setDefaultTextOption(options)
+    document.setPlainText(
+        "\n\n".join(
+            f"科目：{subject}\n日期：{date}\n{content}\n标签：{tags}"
+            for subject, date, content, tags in assignments
+        ).replace("\r\n", "\n").replace("\r", "\n")
+    )
+
+    page = pdf_writer.pageLayout().paintRectPixels(pdf_writer.resolution())
+    header_height = 26
+    body_height = page.height() - header_height
+    document.setPageSize(QSizeF(page.width(), body_height))
+    painter = QPainter()
+    if not painter.begin(pdf_writer):
+        raise OSError("无法创建 PDF 页面")
+    try:
+        for index in range(document.pageCount()):
+            if index and not pdf_writer.newPage():
+                raise OSError("无法创建 PDF 续页")
+            painter.setFont(font)
+            painter.setPen(QColor("#444444"))
+            painter.drawText(QPointF(4, 13), _UAF_WATERMARK)
+            page_top = index * body_height
+            body = QRectF(0, page_top, page.width(), body_height)
+            painter.save()
+            painter.translate(0, header_height - page_top)
+            painter.setClipRect(body)
+            document.drawContents(painter, body)
+            painter.restore()
+    finally:
+        painter.end()
+    buffer.close()
+
+    attachment = _UAF_PAYLOAD_NAME
+    try:
+        with pymupdf.open(stream=bytes(buffer.data()), filetype="pdf") as pdf:
+            stream = pdf.embfile_add(attachment, payload, filename=attachment, ufilename=attachment)
+            pdf.xref_set_key(stream, "Subtype", "/text#2Fcsv")
+            result = pdf.tobytes()
+    except (RuntimeError, ValueError) as error:
+        raise ValueError(f"无法嵌入 UAF 作业数据：{error}") from error
+
+    target = QSaveFile(str(output_path))
+    if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(target.errorString())
+    if target.write(result) != len(result) or not target.commit():
+        raise OSError(target.errorString())
+
+
 from runtime import (
     acquire_single_instance,
     activate_window,
@@ -511,6 +835,7 @@ RESTART_REQUIRED_CONFIG_KEYS = (
     "tray_click_action",
     "tray_menu_action_order",
     "tray_menu_visible_actions",
+    "dashboard_full_acrylic",
 )
 
 # 动画参数的界面元数据：标签、滑块范围、单位后缀、行说明
@@ -735,6 +1060,7 @@ class PageRevealOverlay(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._backdrop = QPixmap()
         self._snapshot = QPixmap()
         self._reveal_scale = 1.0
@@ -770,6 +1096,9 @@ class PageRevealOverlay(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        # 替换窗口像素，让快照的透明区域直接露出 DWM 背景
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(event.rect(), Qt.GlobalColor.transparent)
         if not self._backdrop.isNull():
             painter.drawPixmap(0, 0, self._backdrop)
         if self._snapshot.isNull():
@@ -813,6 +1142,88 @@ class CaptionButton(QPushButton):
 
     def set_glyph(self, glyph):
         self.setText(glyph)
+
+
+class PopupPageTransition(QWidget):
+    """短暂覆盖顶层浮窗页面切换的快照层"""
+
+    def __init__(self, outgoing, incoming, direction, parent=None):
+        super().__init__(parent)
+        self._outgoing = outgoing
+        self._incoming = incoming
+        self._direction = direction
+        self._progress = 0.0
+        popup = parent.parent() if parent is not None else None
+        self._scale = max(0.9, getattr(popup, "_scale", 1.0))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    @Property(float)
+    def progress(self):
+        return self._progress
+
+    @progress.setter
+    def progress(self, value):
+        self._progress = value
+        self.update()
+
+    def paintEvent(self, event):
+        if self._outgoing.isNull() or self._incoming.isNull():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        distance = max(round(18 * self._scale),
+                       round(self.width() * 0.035))
+        shift = round(distance * self._progress)
+        sign = -1 if self._direction == "next" else 1
+        painter.setOpacity(1.0 - 0.28 * self._progress)
+        painter.drawPixmap(sign * shift, 0, self._outgoing)
+        painter.setOpacity(0.72 + 0.28 * self._progress)
+        painter.drawPixmap(-sign * (distance - shift), 0, self._incoming)
+        painter.end()
+
+
+class PopupBackButton(CaptionButton):
+    """绘制可循环平移的返回箭头"""
+
+    def __init__(self, object_name, parent=None):
+        super().__init__("", object_name, parent)
+        self._arrow_offset = 0.0
+        self._arrow_font = QFont("Segoe MDL2 Assets")
+        self._arrow_left_padding = 18
+
+    def apply_scale(self, scale, height):
+        super().apply_scale(scale, height)
+        self._arrow_font.setPixelSize(max(8, round(10 * scale)))
+        self._arrow_left_padding = round(18 * scale)
+
+    @Property(float)
+    def arrowOffset(self):
+        return self._arrow_offset
+
+    @arrowOffset.setter
+    def arrowOffset(self, value):
+        self._arrow_offset = value
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setFont(self._arrow_font)
+        color = QColor("#ffffff" if self.underMouse() or
+                       self.property("popupClosing") else "#242328")
+        painter.setPen(color)
+        center_x = self._arrow_left_padding + QFontMetrics(
+            self._arrow_font
+        ).horizontalAdvance("\uE72B") / 2
+        advance = self.width()
+        x = center_x - self._arrow_offset
+        for arrow_x in (x - advance, x, x + advance):
+            painter.drawText(
+                QRectF(arrow_x - 4, 0, advance, self.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                "\uE72B",
+            )
+        painter.end()
 
 
 class TitleBar(QWidget):
@@ -2159,17 +2570,7 @@ class DashboardColorButton(QPushButton):
         super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event):
-        if not self._customizable_color:
-            event.ignore()
-            return
-        menu = QMenu(self)
-        choose_color = menu.addAction("自定义颜色")
-        if menu.exec(event.globalPos()) is choose_color:
-            dashboard = self.window()
-            if not hasattr(dashboard, "show_color_picker"):
-                raise RuntimeError("颜色选择器需要由现代仪表盘弹窗承载")
-            dashboard.show_color_picker(self._color, self.setColor)
-        event.accept()
+        event.ignore()
 
     def paintEvent(self, _event):
         pressed_color = QColor(self._color)
@@ -2270,7 +2671,7 @@ class DashboardPopupLayer(QWidget):
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(0)
         header.setFixedHeight(max(40, round(46 * scale)))
-        self.back_button = CaptionButton("\uE72B", "dashboardPopupBack", header)
+        self.back_button = PopupBackButton("dashboardPopupBack", header)
         self.back_button.apply_scale(scale, header.height())
         self.back_button.setMinimumWidth(0)
         self.back_button.setMaximumWidth(16777215)
@@ -2352,6 +2753,13 @@ class DashboardPopupLayer(QWidget):
             """
         )
         self._push_page(title, entries, description, custom_content)
+        self._page_transition = None
+        self._page_transition_animation = None
+        self._back_arrow_animation = QPropertyAnimation(
+            self.back_button, b"arrowOffset", self
+        )
+        self._back_arrow_animation.setDuration(360)
+        self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
         self._shade_animation.setDuration(170)
         self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
@@ -2467,7 +2875,11 @@ class DashboardPopupLayer(QWidget):
     def push_page(
         self, title, entries=None, description="", custom_content=None
     ):
+        outgoing = self.stack.currentWidget().grab()
         self._push_page(title, entries, description, custom_content)
+        self._animate_page_transition(
+            outgoing, self.stack.currentWidget().grab(), "next"
+        )
 
     def replace_current_page(self, title, entries, description=""):
         if not self._pages:
@@ -2485,14 +2897,64 @@ class DashboardPopupLayer(QWidget):
 
     def go_back(self):
         if len(self._pages) > 1:
+            outgoing = self.stack.currentWidget().grab()
             _title, page = self._pages.pop()
             self.stack.removeWidget(page)
             page.deleteLater()
             _previous_title, previous_page = self._pages[-1]
             self.stack.setCurrentWidget(previous_page)
             self._position_contents()
+            self._animate_back_arrow()
+            self._animate_page_transition(
+                outgoing, self.stack.currentWidget().grab(), "back"
+            )
             return
         self.close_popup()
+
+    def _animate_back_arrow(self):
+        self._back_arrow_animation.stop()
+        self.back_button.arrowOffset = 0.0
+        self._back_arrow_animation.setStartValue(0.0)
+        self._back_arrow_animation.setEndValue(float(self.back_button.width()))
+        self._back_arrow_animation.start()
+
+    def _animate_page_transition(self, outgoing, incoming, direction):
+        self._clear_page_transition()
+        layer = PopupPageTransition(
+            outgoing, incoming, direction, self.stack
+        )
+        layer.setGeometry(self.stack.rect())
+        layer.progress = 0.0
+        layer.show()
+        layer.raise_()
+        animation = QPropertyAnimation(layer, b"progress", self)
+        animation.setDuration(220)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.finished.connect(
+            lambda current=layer: self._finish_page_transition(current)
+        )
+        self._page_transition = layer
+        self._page_transition_animation = animation
+        animation.start()
+
+    def _finish_page_transition(self, layer):
+        if self._page_transition is not layer:
+            return
+        self._clear_page_transition()
+
+    def _clear_page_transition(self):
+        animation = self._page_transition_animation
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+            self._page_transition_animation = None
+        layer = self._page_transition
+        if layer is not None:
+            layer.hide()
+            layer.deleteLater()
+            self._page_transition = None
 
     def close_popup(self):
         if self._closing_popup:
@@ -3056,21 +3518,72 @@ class AnimatedSidebar(QWidget):
         if parent is not None and parent.layout() is not None:
             parent.layout().activate()
 
+    @Property(float)
+    def dragFallbackProgress(self):
+        return getattr(self, "_drag_fallback_progress", 0.0)
+
+    @dragFallbackProgress.setter
+    def dragFallbackProgress(self, value):
+        self._drag_fallback_progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
     def paintEvent(self, event):
         super().paintEvent(event)
         rect = self.rect()
         if rect.isEmpty():
             return
         painter = QPainter(self)
+        dashboard = self.window()
+        acrylic_requested = bool(
+            getattr(dashboard, "_acrylic_enabled", False)
+        )
+        acrylic_enabled = acrylic_requested
+        fallback_progress = self.dragFallbackProgress
+
+        def blended_color(acrylic_color, normal_color):
+            if not acrylic_enabled:
+                return QColor(*normal_color)
+            return QColor(
+                *(
+                    round(start + (end - start) * fallback_progress)
+                    for start, end in zip(
+                        acrylic_color,
+                        (197, 199, 201, 255),
+                    )
+                )
+            )
+
         gradient = QLinearGradient(0, 0, rect.width(), rect.height())
-        gradient.setColorAt(0.0, QColor(248, 251, 253, 220))
-        gradient.setColorAt(0.52, QColor(232, 240, 246, 208))
-        gradient.setColorAt(1.0, QColor(216, 231, 240, 218))
+        gradient.setColorAt(
+            0.0,
+            blended_color((248, 251, 253, 76), (248, 251, 253, 210)),
+        )
+        gradient.setColorAt(
+            0.52,
+            blended_color((232, 240, 246, 68), (232, 240, 246, 198)),
+        )
+        gradient.setColorAt(
+            1.0,
+            blended_color((216, 231, 240, 76), (216, 231, 240, 208)),
+        )
         painter.fillRect(rect, gradient)
         painter.setOpacity(0.4)
         painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
         painter.setOpacity(1.0)
-        painter.setPen(QPen(QColor(255, 255, 255, 112), 1))
+
+        # 静态顶部柔光增强材质层次，不引入模糊或逐帧效果
+        ui_scale = getattr(self.window(), "_scale", 1.0)
+        highlight_height = min(rect.height(), max(1, round(168 * ui_scale)))
+        highlight = QLinearGradient(0, 0, 0, highlight_height)
+        highlight.setColorAt(0.0, QColor(255, 255, 255, 18))
+        highlight.setColorAt(0.45, QColor(255, 255, 255, 7))
+        highlight.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(0, 0, rect.width(), highlight_height, highlight)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 88), 1))
         painter.drawLine(rect.width() - 1, 0, rect.width() - 1, rect.height())
         painter.end()
 
@@ -4449,6 +4962,12 @@ class DashboardSettingsPage(QWidget):
             "glyph": "\uE71D",
             "builder": "_build_preferences_category",
         },
+        {
+            "display_name": "仪表盘外观",
+            "content": "调整现代仪表盘的外观",
+            "glyph": "\uE790",
+            "builder": "_build_dashboard_appearance_category",
+        },
     )
 
     OPEN_ACTIONS = (
@@ -4697,6 +5216,14 @@ class DashboardSettingsPage(QWidget):
         self._render_schema(page, entries)
         return page
 
+    def _build_dashboard_appearance_category(self):
+        page, content = self._new_category()
+        entries = [{"type":"title", "label":"效果", "children":[
+            {"type":"item", "key":"dashboard_full_acrylic", "control_type":"switch", "label":"实时亚克力模糊", "note":"启用 Windows 实时背景模糊"},
+        ]}]
+        self._render_schema(page, entries)
+        return page
+
     def _load_values(self):
         self._loading = True
         for key, control in self._controls.items():
@@ -4779,7 +5306,7 @@ class DashboardSettingsPage(QWidget):
 
         sliders = {}
         children = []
-        for key, _label, _kind in fields:
+        for key in fields:
             ui = ANIMATION_PARAMETER_UI.get(key)
             if ui is None:
                 raise KeyError("动画参数缺少界面配置: {}".format(key))
@@ -5506,16 +6033,17 @@ class DashboardSettingsPage(QWidget):
 
 
 ASSIGNMENT_SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "英语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学",
     "biology": "生物", "geography": "地理", "it": "信息", "pe": "体育",
-    "art": "美术", "other": "其他",
+    "music": "音乐", "art": "美术", "other": "其他",
 }
 ASSIGNMENT_SUBJECT_GLYPHS = {
-    "chinese": "\uE982", "maths": "\uF151", "english": "\uE97E",
-    "history": "\uE823", "politics": "\uE825", "physics": "\uE781",
+    "chinese": "\uE982", "maths": "\uE8EF", "english": "\uE774",
+    "history": "\uE81C", "politics": "\uE825", "physics": "\uE781",
     "chemistry": "\uE71C", "biology": "\uE8BE", "geography": "\uE909",
-    "it": "\uE99A", "pe": "\uE805", "other": "\uECA5",
+    "it": "\uE99A", "pe": "\uE805", "music": "\uE8D6",
+    "art": "\uE771", "other": "\uECA5",
 }
 
 
@@ -5815,9 +6343,212 @@ class DashboardAssignmentPage(DashboardSettingsPage):
         assignment_label = QLabel("作业内容")
         assignment_label.setObjectName("settingsRowLabel")
         form.addWidget(assignment_label)
+
+        clipboard_scroll = QScrollArea()
+        clipboard_scroll.setObjectName("assignmentClipboardScroll")
+        clipboard_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        clipboard_scroll.setWidgetResizable(True)
+        clipboard_scroll.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        clipboard_scroll.setStyleSheet(
+            "QScrollArea#assignmentClipboardScroll {"
+            "background: transparent; border: none; }"
+            "QWidget#assignmentClipboardHost { background: transparent; }"
+        )
+        clipboard_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        clipboard_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        enable_auto_hide_scrollbars(clipboard_scroll)
+        enable_touch_scrolling(clipboard_scroll)
+        clipboard_scroll.setFixedHeight(max(48, round(54 * self._scale)))
+        clipboard_host = QWidget()
+        clipboard_host.setObjectName("assignmentClipboardHost")
+        clipboard_layout = QHBoxLayout(clipboard_host)
+        clipboard_layout.setContentsMargins(0, 0, 0, 0)
+        clipboard_scroll.setWidget(clipboard_host)
+
         text_editor = LongTextEdit(original.get("assignment", ""))
         text_editor.apply_scale(self._scale)
         form.addWidget(text_editor, 1)
+        form.addWidget(clipboard_scroll)
+
+        def load_clipboard_buttons():
+            configured = load_config(CONFIG_FILE).get(
+                "assignment_clipboard_buttons", []
+            )
+            if not isinstance(configured, list):
+                return []
+            return [
+                (index, item) for index, item in enumerate(configured)
+                if isinstance(item, dict)
+                and isinstance(item.get("display_name"), str)
+                and item["display_name"].strip()
+                and isinstance(item.get("content"), str)
+                and item["content"]
+            ]
+
+        def append_clipboard_content(value):
+            cursor = text_editor.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText(value)
+            text_editor.setTextCursor(cursor)
+            text_editor.setFocus()
+
+        def open_clipboard_button_editor(button_index=None, initial=None):
+            initial = initial or {}
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            name_label = QLabel("显示名称")
+            name_label.setObjectName("settingsRowLabel")
+            page_layout.addWidget(name_label)
+            name_input = SettingsLineEdit(initial.get("display_name", ""))
+            name_input.apply_scale(self._scale)
+            page_layout.addWidget(name_input)
+            content_label = QLabel("内容")
+            content_label.setObjectName("settingsRowLabel")
+            page_layout.addWidget(content_label)
+            content_input = LongTextEdit(initial.get("content", ""))
+            content_input.apply_scale(self._scale)
+            content_input.setMinimumHeight(round(120 * self._scale))
+            page_layout.addWidget(content_input, 1)
+            page_buttons = QHBoxLayout()
+            cancel_button = DashboardColorButton("取消")
+            cancel_button.clicked.connect(self.dashboard.close_popup_page)
+            page_buttons.addWidget(cancel_button)
+            add_button = DashboardColorButton(
+                "保存" if button_index is not None else "添加", ACCENT
+            )
+            page_buttons.addWidget(add_button)
+            page_buttons.addStretch(1)
+            page_layout.addLayout(page_buttons)
+
+            def save_clipboard_button():
+                display_name = name_input.text().strip()
+                value = content_input.toPlainText()
+                if not display_name:
+                    self.dashboard.show_message_popup(
+                        "输入无效", "显示名称不能为空"
+                    )
+                    name_input.setFocus()
+                    return
+                if not value:
+                    self.dashboard.show_message_popup(
+                        "输入无效", "内容不能为空"
+                    )
+                    content_input.setFocus()
+                    return
+                config = load_config(CONFIG_FILE)
+                buttons = config.get("assignment_clipboard_buttons", [])
+                if not isinstance(buttons, list):
+                    buttons = []
+                updated = {"display_name": display_name, "content": value}
+                if button_index is None:
+                    buttons.append(updated)
+                elif 0 <= button_index < len(buttons):
+                    buttons[button_index] = updated
+                else:
+                    self.dashboard.show_message_popup(
+                        "保存失败", "快捷按钮已不存在"
+                    )
+                    return
+                config["assignment_clipboard_buttons"] = buttons
+                try:
+                    save_config(CONFIG_FILE, config)
+                except (OSError, TypeError, ValueError) as error:
+                    self.dashboard.show_message_popup("保存失败", str(error))
+                    return
+                self.dashboard.close_popup_page()
+                refresh_clipboard_buttons()
+
+            add_button.clicked.connect(save_clipboard_button)
+            self.dashboard.show_top_level_popup(
+                "变更快捷内容" if button_index is not None else "添加快捷内容",
+                custom_content=page,
+            )
+
+        def delete_clipboard_button(button_index):
+            config = load_config(CONFIG_FILE)
+            buttons = config.get("assignment_clipboard_buttons", [])
+            if not isinstance(buttons, list) or not 0 <= button_index < len(buttons):
+                return
+            del buttons[button_index]
+            config["assignment_clipboard_buttons"] = buttons
+            try:
+                save_config(CONFIG_FILE, config)
+            except (OSError, TypeError, ValueError) as error:
+                self.dashboard.show_message_popup("删除失败", str(error))
+                return
+            refresh_clipboard_buttons()
+
+        def show_clipboard_button_menu(button, button_index, item):
+            menu = self.dashboard._new_action_menu()
+            menu.addAction("删除").triggered.connect(
+                lambda _checked=False: delete_clipboard_button(button_index)
+            )
+            menu.addAction("变更").triggered.connect(
+                lambda _checked=False:
+                open_clipboard_button_editor(button_index, item)
+            )
+            self.dashboard._popup_action_menu(menu, button)
+
+        def refresh_clipboard_buttons():
+            while clipboard_layout.count():
+                item = clipboard_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            total_width = 0
+            button_heights = []
+            for button_index, item in load_clipboard_buttons():
+                button = DashboardColorButton(item["display_name"])
+                button.apply_scale(self._scale)
+                button_height = button.sizeHint().height()
+                button.setFixedHeight(button_height)
+                button_heights.append(button_height)
+                button.setFixedWidth(max(64, button.sizeHint().width()))
+                button.clicked.connect(
+                    lambda _checked=False, value=item["content"]:
+                    append_clipboard_content(value)
+                )
+                button.setContextMenuPolicy(
+                    Qt.ContextMenuPolicy.CustomContextMenu
+                )
+                button.customContextMenuRequested.connect(
+                    lambda _position, target=button, index=button_index,
+                    record=item:
+                    show_clipboard_button_menu(target, index, record)
+                )
+                clipboard_layout.addWidget(button)
+                total_width += button.minimumWidth()
+            add_button = DashboardColorButton("+", ACCENT)
+            add_button.apply_scale(self._scale)
+            add_height = add_button.sizeHint().height()
+            add_button.setFixedSize(
+                max(round(36 * self._scale), add_button.sizeHint().width()),
+                add_height,
+            )
+            button_heights.append(add_height)
+            add_button.clicked.connect(open_clipboard_button_editor)
+            clipboard_layout.addWidget(add_button)
+            total_width += add_button.width()
+            clipboard_layout.setSpacing(
+                max(1, round(add_button.fontMetrics().height() * 0.6))
+            )
+            if clipboard_layout.count() > 1:
+                total_width += clipboard_layout.spacing() * (
+                    clipboard_layout.count() - 1
+                )
+            clipboard_layout.addStretch(1)
+            clipboard_host.setMinimumWidth(total_width)
+            row_height = max(button_heights)
+            clipboard_host.setFixedHeight(row_height)
+            clipboard_scroll.setFixedHeight(row_height + max(4, round(8 * self._scale)))
+
+        refresh_clipboard_buttons()
 
         properties = QHBoxLayout()
         hide = SettingsSwitch("隐藏", show_state_text=False)
@@ -7519,7 +8250,7 @@ class DashboardPushPage(DashboardSettingsPage):
 
 
 class DashboardDataPage(DashboardSettingsPage):
-    """数据页：使用统计与备份管理"""
+    """数据页：使用统计与档案管理"""
 
     SIDEBAR_GROUP_LABEL = "数据"
     BACKUP_TYPES = (
@@ -7535,8 +8266,8 @@ class DashboardDataPage(DashboardSettingsPage):
             "builder": "_build_overview_category",
         },
         {
-            "display_name": "备份",
-            "content": "创建、恢复或删除备份",
+            "display_name": "档案",
+            "content": "创建、导入、恢复或删除档案",
             "glyph": "\uE777",
             "builder": "_build_backup_category",
         },
@@ -7572,6 +8303,7 @@ class DashboardDataPage(DashboardSettingsPage):
                 ],
             },
         ], self)
+
         content.addStretch(1)
         self._overview_labels = {
             key: spec.get("widget") for key, spec in labels.items()
@@ -7611,8 +8343,8 @@ class DashboardDataPage(DashboardSettingsPage):
         build_page_content(content, [
             {
                 "type": "item",
-                "label": "备份类型",
-                "note": "选择要查看或管理的备份类别",
+                "label": "档案类型",
+                "note": "选择要查看或管理的档案类别",
                 "control": self._backup_type_combo,
             },
         ], self)
@@ -7620,15 +8352,16 @@ class DashboardDataPage(DashboardSettingsPage):
         self._backup_list = DashboardSchemaList({
             "key": "path",
             "item": {"title": "title", "subtitle": "subtitle"},
-            "empty_text": "暂无备份",
+            "empty_text": "暂无档案",
             "icon": "\uE777",
             "add_entry": True,
-            "add_title": "创建备份",
+            "add_title": "创建档案",
             "add_icon": "\uE710",
             "add_callback": self._create_backup,
             "reorder_callback": lambda *_args: self._refresh_backups(),
             "expandable": {
                 "actions": [
+                    {"label": "导出", "callback": self._export_backup},
                     {"label": "恢复", "callback": self._restore_backup},
                     {"label": "删除", "callback": self._delete_backup},
                 ]
@@ -7654,6 +8387,60 @@ class DashboardDataPage(DashboardSettingsPage):
         self._refresh_backups()
         return page
 
+    def _export_backup(self, record, index):
+        if self._backup_type != "assignment":
+            export_type = "tar" if self._backup_type == "custom" else "json"
+            self._export_backup_file(record, export_type)
+            return
+        self.dashboard.show_top_level_popup(
+            "导出作业",
+            entries=[
+                {"type": "title", "label": "原始JSON", "note": "保留档案中的完整作业数据"},
+                {"type": "actions", "buttons": [
+                    {"label": "导出原始JSON", "callback": lambda: self._export_backup_file(record, "json")},
+                ]},
+                {
+                    "type": "title",
+                    "label": "UAF标准（测试）",
+                    "note": "生成可阅读和交换的 PDF，日期使用作业修改时间，缺失时使用档案文件日期",
+                },
+                {"type": "actions", "buttons": [
+                    {"label": "导出UAF PDF", "callback": lambda: self._export_backup_file(record, "uaf")},
+                ]},
+                {"type": "actions", "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                ]},
+            ],
+        )
+
+    def _export_backup_file(self, record, export_type):
+        source = Path(record["path"])
+        suffix, file_filter = {
+            "json": (".json", "JSON 文件 (*.json)"),
+            "tar": (".tar", "TAR 文件 (*.tar)"),
+            "uaf": (".pdf", "UAF PDF (*.pdf)"),
+        }[export_type]
+        stem = source.name.removesuffix(BACKUP_EXTENSIONS[self._backup_type])
+        path, _ = QFileDialog.getSaveFileName(
+            self.dashboard, f"导出{self._backup_type_label()}档案",
+            str(source.with_name(stem + suffix)), file_filter,
+        )
+        if not path:
+            return
+        try:
+            if export_type == "uaf":
+                raw = _read_archive_json(source)
+                backup_date = datetime.fromtimestamp(source.stat().st_mtime).date()
+                export_uaf_pdf(raw, Path(path), backup_date)
+            else:
+                copy_archive_file(source, path)
+        except (OSError, ValueError, TypeError) as error:
+            self.dashboard.show_message_popup("导出失败", str(error))
+            return
+        if self._backup_type == "assignment":
+            self.dashboard.close_popup_page()
+        show_windows_notification("档案已导出", "导出完成")
+
     def _refresh_backups(self):
         if self._backup_list is None:
             return
@@ -7678,6 +8465,7 @@ class DashboardDataPage(DashboardSettingsPage):
         self._refresh_backups()
 
     def _create_backup(self):
+        backup_type = self._backup_type
         name_control = SettingsLineEdit()
         name_control.setObjectName("settingsControl")
         name_control.apply_scale(self._scale)
@@ -7687,45 +8475,108 @@ class DashboardDataPage(DashboardSettingsPage):
         def commit():
             try:
                 backup = create_manual_backup(
-                    APPLICATION_DIR, self._backup_type, name_control.text()
+                    APPLICATION_DIR, backup_type, name_control.text()
                 )
             except (OSError, ValueError, tarfile.TarError) as error:
-                self.dashboard.show_message_popup("创建备份失败", str(error))
+                self.dashboard.show_message_popup("创建档案失败", str(error))
                 return
             self.dashboard.close_popup_page()
             self._refresh_backups()
             show_windows_notification(
-                "已创建备份：{}".format(backup_display_name(backup)),
+                "已创建档案：{}".format(backup_display_name(backup)),
                 "备份完成",
             )
 
+        entries = [
+            {
+                "type": "item",
+                "label": "档案名称",
+                "note": "备份当前数据时必填，导入时可留空以使用文件名",
+                "control": name_control,
+            },
+            {
+                "type": "actions",
+                "buttons": [{"label": "备份当前数据", "callback": commit, "color": ACCENT}],
+            },
+        ]
+        format_note = {
+            "assignment": "支持作业 JSON 和 UAF PDF",
+            "config": "支持原始配置 JSON",
+            "custom": "支持自定义数据 TAR",
+        }[backup_type]
+        entries.extend([
+            {
+                "type": "title",
+                "label": "从外部导入",
+                "note": format_note + "，校验通过后加入档案列表",
+            },
+            {
+                "type": "actions",
+                "buttons": [{
+                    "label": "选择文件并导入",
+                    "callback": lambda: self._import_archive(backup_type, name_control.text()),
+                }],
+            },
+        ])
+        entries.append({
+            "type": "actions",
+            "buttons": [{"label": "取消", "callback": self.dashboard.close_popup_page}],
+        })
         self.dashboard.show_top_level_popup(
-            "创建备份 - {}".format(self._backup_type_label()),
-            entries=[
-                {
-                    "type": "item",
-                    "label": "备份名称",
-                    "note": "不能为空，也不能以 auto_ 开头",
-                    "control": name_control,
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "创建", "callback": commit, "color": ACCENT},
-                    ],
-                },
-            ],
+            "创建档案 - {}".format(self._backup_type_label()), entries=entries,
+        )
+
+    def _import_archive(self, backup_type, name):
+        file_filter, extensions = {
+            "assignment": (
+                "作业档案 (*.pdf *.json *.json.bak);;UAF PDF (*.pdf);;作业 JSON (*.json *.json.bak)",
+                (".pdf", ".json", ".json.bak"),
+            ),
+            "config": ("配置 JSON (*.json *.json.bak)", (".json", ".json.bak")),
+            "custom": ("自定义数据 TAR (*.tar)", (".tar",)),
+        }[backup_type]
+        path, _ = QFileDialog.getOpenFileName(
+            self.dashboard, f"导入{dict(self.BACKUP_TYPES)[backup_type]}档案", "", file_filter,
+        )
+        if not path:
+            return
+        source = Path(path)
+        try:
+            filename = source.name.lower()
+            if not filename.endswith(extensions):
+                raise ValueError("此档案类别支持的扩展名为 " + "、".join(extensions))
+            stem = source.name[:-len(".json.bak")] if filename.endswith(".json.bak") else source.stem
+            destination = next_backup_path(
+                backup_directory(APPLICATION_DIR, backup_type),
+                BACKUP_EXTENSIONS[backup_type], name=name.strip() or f"导入 {stem}",
+            )
+            if backup_type == "assignment":
+                archive = _read_uaf_archive(source) if filename.endswith(".pdf") else _read_json_archive(source)
+                save_assignment_data(destination, archive)
+            else:
+                validate = validate_custom_archive if backup_type == "custom" else _validate_config_archive
+                copy_archive_file(source, destination, validate=validate)
+        except (OSError, ValueError, TypeError, RecursionError, NotImplementedError, tarfile.TarError) as error:
+            self.dashboard.show_message_popup("导入档案失败", str(error))
+            return
+        self.dashboard.close_popup_page()
+        self._refresh_backups()
+        show_windows_notification(
+            f"已导入档案：{backup_display_name(destination)}", "导入完成",
         )
 
     def _restore_backup(self, record, index):
+        backup_type = self._backup_type
+        message = f"确定恢复{self._backup_type_label()}档案“{record['title']}”吗？"
+        if backup_type == "custom":
+            message += "档案中的文件会覆盖当前同路径的自定义数据"
+        else:
+            message += "当前数据会先自动备份，然后被此档案覆盖"
+
         def confirm():
             try:
                 restore_backup(
-                    APPLICATION_DIR, self._backup_type, record["path"]
+                    APPLICATION_DIR, backup_type, record["path"]
                 )
             except (
                 OSError, ValueError, tarfile.TarError, json.JSONDecodeError,
@@ -7736,14 +8587,11 @@ class DashboardDataPage(DashboardSettingsPage):
             self._after_restore()
 
         self.dashboard.show_top_level_popup(
-            "恢复备份",
+            "恢复档案",
             entries=[
                 {
                     "type": "text",
-                    "text": "确定恢复{}备份“{}”吗？当前数据会先自动备份，"
-                            "然后被此备份覆盖。".format(
-                                self._backup_type_label(), record["title"]
-                            ),
+                    "text": message,
                 },
                 {
                     "type": "actions",
@@ -7769,11 +8617,11 @@ class DashboardDataPage(DashboardSettingsPage):
             self._refresh_backups()
 
         self.dashboard.show_top_level_popup(
-            "删除备份",
+            "删除档案",
             entries=[
                 {
                     "type": "text",
-                    "text": "确定删除备份“{}”吗？此操作不可恢复。".format(
+                    "text": "确定删除档案“{}”吗？此操作不可恢复".format(
                         record["title"]
                     ),
                 },
@@ -7858,7 +8706,7 @@ class DashboardDataPage(DashboardSettingsPage):
                 pass
         self._refresh_backups()
         show_windows_notification(
-            "已恢复{}备份".format(self._backup_type_label()), "恢复完成"
+            "已恢复{}档案".format(self._backup_type_label()), "恢复完成"
         )
 
     def _select_category(self, index, record=True):
@@ -8455,6 +9303,37 @@ class _WindowShell(QWidget):
         self.raise_border()
 
 
+def _set_acrylic_backdrop(hwnd, enabled=True, gradient_color=0x66F8FBFD):
+    class AccentPolicy(ctypes.Structure):
+        _fields_ = [
+            ("accent_state", ctypes.c_int),
+            ("accent_flags", ctypes.c_int),
+            ("gradient_color", ctypes.c_uint),
+            ("animation_id", ctypes.c_int),
+        ]
+
+    class WindowCompositionAttributeData(ctypes.Structure):
+        _fields_ = [
+            ("attribute", ctypes.c_int),
+            ("data", ctypes.POINTER(AccentPolicy)),
+            ("size", ctypes.c_size_t),
+        ]
+
+    policy = AccentPolicy(4 if enabled else 0, 0, gradient_color, 0)
+    data = WindowCompositionAttributeData(
+        19, ctypes.pointer(policy), ctypes.sizeof(policy)
+    )
+    set_attribute = ctypes.WinDLL("user32").SetWindowCompositionAttribute
+    set_attribute.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(WindowCompositionAttributeData),
+    ]
+    set_attribute.restype = ctypes.c_int
+    return bool(
+        set_attribute(ctypes.c_void_p(int(hwnd)), ctypes.byref(data))
+    )
+
+
 class FluentDashboard(QMainWindow):
     def __init__(self, initial_page=None):
         super().__init__()
@@ -8470,8 +9349,16 @@ class FluentDashboard(QMainWindow):
             | Qt.WindowType.WindowMinMaxButtonsHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self._native_backdrop_enabled = False
-        self._backdrop_configured = False
+        self._acrylic_enabled = bool(
+            load_config(CONFIG_FILE).get("dashboard_full_acrylic", True)
+        )
+        self._acrylic_drag_fallback = False
+        self._acrylic_drag_timer = QTimer(self)
+        self._acrylic_drag_timer.setSingleShot(True)
+        self._acrylic_drag_timer.setInterval(1200)
+        self._acrylic_drag_timer.timeout.connect(
+            self._restore_acrylic_after_move
+        )
         self._shutdown_event = None
         self._shutdown_bridge = ShutdownBridge(self)
         self._shutdown_bridge.requested.connect(self.close)
@@ -8586,7 +9473,7 @@ class FluentDashboard(QMainWindow):
             ("推送", "邮件订阅、钉钉接收群组、定时推送和邮件服务", "\uE724", "internal_push"),
             ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
             ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
-            ("数据", "使用统计、备份管理", "\uE9D9", "internal_data"),
+            ("数据", "使用统计、档案管理", "\uE9D9", "internal_data"),
             ("应用", "关于、更新", "\uE946", "internal_app"),
         )
         self._home_features = features
@@ -9074,47 +9961,98 @@ class FluentDashboard(QMainWindow):
         self._apply_shared_sidebar_width()
         self._resize_search()
 
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if (
+            self._acrylic_enabled
+            and sys.platform == "win32"
+            and self.isActiveWindow()
+            and not self._closing
+        ):
+            if not self._acrylic_drag_fallback:
+                self._acrylic_drag_fallback = True
+                self._animate_acrylic_fallback(1.0)
+            self._acrylic_drag_timer.start()
+
+    def _restore_acrylic_after_move(self):
+        if not self._acrylic_drag_fallback:
+            return
+        self._acrylic_drag_fallback = False
+        should_enable = bool(
+            self._acrylic_enabled
+            and self.isActiveWindow()
+            and not self.isMinimized()
+            and not self._closing
+        )
+        self._apply_native_acrylic(should_enable)
+        if should_enable:
+            self._animate_acrylic_fallback(0.0)
+
+    def _animate_acrylic_fallback(self, target):
+        sidebar = self._shared_sidebar
+        previous = getattr(self, "_acrylic_fallback_animation", None)
+        if previous is not None:
+            previous.stop()
+        animation = QPropertyAnimation(
+            sidebar, b"dragFallbackProgress", self
+        )
+        animation.setDuration(180)
+        animation.setStartValue(sidebar.dragFallbackProgress)
+        animation.setEndValue(float(target))
+        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        if target >= 1.0:
+            animation.finished.connect(
+                lambda: self._apply_native_acrylic(False)
+                if self._acrylic_drag_fallback
+                else None
+            )
+        self._acrylic_fallback_animation = animation
+        animation.start()
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if not hasattr(self, "_title_bar"):
             return
         if event.type() == QEvent.Type.WindowStateChange:
             self._title_bar.set_maximized(self.isMaximized())
+        if event.type() == QEvent.Type.ActivationChange:
+            if self._acrylic_drag_fallback:
+                return
+            if self.isActiveWindow():
+                self._apply_native_acrylic(
+                    self._acrylic_enabled and not self.isMinimized()
+                )
+                if self._acrylic_enabled:
+                    self._animate_acrylic_fallback(0.0)
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._configure_acrylic_backdrop()
+        self._apply_native_acrylic(
+            self._acrylic_enabled
+            and self.isActiveWindow()
+            and not self.isMinimized()
+            and not self._acrylic_drag_fallback
+        )
         handle = self.windowHandle()
         if handle is not None and not self._screen_hooked:
             handle.screenChanged.connect(self._on_screen_changed)
             self._screen_hooked = True
 
-    def _configure_acrylic_backdrop(self):
-        if self._backdrop_configured:
+    def _apply_native_acrylic(self, enabled):
+        if not self._acrylic_enabled or sys.platform != "win32":
             return
-        self._backdrop_configured = True
-        if sys.platform == "win32":
-            try:
-                dwmapi = ctypes.WinDLL("dwmapi")
-                set_attribute = dwmapi.DwmSetWindowAttribute
-                set_attribute.argtypes = [
-                    ctypes.c_void_p,
-                    ctypes.c_uint,
-                    ctypes.c_void_p,
-                    ctypes.c_uint,
-                ]
-                set_attribute.restype = ctypes.c_long
-                backdrop_type = ctypes.c_int(3)
-                # DWMWA_SYSTEMBACKDROP_TYPE=38, DWMSBT_TRANSIENTWINDOW=3
-                result = set_attribute(
-                    ctypes.c_void_p(int(self.winId())),
-                    38,
-                    ctypes.byref(backdrop_type),
-                    ctypes.sizeof(backdrop_type),
-                )
-                self._native_backdrop_enabled = result == 0
-            except (AttributeError, OSError, TypeError, ValueError):
-                self._native_backdrop_enabled = False
+        try:
+            self._native_backdrop_enabled = _set_acrylic_backdrop(
+                self.winId(), bool(enabled)
+            )
+        except (
+            AttributeError,
+            OSError,
+            TypeError,
+            ValueError,
+            ctypes.ArgumentError,
+        ):
+            self._native_backdrop_enabled = False
 
     def _on_screen_changed(self, screen):
         if screen is None:
@@ -9398,7 +10336,7 @@ class FluentDashboard(QMainWindow):
 
     def _switch_page(self, page, entering, prepare=None, fade_only=False):
         self._lock_input()
-        outgoing = self._stack.currentWidget().grab()
+        outgoing = self._capture_page_transition_frame(self._stack.currentWidget())
         self._stack.layout().activate()
         if page is self._home_scroll_area:
             self._active_page = None
@@ -9430,8 +10368,23 @@ class FluentDashboard(QMainWindow):
         if prepare is not None:
             prepare()
         self._play_page_transition(
-            self._stack.currentWidget().grab(), outgoing, entering, fade_only
+            self._capture_page_transition_frame(self._stack.currentWidget()),
+            outgoing,
+            entering,
+            fade_only,
         )
+
+    def _capture_page_transition_frame(self, widget):
+        if widget is not self._page_shell:
+            return widget.grab()
+
+        # 保留侧栏的材质和控件颜色，不向快照填入窗口底色
+        dpr = widget.devicePixelRatioF()
+        frame = QPixmap(widget.size() * dpr)
+        frame.setDevicePixelRatio(dpr)
+        frame.fill(Qt.GlobalColor.transparent)
+        widget.render(frame, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        return frame
 
     def _play_page_transition(self, incoming, outgoing, entering, fade_only=False):
         overlay = self._reveal_overlay
@@ -10065,3 +11018,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

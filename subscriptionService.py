@@ -47,7 +47,7 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 SETTINGS_NAME = "subscriptions.json"
 
 SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "英语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
     "geography": "地理", "it": "信息", "pe": "体育", "art": "美术", "other": "其他",
 }
