@@ -2443,6 +2443,7 @@ class DashboardPopupLayer(QWidget):
         content_layout.addStretch(1)
         scroll.setWidget(content)
         enable_auto_hide_scrollbars(scroll)
+        enable_touch_scrolling(scroll)
         layout.addWidget(scroll, 1)
         return wrapper
 
@@ -3424,32 +3425,70 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
 
 
 
-class DashboardListTitle(QLabel):
+class _TapOnlyActivation:
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tap_only = False
+        self._tap_origin = None
+        self._tap_started_at = 0.0
+
+    def _set_tap_only(self, enabled):
+        self._tap_only = bool(enabled)
+
+    def _record_tap_press(self, event):
+        if self._tap_only and event.button() == Qt.MouseButton.LeftButton:
+            self._tap_origin = event.position().toPoint()
+            self._tap_started_at = time.monotonic()
+
+    def _is_valid_tap(self, event):
+        if not self._tap_only:
+            return True
+        origin = self._tap_origin
+        self._tap_origin = None
+        if origin is None:
+            return False
+        moved = (event.position().toPoint() - origin).manhattanLength()
+        held_ms = (time.monotonic() - self._tap_started_at) * 1000
+        return (
+            moved < QApplication.startDragDistance()
+            and held_ms < QApplication.startDragTime()
+        )
+
+
+class DashboardListTitle(_TapOnlyActivation, QLabel):
     clicked = Signal()
 
-    def __init__(self, text="", parent=None):
+    def __init__(self, text="", parent=None, *, tap_only=False):
         super().__init__(text, parent)
+        self._set_tap_only(tap_only)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        self._record_tap_press(event)
+        super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            if self._is_valid_tap(event):
+                self.clicked.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
 
-class DashboardListCard(QWidget):
+class DashboardListCard(_TapOnlyActivation, QWidget):
     """整张名片可点击；内部按钮会自行接收鼠标事件，不会触发名片点击"""
 
     clicked = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, tap_only=False):
         super().__init__(parent)
+        self._set_tap_only(tap_only)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self._record_tap_press(event)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -3458,6 +3497,7 @@ class DashboardListCard(QWidget):
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self.rect().contains(event.position().toPoint())
+            and self._is_valid_tap(event)
         ):
             self.clicked.emit()
             event.accept()
@@ -3813,7 +3853,7 @@ class DashboardSchemaList(QWidget):
     def _make_row(self, record, index, add_entry=False):
         spec = self.schema
         item_spec = spec.get("item", {})
-        host = DashboardListCard()
+        host = DashboardListCard(tap_only=add_entry)
         host.setObjectName("dashboardSchemaListCard")
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         host.setProperty("selected", False)
@@ -3825,7 +3865,8 @@ class DashboardSchemaList(QWidget):
         text_layout = QVBoxLayout(text_host)
         text_layout.setContentsMargins(0, 0, 0, 0)
         title = DashboardListTitle(
-            str(spec.get("add_title", "添加账户") if add_entry else self._value(record, item_spec.get("title")))
+            str(spec.get("add_title", "添加账户") if add_entry else self._value(record, item_spec.get("title"))),
+            tap_only=add_entry,
         )
         title.setObjectName("settingsRowLabel")
         if add_entry:
@@ -8285,7 +8326,9 @@ class CloseSnapshot(QWidget):
     SCALE_RATIO = 0.8
     FADE_DELAY = 30
     FADE_DURATION = 120
+    PRESENT_DELAY = 16
     finished = Signal()
+    presented = Signal()
 
     def __init__(self, pixmap, geometry):
         super().__init__(
@@ -8346,8 +8389,15 @@ class CloseSnapshot(QWidget):
 
     def start(self):
         self.show()
+        self.raise_()
         # 立即上屏，调用方随后把主窗口设为全透明时才不会露出桌面
         self.repaint()
+        QTimer.singleShot(self.PRESENT_DELAY, self._start_animation)
+
+    def _start_animation(self):
+        if not self.isVisible():
+            return
+        self.presented.emit()
         self._animation.start()
 
     def _finish(self):
@@ -8373,8 +8423,12 @@ class CloseSnapshot(QWidget):
         painter.end()
 
 
-class _WindowShell(QWidget):
-    """窗口外壳：自绘主题色描边，避免用底色填充而影响半透明侧边栏"""
+class _WindowBorderOverlay(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -8385,6 +8439,22 @@ class _WindowShell(QWidget):
         painter.end()
 
 
+class _WindowShell(QWidget):
+    """窗口外壳：自绘主题色描边，避免用底色填充而影响半透明侧边栏"""
+
+    def __init__(self):
+        super().__init__()
+        self._border_overlay = _WindowBorderOverlay(self)
+
+    def raise_border(self):
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.raise_border()
+
+
 class FluentDashboard(QMainWindow):
     def __init__(self, initial_page=None):
         super().__init__()
@@ -8392,6 +8462,7 @@ class FluentDashboard(QMainWindow):
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("fluentDashboard")
         self.setWindowTitle(WINDOW_TITLE)
+        self.setContentsMargins(0, 0, 0, 0)
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.FramelessWindowHint
@@ -8447,7 +8518,7 @@ class FluentDashboard(QMainWindow):
         shell = _WindowShell()
         shell.setObjectName("windowShell")
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(1, 1, 1, 1)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
 
         self._stack = QStackedWidget()
@@ -8507,6 +8578,7 @@ class FluentDashboard(QMainWindow):
         loading_layout.addWidget(loading_body, 1)
         self._page_stack.addWidget(self._loading_page)
         self.setCentralWidget(shell)
+        shell.raise_border()
         self._content = central
 
         features = (
@@ -9697,10 +9769,8 @@ class FluentDashboard(QMainWindow):
         overlay = CloseSnapshot(self.grab(), self.geometry())
         overlay.finished.connect(self._finish_close_animation)
         self._close_overlay = overlay
+        overlay.presented.connect(lambda: self.setWindowOpacity(0.0))
         overlay.start()
-        # 保持窗口可见只做透明：隐藏后再 close 不会触发 lastWindowClosed，
-        # 进程会失去退出时机透明度归零同样不遮挡快照
-        self.setWindowOpacity(0.0)
 
     def _finish_close_animation(self):
         self._close_overlay = None
