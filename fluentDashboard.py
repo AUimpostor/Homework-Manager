@@ -6532,7 +6532,9 @@ class DashboardAssignmentPage(DashboardSettingsPage):
                 add_height,
             )
             button_heights.append(add_height)
-            add_button.clicked.connect(open_clipboard_button_editor)
+            add_button.clicked.connect(
+                lambda _checked=False: open_clipboard_button_editor()
+            )
             clipboard_layout.addWidget(add_button)
             total_width += add_button.width()
             clipboard_layout.setSpacing(
