@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "list",
+      "id": "assignments",
+      "schema": {
+        "selection": "single",
+        "key": "_dashboard_key",
+        "reorder_callback": {
+          "$binding": "reorder_assignments"
+        },
+        "add_entry": true,
+        "add_title": "添加作业",
+        "add_icon": "",
+        "add_callback": {
+          "$binding": "add_assignment"
+        },
+        "expandable": {
+          "actions": [
+            {
+              "label": "更改",
+              "callback": {
+                "$binding": "edit_assignment"
+              }
+            },
+            {
+              "label": {
+                "$binding": "visibility_label"
+              },
+              "enabled": {
+                "$binding": "can_toggle_visibility"
+              },
+              "tool_tip": {
+                "$binding": "visibility_tooltip"
+              },
+              "callback": {
+                "$binding": "toggle_visibility"
+              }
+            },
+            {
+              "label": "复制",
+              "callback": {
+                "$binding": "copy_assignment"
+              },
+              "menu_only": true
+            },
+            {
+              "label": "移动",
+              "callback": {
+                "$binding": "move_assignment"
+              },
+              "menu_only": true
+            },
+            {
+              "label": "移除",
+              "callback": {
+                "$binding": "remove_assignment"
+              },
+              "pass_button": true
+            }
+          ]
+        },
+        "empty_text": "暂无作业",
+        "item": {
+          "title": "assignment",
+          "subtitle": "_dashboard_status"
+        }
+      },
+      "data": {
+        "$binding": "assignments"
+      },
+      "object_name": ""
+    }
+  ]
+}

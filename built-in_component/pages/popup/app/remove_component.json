@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "text",
+      "text": {"$binding": "message"}
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {"label": "取消", "callback": {"$binding": "close"}},
+        {
+          "label": "删除",
+          "callback": {"$binding": "remove"},
+          "color": {"$binding": "accent"}
+        }
+      ]
+    }
+  ]
+}

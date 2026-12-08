@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "item",
+      "label": "配置文件（JSON）",
+      "control": {
+        "$binding": "editor"
+      },
+      "full_width": true
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "保存配置",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

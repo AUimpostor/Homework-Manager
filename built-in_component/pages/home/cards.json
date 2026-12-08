@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "page": "settings",
+      "title": "设置",
+      "description": "屏幕浮窗、作业样式、自定义信息、程序",
+      "glyph": "\ue713"
+    },
+    {
+      "page": "push",
+      "title": "推送",
+      "description": "邮件订阅、钉钉接收群组、定时推送和邮件服务",
+      "glyph": "\ue724"
+    },
+    {
+      "component": "assignment_preview",
+      "title": "预览",
+      "description": "预览作业、浏览作业（外部）",
+      "glyph": "\ue7b3"
+    },
+    {
+      "page": "assignment",
+      "title": "编辑",
+      "description": "按科目添加、编辑和管理作业",
+      "glyph": "\ue70f"
+    },
+    {
+      "page": "data",
+      "title": "数据",
+      "description": "使用统计、档案管理",
+      "glyph": "\ue9d9"
+    },
+    {
+      "page": "app",
+      "title": "应用",
+      "description": "关于、更新",
+      "glyph": "\ue946"
+    }
+  ]
+}

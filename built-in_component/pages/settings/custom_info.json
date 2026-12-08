@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "title",
+      "label": "信息",
+      "children": [
+        {
+          "type": "item",
+          "key": "school",
+          "control_type": "text",
+          "label": "学校"
+        },
+        {
+          "type": "item",
+          "key": "class",
+          "control_type": "text",
+          "label": "班级"
+        }
+      ]
+    }
+  ]
+}

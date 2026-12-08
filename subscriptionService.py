@@ -30,6 +30,7 @@ import ssl
 import sys
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from email.message import EmailMessage
@@ -206,11 +207,14 @@ def save_settings(settings, directory=APP_DIR):
         subscriber["secret"] = _protect(
             subscriber.get("secret", ""), "HWM Dingtalk secret"
         )
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        json.dump(value, stream, ensure_ascii=False, indent=2)
-        stream.write("\n")
-    temporary.replace(path)
+    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def assignment_text(directory=APP_DIR):
     data_dir = data_directory(directory)

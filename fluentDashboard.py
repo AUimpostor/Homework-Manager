@@ -18,9 +18,11 @@
 import copy
 import csv
 import ctypes
+import hashlib
 import html
 import io
 import json
+import os
 import random
 import re
 import shutil
@@ -33,8 +35,24 @@ import time
 import webbrowser
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+from dashboardComponentPackages import (
+    COMPONENT_ROUTE_PREFIX,
+    discover_components,
+    read_enabled_components,
+    write_enabled_components,
+)
+from dashboardComponentData import ComponentDataStore
+from dashboardComponentPage import DashboardPackagePageMixin
+from dashboardComponentRuntime import ComponentRuntimeManager
+from dashboardPageRenderer import (
+    DashboardComponents,
+    build_page_content as _build_page_content,
+)
 
 from PySide6.QtCore import (
     Property,
@@ -105,9 +123,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QTime
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QTimeEdit, QSpinBox, QCheckBox
 
 from config import (
     DEFAULT_CONFIG,
@@ -123,6 +139,7 @@ from config import (
     create_config_backup,
     create_custom_backup,
     create_manual_backup,
+    component_custom_directory,
     data_directory,
     ensure_backup_layout,
     list_backups,
@@ -555,7 +572,7 @@ MAX_UI_SCALE = 1.8
 INPUT_LOCK_MS = 240
 
 # 同一按钮在该时长内的重复点击会被忽略，避免双击或按钮将消失时的重复操作
-CLICK_DEBOUNCE_MS = 220
+CLICK_DEBOUNCE_MS = 150
 
 
 def _standard_button_color():
@@ -571,6 +588,8 @@ APPLICATION_DIR = (
     else Path(__file__).resolve().parent
 )
 CONFIG_FILE = data_directory(APPLICATION_DIR) / "config.json"
+DASHBOARD_BUILTIN_DIR = Path(__file__).resolve().parent / "built-in_component"
+DASHBOARD_PAGE_DIR = DASHBOARD_BUILTIN_DIR / "pages"
 LICENSE_BUNDLE_DIR = (
     Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "distribution-licenses"
     if getattr(sys, "frozen", False)
@@ -1779,9 +1798,6 @@ class GlobalSearchPopup(QListWidget):
         self.show()
         self.raise_()
 
-    def activate_current(self):
-        self._activate_item(self.currentItem())
-
     def _activate_item(self, item):
         if item is None:
             return
@@ -2730,8 +2746,8 @@ class DashboardPopupLayer(QWidget):
                 font-size: {max(20, round(28 * scale))}px;
             }}
             QLabel#dashboardPopupPageDescription {{
-                color: #77747b;
-                font-size: {max(10, round(14 * scale))}px;
+                color: #4b4950;
+                font-size: {max(11, round(15 * scale))}px;
             }}
             QLabel#settingsSectionTitle {{
                 font-size: {max(15, round(21 * scale))}px;
@@ -2739,9 +2755,13 @@ class DashboardPopupLayer(QWidget):
             QLabel#settingsRowLabel {{
                 font-size: {max(10, round(15 * scale))}px;
             }}
-            QLabel#settingsPageDescription, QLabel#settingsRowDescription {{
-                color: #77747b;
-                font-size: {max(9, round(13 * scale))}px;
+            QLabel#settingsPageDescription {{
+                color: #38363d;
+                font-size: {max(11, round(15 * scale))}px;
+            }}
+            QLabel#settingsRowDescription {{
+                color: #5c5962;
+                font-size: {max(10, round(14 * scale))}px;
             }}
             QLabel#settingsValue, QLineEdit#settingsValueEditor {{
                 font-size: {max(9, round(14 * scale))}px;
@@ -3880,8 +3900,8 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             font-size: {max(24, round(36 * scale))}px;
         }}
         QLabel#settingsPageDescription {{
-            color: #77747b;
-            font-size: {max(10, round(14 * scale))}px;
+            color: #4b4950;
+            font-size: {max(11, round(15 * scale))}px;
         }}
         QToolButton#settingsNav {{
             text-align: left;
@@ -3947,6 +3967,12 @@ class _TapOnlyActivation:
 
     def _set_tap_only(self, enabled):
         self._tap_only = bool(enabled)
+        self._touch_active = False
+        self._touch_valid = False
+        self._touch_origin = None
+        self._touch_started_at = 0.0
+        if self._tap_only:
+            self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
 
     def _record_tap_press(self, event):
         if self._tap_only and event.button() == Qt.MouseButton.LeftButton:
@@ -3967,6 +3993,47 @@ class _TapOnlyActivation:
             and held_ms < QApplication.startDragTime()
         )
 
+    def _handle_tap_touch(self, event):
+        if not self._tap_only:
+            return False
+        event_type = event.type()
+        if event_type == QEvent.Type.TouchBegin:
+            points = event.points()
+            if points:
+                self._touch_active = True
+                self._touch_valid = True
+                self._touch_origin = points[0].position().toPoint()
+                self._touch_started_at = time.monotonic()
+            event.accept()
+            return True
+        if event_type in (QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd):
+            points = event.points()
+            if self._touch_active and points and self._touch_origin is not None:
+                moved = (points[0].position().toPoint() - self._touch_origin).manhattanLength()
+                held_ms = (time.monotonic() - self._touch_started_at) * 1000
+                self._touch_valid = self._touch_valid and (
+                    moved < QApplication.startDragDistance()
+                    and held_ms < QApplication.startDragTime()
+                )
+                if event_type == QEvent.Type.TouchEnd:
+                    valid = self._touch_valid
+                    self._touch_active = False
+                    self._touch_origin = None
+                    if valid:
+                        self.clicked.emit()
+            elif event_type == QEvent.Type.TouchEnd:
+                self._touch_active = False
+                self._touch_origin = None
+            event.accept()
+            return True
+        if event_type == QEvent.Type.TouchCancel:
+            self._touch_active = False
+            self._touch_valid = False
+            self._touch_origin = None
+            event.accept()
+            return True
+        return False
+
 
 class DashboardListTitle(_TapOnlyActivation, QLabel):
     clicked = Signal()
@@ -3977,16 +4044,27 @@ class DashboardListTitle(_TapOnlyActivation, QLabel):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
         self._record_tap_press(event)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             if self._is_valid_tap(event):
                 self.clicked.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if self._handle_tap_touch(event):
+            return True
+        return super().event(event)
 
 
 class DashboardListCard(_TapOnlyActivation, QWidget):
@@ -4000,6 +4078,9 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._record_tap_press(event)
             event.accept()
@@ -4007,6 +4088,9 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self.rect().contains(event.position().toPoint())
@@ -4016,6 +4100,11 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if self._handle_tap_touch(event):
+            return True
+        return super().event(event)
 
 
 class DashboardSchemaList(QWidget):
@@ -4732,204 +4821,126 @@ class DashboardSchemaList(QWidget):
             host._refresh_category_stack_height()
 
 
-def build_page_content(content, entries, page=None):
-    """Build settings/dashboard content from a small declarative schema.
+def _load_builtin_document(filename):
+    if getattr(sys, "frozen", False):
+        from _hwm_builtin_components import DOCUMENTS
 
-    Schema rules:
-      title: label/text, note, children=[item|link|text]
-      item: label, note, control (QWidget)
-      link: label, note, action or mode/action; action callable or URL
-      text: text, links=[link specs]
-      actions: buttons=[{label, callback, color}]
+        return json.loads(DOCUMENTS[filename])
+    return _read_archive_json(DASHBOARD_BUILTIN_DIR / filename)
 
-    All typography, spacing, and colors are defined by the page stylesheet.
-    """
-    if not isinstance(entries, (list, tuple)):
-        raise TypeError("entries 必须是 list 或 tuple")
 
-    scale = getattr(page, "_scale", 1.0)
+def _load_dashboard_entries(filename, bindings=None):
+    if bindings is None:
+        bindings = {}
+    path = DASHBOARD_PAGE_DIR / filename
+    document = _load_builtin_document(f"pages/{filename}")
+    version = document.get("version") if isinstance(document, dict) else None
+    if type(version) is not int or version != 1:
+        raise ValueError(f"{path.name}：不支持的仪表盘页面定义版本")
+    entries = document.get("entries")
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ValueError(f"{path.name}：entries 必须是对象列表")
 
-    def note_label(note):
-        if note is None or str(note).strip() == "":
-            return None
-        label = QLabel(str(note))
-        label.setObjectName("settingsRowDescription")
-        label.setWordWrap(True)
-        DashboardSettingsPage._align_label(label)
-        return label
+    def resolve(value):
+        if isinstance(value, list):
+            return [resolve(item) for item in value]
+        if isinstance(value, dict):
+            if "$binding" in value:
+                name = value["$binding"]
+                if len(value) != 1 or not isinstance(name, str) or name not in bindings:
+                    raise ValueError(f"{path.name}：无效的页面绑定 {name!r}")
+                return bindings[name]
+            return {key: resolve(item) for key, item in value.items()}
+        return value
 
-    def dispatch_link(spec):
-        action = spec.get("action")
-        mode = spec.get("mode", "auto")
-        if mode in ("goto", "select"):
-            if not callable(action):
-                raise TypeError(f"{mode} 链接的 action 必须是 callable")
-            action()
-        elif mode == "browser":
-            if not isinstance(action, str) or not action.strip():
-                raise ValueError("browser 链接必须提供非空 URL")
-            QDesktopServices.openUrl(QUrl(action))
-        elif mode == "auto":
-            if callable(action):
-                action()
-            elif isinstance(action, str) and action.strip():
-                QDesktopServices.openUrl(QUrl(action))
-            else:
-                raise ValueError("link 项必须提供 callable 或 URL action")
-        else:
-            raise ValueError(f"未知 link mode: {mode!r}")
+    return resolve(entries)
 
-    def add_link(layout, spec):
-        if not isinstance(spec, dict) or not spec.get("label"):
-            raise ValueError("link 必须是包含 label 的字典")
-        label = QLabel()
-        label.setObjectName("settingsLink")
-        label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.LinksAccessibleByMouse
-            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
-        )
-        label.setText(f'<a href="page-action" style="color: {ACCENT}; text-decoration: underline;">{html.escape(str(spec["label"]))}</a>')
-        label.linkActivated.connect(lambda _href, item=spec: dispatch_link(item))
-        spec["widget"] = label
-        layout.addWidget(label)
-        n = note_label(spec.get("note"))
-        if n is not None:
-            layout.addWidget(n)
-        return label
 
-    def add_item(layout, spec):
-        control = spec.get("control")
-        if control is None and page is not None and spec.get("control_type"):
-            control = page._create_page_control(spec)
-            spec["control"] = control
-        if not isinstance(control, QWidget):
-            raise TypeError("item 必须提供 QWidget control 或合法 control_type")
-        row = QWidget()
-        row_layout = QVBoxLayout(row)
-        pad = round(12 * scale)
-        row_layout.setContentsMargins(0, pad, 0, pad)
-        row_layout.setSpacing(max(4, round(8 * scale)))
-        text_host = QWidget()
-        text_layout = QVBoxLayout(text_host)
-        text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(max(3, round(6 * scale)))
-        name = QLabel(str(spec.get("label", "")))
-        name.setObjectName("settingsRowLabel")
-        text_layout.addWidget(name)
-        n = note_label(spec.get("note"))
-        if n is not None:
-            text_layout.addWidget(n)
-        row_layout.addWidget(text_host)
-        # 控件紧跟在说明文本下方；默认左对齐，full_width 时占满整行
-        if spec.get("full_width"):
-            row_layout.addWidget(control)
-        else:
-            row_layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(row)
-        # 记录整行容器，便于调用方按条件显示/隐藏该行
-        spec["row"] = row
-        if page is not None and hasattr(page, "_search_items"):
-            page._search_items.append({
-                "title": spec.get("label", ""),
-                "description": spec.get("note", ""),
-                "category_index": getattr(page, "_current_category_index", 0),
-                "glyph": getattr(page, "_current_category_glyph", ""),
-                "row": row,
-            })
-        return row
+def populate_dashboard_action_menu(menu, choices, scale):
+    actions = []
+    for choice in choices:
+        action = menu.addAction(str(choice["label"]))
+        if choice.get("icon"):
+            action.setIcon(_font_glyph_icon(
+                choice["icon"], "#25252a", max(15, round(16 * scale))
+            ))
+        callback = choice["callback"]
+        action.triggered.connect(lambda _checked=False, run=callback: run())
+        actions.append(action)
+    return actions
 
-    def add_text(layout, spec):
-        host = QWidget()
-        vl = QVBoxLayout(host)
-        vl.setContentsMargins(0, 0, 0, 0)
-        vl.setSpacing(0)
-        label = QLabel(str(spec.get("text", "")))
-        label.setObjectName("settingsPageDescription")
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        vl.addWidget(label)
-        for link_spec in spec.get("links", []):
-            add_link(vl, link_spec)
-        layout.addWidget(host)
-        # 暴露文字标签，便于调用方在数据到达后原地更新内容
-        spec["widget"] = label
-        return host
 
-    def add_actions(layout, spec):
-        actions = spec.get("buttons")
-        if not isinstance(actions, (list, tuple)) or not actions:
-            raise ValueError("actions 必须提供非空 buttons")
-        host = QWidget()
-        row = QHBoxLayout(host)
-        row.setContentsMargins(0, round(8 * scale), 0, round(8 * scale))
-        row.setSpacing(round(8 * scale))
-        for action in actions:
-            if not isinstance(action, dict) or not action.get("label"):
-                raise ValueError("actions.buttons 项必须提供 label")
-            callback = action.get("callback")
-            if not callable(callback):
-                raise TypeError("actions.buttons 项必须提供 callable callback")
-            button = DashboardColorButton(str(action["label"]), parent=host)
-            if action.get("color"):
-                button.setColor(action["color"])
-            button.apply_scale(scale)
-            button.clicked.connect(
-                lambda _checked=False, callback=callback: callback()
-            )
-            action["button"] = button
-            row.addWidget(button)
-        row.addStretch(1)
-        layout.addWidget(host)
-        return host
+def connect_dashboard_action(button, spec, page):
+    callback = spec.get("callback")
+    choices = spec.get("menu")
+    if choices is None and callable(callback):
+        button.clicked.connect(lambda _checked=False: callback())
+        return
+    if callback is not None or not isinstance(choices, list) or not choices:
+        raise ValueError("按钮必须提供 callback 或非空 menu")
 
-    def add_entry(layout, spec, nested=False):
-        if not isinstance(spec, dict):
-            raise TypeError("页面条目必须是字典")
-        kind = spec.get("type")
-        if kind == "title":
-            host = QWidget()
-            vl = QVBoxLayout(host)
-            vl.setContentsMargins(0, 0, 0, 0)
-            vl.setSpacing(0)
-            label = QLabel(str(spec.get("label", spec.get("text", ""))))
-            label.setObjectName("settingsSectionTitle")
-            DashboardSettingsPage._align_label(label)
-            vl.addWidget(label)
-            n = note_label(spec.get("note"))
-            if n is not None:
-                vl.addWidget(n)
-            for child in spec.get("children", []):
-                if child.get("type") not in ("item", "link", "text"):
-                    raise ValueError("title children 仅支持 item/link/text")
-                add_entry(vl, child, nested=True)
-            layout.addWidget(host)
-            return host
-        if kind == "item":
-            # The same renderer handles top-level and nested declarative items.
-            return add_item(layout, spec)
-        if kind == "list":
-            schema = spec.get("schema")
-            if not isinstance(schema, dict):
-                raise TypeError("list entry 必须提供 schema 字典")
-            data = spec.get("data", [])
-            list_widget = DashboardSchemaList(schema, data, page)
-            list_widget.setObjectName(spec.get("object_name", "dashboardSchemaListHost"))
-            layout.addWidget(list_widget)
-            if callable(spec.get("on_selection_changed")):
-                list_widget.selectionChanged.connect(spec["on_selection_changed"])
-            spec["widget"] = list_widget
-            return list_widget
-        if kind == "link":
-            return add_link(layout, spec)
+    def open_menu():
+        dashboard = getattr(page, "dashboard", page)
+        menu = dashboard._new_action_menu()
+        populate_dashboard_action_menu(menu, choices, dashboard._scale)
+        menu.aboutToHide.connect(menu.deleteLater)
+        dashboard._popup_action_menu(menu, button)
+
+    button.clicked.connect(open_menu)
+
+
+def build_standard_dashboard_footer(page, entries):
+    footer = QWidget(page)
+    footer.setObjectName("settingsFooter")
+    row = QHBoxLayout(footer)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    components = DashboardComponents()
+    for spec in entries:
+        kind = spec["type"]
         if kind == "text":
-            return add_text(layout, spec)
-        if kind == "actions":
-            return add_actions(layout, spec)
-        raise ValueError(f"未知页面内容类型: {kind!r}")
+            widget = QLabel(str(spec.get("text", "")), footer)
+            widget.setObjectName("settingsStatus")
+            components.bind_text(spec, widget)
+            row.addWidget(widget, 1)
+        elif kind in ("secondary", "primary"):
+            color = spec.get("color")
+            if color is None:
+                color = ACCENT if kind == "primary" else _standard_button_color()
+            widget = DashboardColorButton(
+                str(spec["label"]), color, footer,
+                disabled_color=spec.get("disabled_color"),
+                disabled_text_color=spec.get("disabled_text_color"),
+            )
+            if spec.get("object_name"):
+                widget.setObjectName(spec["object_name"])
+            if spec.get("accessible_name"):
+                widget.setAccessibleName(spec["accessible_name"])
+                widget.setToolTip(spec["accessible_name"])
+            widget.setEnabled(spec.get("enabled", True))
+            connect_dashboard_action(widget, spec, page)
+            components.buttons.append(widget)
+            row.addWidget(widget)
+        else:
+            raise ValueError(f"未知页底栏项目类型: {kind!r}")
+        components.register(spec, widget)
+    if not any(spec["type"] == "text" for spec in entries):
+        row.insertStretch(0, 1)
+    components.refresh()
+    return footer, components
 
-    for entry in entries:
-        add_entry(content, entry)
-    return content
+
+def build_page_content(content, entries, page=None, *, components=None):
+    return _build_page_content(
+        content,
+        entries,
+        page,
+        components=components,
+        color_button_class=DashboardColorButton,
+        schema_list_class=DashboardSchemaList,
+        action_connector=connect_dashboard_action,
+        accent=ACCENT,
+    )
 
 
 class DashboardSettingsPage(QWidget):
@@ -4942,30 +4953,35 @@ class DashboardSettingsPage(QWidget):
             "display_name": "作业浮窗",
             "content": "亮度和颜色、缩放与布局、显示区域",
             "glyph": "\uE7F4",
+            "id": "display",
             "builder": "_build_display_category",
         },
         {
             "display_name": "作业显示",
             "content": "标题、作业文字和显示样式",
             "glyph": "\uE790",
+            "id": "appearance",
             "builder": "_build_appearance_category",
         },
         {
             "display_name": "信息",
             "content": "学校、班级",
             "glyph": "\uE77B",
+            "id": "custom_info",
             "builder": "_build_custom_info_category",
         },
         {
             "display_name": "程序",
             "content": "启动、打开方式和窗口尺寸",
             "glyph": "\uE71D",
+            "id": "preferences",
             "builder": "_build_preferences_category",
         },
         {
             "display_name": "仪表盘外观",
             "content": "调整现代仪表盘的外观",
             "glyph": "\uE790",
+            "id": "dashboard_appearance",
             "builder": "_build_dashboard_appearance_category",
         },
     )
@@ -5004,6 +5020,8 @@ class DashboardSettingsPage(QWidget):
         self._sidebar_toggle_animation = None
         self._sidebar_button_slide_animation = None
         self._settings_footer = None
+        self._category_components = {}
+        self._additional_footer_buttons = []
         self._build_ui()
         self._load_values()
         self._loading = False
@@ -5014,39 +5032,21 @@ class DashboardSettingsPage(QWidget):
             self, self.CATEGORY_DEFINITIONS
         )
 
-        footer = QWidget()
-        footer.setObjectName("settingsFooter")
+        entries = _load_dashboard_entries("settings/footer.json", {
+            "show_cancel": self._show_cancel_menu,
+            "cancel": self._cancel_changes,
+            "save": self._save,
+        })
+        footer, widgets = build_standard_dashboard_footer(self, entries)
         self._settings_footer = footer
-        footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(0, 0, 0, 0)
-        self.status = QLabel("更改会在保存后生效")
-        self.status.setObjectName("settingsStatus")
-        footer_layout.addWidget(self.status, 1)
-        action_layout = QHBoxLayout()
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.setSpacing(0)
-        self.cancel_button = DashboardColorButton("×", "#ECECEC")
-        self.cancel_button.setObjectName("settingsCancelButton")
-        self.cancel_button.setAccessibleName("取消更改")
-        self.cancel_button.setToolTip("取消更改")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self._show_cancel_menu)
-        action_layout.addWidget(self.cancel_button)
+        self.status = widgets["status"]
+        self.cancel_button = widgets["cancel"]
+        self.save_button = widgets["save"]
         self.cancel_menu = AnimatedActionMenu(self.cancel_button)
         self.cancel_menu.setObjectName("settingsCancelMenu")
-        self.cancel_confirm_action = self.cancel_menu.addAction(
-            "\u00a0\u00a0确定取消更改"
+        self.cancel_confirm_action, = populate_dashboard_action_menu(
+            self.cancel_menu, next(entry["choices"] for entry in entries if entry.get("id") == "cancel"), self._scale
         )
-        self.cancel_confirm_action.triggered.connect(self._cancel_changes)
-        self.save_button = DashboardColorButton(
-            "保存更改", "#315E7D", disabled_color="#AAB8C1",
-            disabled_text_color="#FFFFFF",
-        )
-        self.save_button.setObjectName("settingsSave")
-        self.save_button.setEnabled(False)
-        self.save_button.clicked.connect(self._save)
-        action_layout.addWidget(self.save_button)
-        footer_layout.addLayout(action_layout)
         right_layout.addWidget(footer)
         layout.addWidget(right, 1)
         self._select_category(0)
@@ -5083,15 +5083,11 @@ class DashboardSettingsPage(QWidget):
         layout.addRow(title, control)
         return title
 
-    def _create_page_control(self, spec):
-        """Create/register a control from the declarative page schema."""
-        kind = spec.get("control_type")
-        key = spec.get("key")
-        if not key:
-            raise ValueError("声明式 item control 必须提供 key")
-        if key in self._controls:
-            raise ValueError(f"重复的声明式控件 key: {key!r}")
-        if kind == "slider":
+    @staticmethod
+    def _create_standard_control(spec):
+        kind = spec["control_type"]
+        name = "settingsControl"
+        if kind in ("slider", "number"):
             control = NumberSlider(spec.get("minimum", 0), spec.get("maximum", 100), spec.get("suffix", ""))
             signal = control.valueChanged
             name = "settingsSliderControl"
@@ -5099,88 +5095,87 @@ class DashboardSettingsPage(QWidget):
             control = SettingsComboBox()
             choices = spec.get("choices")
             if not isinstance(choices, (list, tuple)) or not choices:
-                raise ValueError(f"{key}: combo 必须提供非空 choices")
+                raise ValueError("combo 必须提供非空 choices")
             for value, label in choices:
                 control.addItem(str(label), value)
             signal = control.currentIndexChanged
-            name = "settingsControl"
         elif kind == "text":
             control = SettingsLineEdit()
             signal = control.textChanged
-            name = "settingsControl"
+        elif kind == "long_text":
+            control = LongTextEdit()
+            signal = control.textChanged
         elif kind == "color":
             control = SettingsColorButton()
             signal = control.colorChanged
-            name = "settingsControl"
         elif kind == "switch":
-            control = SettingsSwitch(spec.get("control_label", ""))
-            signal = control.stateChanged
-            name = "settingsControl"
+            component_data = "data_key" in spec
+            control = SettingsSwitch(
+                spec.get("control_label", ""), show_state_text=not component_data
+            )
+            signal = control.toggled if component_data else control.stateChanged
         else:
-            raise ValueError(f"{key}: 不支持的 control_type {kind!r}")
+            raise ValueError(f"不支持的 control_type {kind!r}")
         control.setObjectName(name)
+        return control, signal
+
+    def _create_page_control(self, spec):
+        key = spec.get("key")
+        if not key:
+            if not spec.get("id"):
+                raise ValueError("声明式 item control 必须提供 key 或 id")
+            control, _signal = self._create_standard_control(spec)
+            if "value" in spec:
+                self._set_control_value(control, spec["value"])
+            return control
+        if key in self._controls:
+            raise ValueError(f"重复的声明式控件 key: {key!r}")
+        control, signal = self._create_standard_control(spec)
         self._controls[key] = control
         signal.connect(lambda *_args, field=key: self._mark_dirty(field))
         return control
 
     def _render_schema(self, page, entries):
         content = page.layout()
-        build_page_content(content, entries, self)
+        components = DashboardComponents()
+        build_page_content(content, entries, self, components=components)
+        self._category_components[page] = components
         content.addStretch(1)
         return page
+
+    def refresh_category(self, index):
+        page = self.category_stack.widget(index)
+        components = self._category_components.get(page)
+        if components is not None:
+            components.refresh()
 
     # Settings rows, sections, links and controls are rendered exclusively by
     # build_page_content() from declarative entries. Legacy _add_* row builders
     # were removed to avoid parallel imperative construction paths.
 
     def _build_display_category(self):
-        page, content = self._new_category()
-        entries = [
-            {"type":"title", "label":"显示区域", "note":"使用屏幕百分比定位作业浮窗", "children":[
-                {"type":"item", "key":"display_range_left_percent", "control_type":"slider", "label":"左侧", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
-                {"type":"item", "key":"display_range_right_percent", "control_type":"slider", "label":"右侧", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
-                {"type":"item", "key":"display_range_top_percent", "control_type":"slider", "label":"顶部", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
-                {"type":"item", "key":"display_range_bottom_percent", "control_type":"slider", "label":"底部", "note":"显示区域边界", "minimum":0,"maximum":100,"suffix":" %"},
-            ]},
-            {"type":"title", "label":"外观", "children":[
-                {"type":"item", "key":"window_alpha", "control_type":"slider", "label":"窗口透明度", "note":"调整作业浮窗的不透明程度", "minimum":10,"maximum":100,"suffix":" %"},
-                {"type":"item", "key":"section_spacing_permill", "control_type":"slider", "label":"科目间距", "note":"调整不同科目之间的留白", "minimum":1,"maximum":300,"suffix":" ‰"},
-                {"type":"item", "key":"display_animation", "control_type":"combo", "label":"显示动画", "note":"选择作业浮窗的循环动画", "choices":tuple((k,v["label"]) for k,v in DISPLAY_ANIMATION_REGISTRY.items())},
-                {"type":"link", "label":"编辑动画参数", "mode":"goto", "action":self._edit_animation_parameters},
-            ]},
-        ]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/display.json", {
+            "display_animation_choices": [
+                (key, entry["label"]) for key, entry in DISPLAY_ANIMATION_REGISTRY.items()
+            ],
+            "edit_animation_parameters": self._edit_animation_parameters,
+        })
         self._animation_params_link = None
-        self._render_schema(page, entries)
-        return page
+        return self._render_schema(page, entries)
 
     def _build_appearance_category(self):
-        page, content = self._new_category()
-        alignments = (("靠左", "靠左"), ("靠右", "靠右"))
-        theme_params_link = {
-            "type": "link",
-            "label": "编辑标题主题参数",
-            "mode": "goto",
-            "action": self._edit_title_theme_parameters,
-        }
-        entries = [
-            {"type":"title", "label":"标题", "children":[
-                {"type":"item","key":"title_theme","control_type":"combo","label":"标题主题","note":"选择科目标题的显示样式","choices":tuple((key,spec["label"]) for key,spec in TITLE_THEME_REGISTRY.items())},
-                theme_params_link,
-                {"type":"item","key":"title_width_permill","control_type":"slider","label":"标题宽度","note":"标题区域宽度","minimum":1,"maximum":300,"suffix":" ‰"},
-                {"type":"item","key":"title_length_permill","control_type":"slider","label":"标题高度","note":"标题区域高度","minimum":1,"maximum":300,"suffix":" ‰"},
-                {"type":"item","key":"title_font_size","control_type":"slider","label":"标题字号","note":"标题文字大小","minimum":1,"maximum":200,"suffix":" px"},
-                {"type":"item","key":"title_alignment","control_type":"combo","label":"标题排版","note":"设置标题文字对齐方式","choices":alignments},
-            ]},
-            {"type":"title", "label":"作业文字", "children":[
-                {"type":"item","key":"assignment_font_size","control_type":"slider","label":"作业字号","note":"主要作业文字大小","minimum":1,"maximum":200,"suffix":" px"},
-                {"type":"item","key":"assignment_alignment","control_type":"combo","label":"作业排版","note":"设置作业文字对齐方式","choices":alignments},
-                {"type":"item","key":"assignment_font_color","control_type":"color","label":"作业字体颜色","note":"点击色块选择颜色"},
-                {"type":"item","key":"secondary_assignment_font_size","control_type":"slider","label":"次要作业字号","note":"次要作业文字大小","minimum":1,"maximum":200,"suffix":" px"},
-                {"type":"item","key":"secondary_assignment_font_color","control_type":"color","label":"次要作业颜色","note":"点击色块选择颜色"},
-                {"type":"item","key":"assignment_prefix","control_type":"text","label":"作业前缀","note":"显示在每项作业前"},
-                {"type":"item","key":"assignment_suffix","control_type":"text","label":"作业后缀","note":"显示在每项作业后"},
-            ]},
-        ]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/appearance.json", {
+            "title_theme_choices": [
+                (key, spec["label"]) for key, spec in TITLE_THEME_REGISTRY.items()
+            ],
+            "edit_title_theme_parameters": self._edit_title_theme_parameters,
+        })
+        theme_params_link = next(
+            item for entry in entries for item in entry.get("children", ())
+            if item.get("id") == "title_theme_parameters"
+        )
         self._render_schema(page, entries)
         self._title_theme_params_link_spec = theme_params_link
         self._title_theme_params_link = theme_params_link["widget"]
@@ -5191,62 +5186,69 @@ class DashboardSettingsPage(QWidget):
         return page
 
     def _build_preferences_category(self):
-        page, content = self._new_category()
-        entries = [
-            {"type":"title","label":"启动与操作","children":[
-                {"type":"item","key":"auto_start_display","control_type":"switch","label":"开机启动","note":"随 Windows 启动 Homework Manager"},
-                {"type":"item","key":"open_action","control_type":"combo","label":"打开应用时","note":"选择打开 Homework Manager 时显示的页面","choices":self.OPEN_ACTIONS},
-                {"type":"item","key":"tray_click_action","control_type":"combo","label":"点击托盘图标时","note":"选择单击系统托盘图标的操作","choices":tuple((value,label) for value,label in self.TRAY_ACTIONS)},
-                {"type":"link","label":"选择哪些选项显示在托盘菜单上","mode":"select","action":self._edit_tray_menu},
-            ]},
-            {"type":"title","label":"窗口大小","children":[
-                {"type":"item","key":"editor_width_percent","control_type":"slider","label":"编辑器宽度","note":"作业编辑器（旧版）的初始宽度","minimum":10,"maximum":100,"suffix":" %"},
-                {"type":"item","key":"editor_height_percent","control_type":"slider","label":"编辑器高度","note":"作业编辑器（旧版）的初始高度","minimum":10,"maximum":100,"suffix":" %"},
-            ]},
-        ]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/preferences.json", {
+            "open_actions": self.OPEN_ACTIONS,
+            "tray_actions": self.TRAY_ACTIONS,
+            "edit_tray_menu": self._edit_tray_menu,
+        })
         self._render_schema(page, entries)
         return page
 
     def _build_custom_info_category(self):
-        page, content = self._new_category()
-        entries = [{"type":"title","label":"信息","children":[
-            {"type":"item","key":"school","control_type":"text","label":"学校"},
-            {"type":"item","key":"class","control_type":"text","label":"班级"},
-        ]}]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/custom_info.json")
         self._render_schema(page, entries)
         return page
 
     def _build_dashboard_appearance_category(self):
-        page, content = self._new_category()
-        entries = [{"type":"title", "label":"效果", "children":[
-            {"type":"item", "key":"dashboard_full_acrylic", "control_type":"switch", "label":"实时亚克力模糊", "note":"启用 Windows 实时背景模糊"},
-        ]}]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/dashboard_appearance.json")
         self._render_schema(page, entries)
         return page
 
     def _load_values(self):
         self._loading = True
         for key, control in self._controls.items():
-            value = self._config.get(key)
-            if isinstance(control, QCheckBox):
-                control.setChecked(bool(value))
-            elif isinstance(control, QComboBox):
-                index = control.findData(value)
-                if index < 0:
-                    control.addItem(str(value), value)
-                    index = control.count() - 1
-                control.setCurrentIndex(index)
-            elif isinstance(control, NumberSlider):
-                control.setValue(int(value))
-            elif isinstance(control, SettingsColorButton):
-                control.setColor(str(value if value is not None else "#000000"))
-            else:
-                control.setText(str(value if value is not None else ""))
+            self._set_control_value(control, self._config.get(key))
         self._loading = False
         self._dirty = False
         self.cancel_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.status.setText("更改会在保存后生效")
+
+    @staticmethod
+    def _set_control_value(control, value):
+        if isinstance(control, QCheckBox):
+            control.setChecked(bool(value))
+        elif isinstance(control, QComboBox):
+            index = control.findData(value)
+            if index < 0:
+                control.addItem(str(value), value)
+                index = control.count() - 1
+            control.setCurrentIndex(index)
+        elif isinstance(control, NumberSlider):
+            control.setValue(int(value))
+        elif isinstance(control, SettingsColorButton):
+            control.setColor(str(value if value is not None else "#000000"))
+        elif isinstance(control, LongTextEdit):
+            control.setPlainText(value)
+        else:
+            control.setText(str(value if value is not None else ""))
+
+    @staticmethod
+    def _control_value(control):
+        if isinstance(control, QCheckBox):
+            return control.isChecked()
+        if isinstance(control, QComboBox):
+            return control.currentData()
+        if isinstance(control, NumberSlider):
+            return control.value()
+        if isinstance(control, SettingsColorButton):
+            return control.color()
+        if isinstance(control, LongTextEdit):
+            return control.toPlainText()
+        return control.text()
 
     def _mark_dirty(self, _key):
         if self._loading:
@@ -5333,27 +5335,13 @@ class DashboardSettingsPage(QWidget):
             self._mark_dirty("display_animation")
             self.dashboard.close_popup_page()
 
-        content_entries = [
-            {
-                "type": "title",
-                "label": specification["label"],
-                "children": children,
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "取消",
-                        "callback": self.dashboard.close_popup_page,
-                    },
-                    {
-                        "label": "确定",
-                        "callback": commit,
-                        "color": ACCENT,
-                    },
-                ],
-            },
-        ]
+        content_entries = _load_dashboard_entries("popup/settings/animation_parameters.json", {
+            "label": specification['label'],
+            "children": children,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
         self.dashboard.show_top_level_popup(
             "动画参数",
             entries=content_entries,
@@ -5431,27 +5419,13 @@ class DashboardSettingsPage(QWidget):
             self._mark_dirty("title_theme")
             self.dashboard.close_popup_page()
 
-        content_entries = [
-            {
-                "type": "title",
-                "label": specification["label"],
-                "children": children,
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "取消",
-                        "callback": self.dashboard.close_popup_page,
-                    },
-                    {
-                        "label": "确定",
-                        "callback": commit,
-                        "color": ACCENT,
-                    },
-                ],
-            },
-        ]
+        content_entries = _load_dashboard_entries("popup/settings/title_theme_parameters.json", {
+            "label": specification['label'],
+            "children": children,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
         self.dashboard.show_top_level_popup(
             "标题主题参数",
             entries=content_entries,
@@ -5525,21 +5499,12 @@ class DashboardSettingsPage(QWidget):
                     "label": action_labels[key],
                     "control": row,
                 })
-            entries.append({
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "取消",
-                        "callback": self.dashboard.close_popup_page,
-                    },
-                    {
-                        "label": "确定",
-                        "callback": commit,
-                        "color": ACCENT,
-                    },
-                ],
+            actions = _load_dashboard_entries("popup/settings/tray_menu.json", {
+                "close": self.dashboard.close_popup_page,
+                "commit": commit,
+                "accent": ACCENT,
             })
-            return entries
+            return [*entries, *actions]
 
         def rebuild():
             popup = self.dashboard._popup_layer
@@ -5578,6 +5543,7 @@ class DashboardSettingsPage(QWidget):
         ):
             self.dashboard._remember_view()
         self.category_stack.setCurrentIndex(index)
+        self.refresh_category(index)
         self._refresh_category_stack_height()
         self.category_scroll.verticalScrollBar().setValue(0)
         title, description, _page = self._categories[index]
@@ -5768,17 +5734,7 @@ class DashboardSettingsPage(QWidget):
     def _save(self):
         updated = dict(self._config)
         for key, control in self._controls.items():
-            if isinstance(control, QCheckBox):
-                value = control.isChecked()
-            elif isinstance(control, QComboBox):
-                value = control.currentData()
-            elif isinstance(control, NumberSlider):
-                value = control.value()
-            elif isinstance(control, SettingsColorButton):
-                value = control.color()
-            else:
-                value = control.text()
-            updated[key] = value
+            updated[key] = self._control_value(control)
 
         if self._tray_menu_prefs is not None:
             order, visible = self._tray_menu_prefs
@@ -5883,6 +5839,9 @@ class DashboardSettingsPage(QWidget):
         self.save_button.apply_scale(scale)
         self.save_button.setMinimumWidth(round(92 * scale))
         self.save_button.setFixedHeight(round(36 * scale))
+        for button in self._additional_footer_buttons:
+            button.apply_scale(scale)
+            button.setFixedHeight(round(36 * scale))
         cancel_font = QFont(self.font())
         cancel_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
         cancel_font.setPixelSize(max(9, round(14 * scale)))
@@ -5946,15 +5905,19 @@ class DashboardSettingsPage(QWidget):
                 padding-top: {round(22 * scale)}px;
                 padding-bottom: {round(8 * scale)}px;
             }}
-            QLabel#settingsPageDescription, QLabel#settingsRowDescription {{
-                color: #77747b;
-                font-size: {max(9, round(13 * scale))}px;
+            QLabel#settingsPageDescription {{
+                color: #38363d;
+                font-size: {max(11, round(15 * scale))}px;
+            }}
+            QLabel#settingsRowDescription {{
+                color: #5c5962;
+                font-size: {max(10, round(14 * scale))}px;
             }}
             QLabel#settingsRowLabel {{
                 color: #28262b;
                 font-size: {max(10, round(15 * scale))}px;
             }}
-            QLineEdit#settingsControl {{
+            QLineEdit#settingsControl, QDoubleSpinBox#settingsControl {{
                 min-width: {round(200 * scale)}px;
                 background: #ffffff;
                 border: none;
@@ -6064,6 +6027,7 @@ class DashboardAssignmentPage(DashboardSettingsPage):
                 "display_name": "概述",
                 "content": "按科目管理全部作业",
                 "glyph": "\uE74C",
+                "id": "overview",
                 "builder": "_build_assignment_category",
             },
             *(
@@ -6073,6 +6037,7 @@ class DashboardAssignmentPage(DashboardSettingsPage):
                         ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
                     ),
                     "glyph": ASSIGNMENT_SUBJECT_GLYPHS.get(subject, "\uE8D6"),
+                    "id": f"subject:{subject}",
                     "builder": "_build_assignment_category",
                 }
                 for subject in self._assignment_subjects
@@ -6134,18 +6099,13 @@ class DashboardAssignmentPage(DashboardSettingsPage):
         host_layout.setSpacing(round(8 * self._scale))
         if subject is None:
             for item_subject in self._assignment_subjects:
-                title = QLabel(
-                    ASSIGNMENT_SUBJECT_NAMES.get(item_subject, item_subject)
-                )
-                title.setObjectName("settingsSectionTitle")
-                host_layout.addWidget(title)
-                self._add_assignment_list(host_layout, index, item_subject)
+                self._add_assignment_list(host_layout, index, item_subject, heading=True)
         else:
             self._add_assignment_list(host_layout, index, subject)
         host_layout.addStretch(1)
         return host
 
-    def _add_assignment_list(self, layout, category_index, subject):
+    def _add_assignment_list(self, layout, category_index, subject, *, heading=False):
         def edit_assignment(_record, row):
             self._open_assignment_editor(subject, row)
 
@@ -6171,49 +6131,27 @@ class DashboardAssignmentPage(DashboardSettingsPage):
             if self._persist_assignments():
                 self._refresh_assignment_views()
 
-        schema = {
-            "selection": "single",
-            "key": "_dashboard_key",
-            "reorder_callback": reorder_assignments,
-            "add_entry": True,
-            "add_title": "添加作业",
-            "add_icon": "\uE710",
-            "add_callback": lambda _checked=False, key=subject:
-                self._open_assignment_editor(key),
-            "expandable": {"actions": [
-                {"label": "更改", "callback": edit_assignment},
-                {
-                    "label": lambda record:
-                        "显示" if record.get("hide", False) else "隐藏",
-                    "enabled": lambda record: record.get("schedule") is None,
-                    "tool_tip": lambda record:
-                        "此作业的显示状态由计划控制"
-                        if record.get("schedule") is not None else "",
-                    "callback": toggle_visibility,
-                },
-                {
-                    "label": "复制",
-                    "callback": copy_assignment,
-                    "menu_only": True,
-                },
-                {
-                    "label": "移动",
-                    "callback": move_assignment,
-                    "menu_only": True,
-                },
-                {
-                    "label": "移除",
-                    "callback": remove_assignment,
-                    "pass_button": True,
-                },
-            ]},
-            "empty_text": "暂无作业",
-            "item": {"title": "assignment", "subtitle": "_dashboard_status"},
-        }
-        assignment_list = DashboardSchemaList(
-            schema, self._assignment_card_data(subject)
-        )
-        layout.addWidget(assignment_list)
+        entries = _load_dashboard_entries("assignment/subject_list.json", {
+            "reorder_assignments": reorder_assignments,
+            "add_assignment": lambda _checked=False, key=subject: self._open_assignment_editor(key),
+            "edit_assignment": edit_assignment,
+            "visibility_label": lambda record: '显示' if record.get('hide', False) else '隐藏',
+            "can_toggle_visibility": lambda record: record.get('schedule') is None,
+            "visibility_tooltip": lambda record: '此作业的显示状态由计划控制' if record.get('schedule') is not None else '',
+            "toggle_visibility": toggle_visibility,
+            "copy_assignment": copy_assignment,
+            "move_assignment": move_assignment,
+            "remove_assignment": remove_assignment,
+            "assignments": self._assignment_card_data(subject),
+        })
+        if heading:
+            entries.insert(0, {
+                "type": "title",
+                "label": ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
+            })
+        components = DashboardComponents()
+        build_page_content(layout, entries, components=components)
+        assignment_list = components["assignments"]
         self._assignment_lists[(category_index, subject)] = assignment_list
 
     def _assignment_card_data(self, subject):
@@ -6509,7 +6447,10 @@ class DashboardAssignmentPage(DashboardSettingsPage):
                 button_height = button.sizeHint().height()
                 button.setFixedHeight(button_height)
                 button_heights.append(button_height)
-                button.setFixedWidth(max(64, button.sizeHint().width()))
+                button.setFixedWidth(
+                    button.fontMetrics().horizontalAdvance(button.text())
+                    + round(20 * self._scale)
+                )
                 button.clicked.connect(
                     lambda _checked=False, value=item["content"]:
                     append_clipboard_content(value)
@@ -6523,7 +6464,7 @@ class DashboardAssignmentPage(DashboardSettingsPage):
                     show_clipboard_button_menu(target, index, record)
                 )
                 clipboard_layout.addWidget(button)
-                total_width += button.minimumWidth()
+                total_width += button.width()
             add_button = DashboardColorButton("+", ACCENT)
             add_button.apply_scale(self._scale)
             add_height = add_button.sizeHint().height()
@@ -6808,10 +6749,12 @@ class DashboardPushPage(DashboardSettingsPage):
             "display_name": title,
             "content": description,
             "glyph": glyph,
+            "id": category,
             "builder": builder,
         }
-        for (title, description, glyph), builder in zip(
+        for (title, description, glyph), category, builder in zip(
             PUSH_CATEGORIES,
+            ("schedule", "mail", "dingtalk", "format"),
             ("_build_schedule", "_build_subscribers",
              "_build_dingtalk_subscribers", "_build_format"),
         )
@@ -6825,8 +6768,7 @@ class DashboardPushPage(DashboardSettingsPage):
         self._tray_link_gap = QSpacerItem(
             0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
-        self._push_footer_actions = {index: [] for index in range(4)}
-        self._push_footer_action_layout = None
+        self._push_footer_components = None
         from subscriptionService import load_settings
         self.push_settings = load_settings()
         self._source_vars = {}
@@ -6838,18 +6780,27 @@ class DashboardPushPage(DashboardSettingsPage):
         super().__init__(dashboard)
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
-        self.status.setText("推送配置会在保存后生效")
-        self.cancel_button.hide()
-        self.save_button.hide()
-        self._push_footer_action_layout = QHBoxLayout()
-        self._push_footer_action_layout.setContentsMargins(0, 0, 0, 0)
-        self._push_footer_action_layout.setSpacing(0)
-        self._settings_footer.layout().addLayout(
-            self._push_footer_action_layout
-        )
-        for actions in self._push_footer_actions.values():
-            for button in actions:
-                self._push_footer_action_layout.addWidget(button)
+        self._settings_footer.hide()
+        entries = _load_dashboard_entries("push/footer.json", {
+            "save_schedule": self._save_schedule,
+            "send_push": self._show_send_push_confirm,
+            "dingtalk_message": self._open_dingtalk_message_popup,
+            "send_dingtalk": self._show_send_dingtalk_confirm,
+            "edit_settings": self._open_settings_file,
+            "save_format": self._save_format,
+        })
+        footer, widgets = build_standard_dashboard_footer(self, entries)
+        footer_layout = self._settings_footer.parentWidget().layout()
+        footer_layout.insertWidget(footer_layout.indexOf(self._settings_footer) + 1, footer)
+        self._push_footer_components = widgets
+        self.status = widgets["status"]
+        self.save_schedule_button = widgets["save_schedule"]
+        self.send_push_button = widgets["send_push"]
+        self.dingtalk_message_button = widgets["dingtalk_message"]
+        self.send_dingtalk_button = widgets["send_dingtalk"]
+        self.edit_settings_button = widgets["edit_settings"]
+        self.save_format_button = widgets["save_format"]
+        self._update_send_push_button()
         self._select_category(
             self.category_stack.currentIndex(), record=False
         )
@@ -6859,23 +6810,8 @@ class DashboardPushPage(DashboardSettingsPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if not hasattr(self, "_settings_footer"):
-            return
-        self._settings_footer.setVisible(True)
-        active_actions = self._push_footer_actions.get(index, ())
-        for actions in self._push_footer_actions.values():
-            for button in actions:
-                button.setVisible(button in active_actions)
-
-    def _add_push_footer_action(self, category_index, label, callback, color=None):
-        button = DashboardColorButton(
-            label, color or _standard_button_color(), self
-        )
-        button.clicked.connect(
-            lambda _checked=False, action=callback: action()
-        )
-        self._push_footer_actions[category_index].append(button)
-        return button
+        if self._push_footer_components is not None:
+            self._push_footer_components.select_category(index)
 
     def _configure_component(self, control, track=True):
         scale = self._scale
@@ -6901,75 +6837,22 @@ class DashboardPushPage(DashboardSettingsPage):
         return control
 
     def _build_subscribers(self):
-        page, content = self._new_category()
-        schema = {
-            "selection": "single",
-            "key": "email",
-            "add_entry": True,
-            "add_title": "添加账户",
-            "add_icon": "\uE710",
-            "add_callback": lambda: self._open_subscriber_editor(),
-            "icon": {"field": "enabled", "enabled": "\uE715", "disabled": "\uEA39"},
-            "reorder_callback": self._reorder_subscriber_cards,
-            "expandable": {"actions": [
-                {"label": "更改", "callback": self._edit_subscriber},
-                {
-                    "label": "移除",
-                    "callback": self._remove_subscriber,
-                    "pass_button": True,
-                },
-                {
-                    "label": lambda record:
-                    "启用" if record.get("enabled", True) is False else "禁用",
-                    "callback": self._toggle_subscriber,
-                },
-                {
-                    "label": "上移",
-                    "callback": lambda record, index: self._move_subscriber(index, -1),
-                    "menu_only": True,
-                },
-                {
-                    "label": "下移",
-                    "callback": lambda record, index: self._move_subscriber(index, 1),
-                    "menu_only": True,
-                },
-            ]},
-            "empty_text": "暂无邮件订阅",
-            "item": {"title": "nickname", "subtitle": ("salutation", "email")},
-        }
-        list_spec = {
-            "type": "list",
-            "schema": schema,
-            "data": self.push_settings.get("subscribers", []),
-            "object_name": "pushSubscriberList",
-        }
-        entries = [
-            {
-                "type": "title",
-                "label": "收件",
-                "note": "哪些邮箱会收到推送",
-            },
-            list_spec,
-            {
-                "type": "title",
-                "label": "发件",
-                "note": "配置 SMTP 发件服务",
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "配置 SMTP 发件服务",
-                        "callback": self._open_smtp_popup,
-                    },
-                ],
-            },
-        ]
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("push/mail_subscribers.json", {
+            "subscribers": self.push_settings.get("subscribers", []),
+            "add_subscriber": lambda: self._open_subscriber_editor(),
+            "reorder_subscribers": self._reorder_subscriber_cards,
+            "edit_subscriber": self._edit_subscriber,
+            "remove_subscriber": self._remove_subscriber,
+            "subscriber_toggle_label": lambda record:
+                "启用" if record.get("enabled", True) is False else "禁用",
+            "toggle_subscriber": self._toggle_subscriber,
+            "move_subscriber_up": lambda record, index: self._move_subscriber(index, -1),
+            "move_subscriber_down": lambda record, index: self._move_subscriber(index, 1),
+            "open_smtp_settings": self._open_smtp_popup,
+        })
         self._render_schema(page, entries)
-        self.subscriber_list = list_spec["widget"]
-        self.send_push_button = self._add_push_footer_action(
-            1, "推送作业", self._show_send_push_confirm, ACCENT
-        )
+        self.subscriber_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
         return page
 
@@ -7209,22 +7092,15 @@ class DashboardPushPage(DashboardSettingsPage):
             else:
                 subscribers.pop()
 
-        entries = [
-            {"type": "item", "label": "昵称", "control": nickname},
-            {"type": "item", "label": "称呼", "control": salutation},
-            custom_entry,
-            {"type": "item", "label": "电子邮箱", "control": address},
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "取消",
-                        "callback": self.dashboard.close_popup_page,
-                    },
-                    {"label": "确定", "callback": commit, "color": ACCENT},
-                ],
-            },
-        ]
+        entries = _load_dashboard_entries("popup/push/mail_subscriber.json", {
+            "nickname": nickname,
+            "salutation": salutation,
+            "custom_entry": custom_entry,
+            "address": address,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
         self.dashboard.show_top_level_popup(
             "编辑收件邮箱" if editing else "添加收件邮箱",
             entries=entries,
@@ -7304,69 +7180,20 @@ class DashboardPushPage(DashboardSettingsPage):
         )
 
     def _build_dingtalk_subscribers(self):
-        page, content = self._new_category()
-        schema = {
-            "selection": "single",
-            "key": "webhook",
-            "add_entry": True,
-            "add_title": "添加接收群组",
-            "add_icon": "\uE710",
-            "add_callback": lambda: self._open_dingtalk_editor(),
-            "icon": {
-                "field": "enabled",
-                "enabled": "\uE902",
-                "disabled": "\uEA39",
-            },
-            "reorder_callback": self._reorder_dingtalk_cards,
-            "expandable": {"actions": [
-                {"label": "更改", "callback": self._edit_dingtalk_subscriber},
-                {
-                    "label": "移除",
-                    "callback": self._remove_dingtalk_subscriber,
-                    "pass_button": True,
-                },
-                {
-                    "label": lambda record:
-                    "启用" if record.get("enabled", True) is False else "禁用",
-                    "callback": self._toggle_dingtalk_subscriber,
-                },
-                {
-                    "label": "上移",
-                    "callback": lambda record, index:
-                    self._move_dingtalk_subscriber(index, -1),
-                    "menu_only": True,
-                },
-                {
-                    "label": "下移",
-                    "callback": lambda record, index:
-                    self._move_dingtalk_subscriber(index, 1),
-                    "menu_only": True,
-                },
-            ]},
-            "empty_text": "暂无接收群组",
-            "item": {"title": "name"},
-        }
-        list_spec = {
-            "type": "list",
-            "schema": schema,
-            "data": self.push_settings.get("dingtalk_subscribers", []),
-            "object_name": "dingtalkSubscriberList",
-        }
-        self._render_schema(page, [
-            {
-                "type": "title",
-                "label": "接收群组",
-                "note": "通过哪些 Webhook 推送到群组",
-            },
-            list_spec,
-        ])
-        self.dingtalk_list = list_spec["widget"]
-        self.dingtalk_message_button = self._add_push_footer_action(
-            2, "发送消息", self._open_dingtalk_message_popup
-        )
-        self.send_dingtalk_button = self._add_push_footer_action(
-            2, "发送钉钉", self._show_send_dingtalk_confirm, ACCENT
-        )
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("push/dingtalk_subscribers.json", {
+            "add_subscriber": lambda: self._open_dingtalk_editor(),
+            "reorder_dingtalk_cards": self._reorder_dingtalk_cards,
+            "edit_dingtalk_subscriber": self._edit_dingtalk_subscriber,
+            "remove_dingtalk_subscriber": self._remove_dingtalk_subscriber,
+            "toggle_label": lambda record: '启用' if record.get('enabled', True) is False else '禁用',
+            "toggle_dingtalk_subscriber": self._toggle_dingtalk_subscriber,
+            "move_up": lambda record, index: self._move_dingtalk_subscriber(index, -1),
+            "move_down": lambda record, index: self._move_dingtalk_subscriber(index, 1),
+            "subscribers": self.push_settings.get('dingtalk_subscribers', []),
+        })
+        self._render_schema(page, entries)
+        self.dingtalk_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
         return page
 
@@ -7445,21 +7272,14 @@ class DashboardPushPage(DashboardSettingsPage):
         self.dashboard.show_top_level_popup(
             "编辑接收群组" if editing else "添加接收群组",
             description="自定义机器人 Webhook 和加签密钥会加密保存在本机配置中",
-            entries=[
-                {"type": "item", "label": "接收群组名称", "control": name},
-                {"type": "item", "label": "自定义机器人 Webhook", "control": webhook},
-                {"type": "item", "label": "加签密钥（可选）", "control": secret},
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "确定", "callback": commit, "color": ACCENT},
-                    ],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/push/dingtalk_subscriber.json", {
+                "name": name,
+                "webhook": webhook,
+                "secret": secret,
+                "close_popup_page": self.dashboard.close_popup_page,
+                "commit": commit,
+                "accent": ACCENT,
+            }),
         )
 
     def _toggle_dingtalk_subscriber(self, record, _index):
@@ -7560,88 +7380,34 @@ class DashboardPushPage(DashboardSettingsPage):
         self.dashboard.show_top_level_popup(
             "发送钉钉消息",
             description="消息将以 Markdown 格式发送至所选的接收群组",
-            entries=[
-                {
-                    "type": "item",
-                    "label": "消息内容",
-                    "control": message,
-                    "full_width": True,
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "发送", "callback": commit, "color": ACCENT},
-                    ],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/push/dingtalk_message.json", {
+                "message": message,
+                "close_popup_page": self.dashboard.close_popup_page,
+                "commit": commit,
+                "accent": ACCENT,
+            }),
         )
 
     def _build_schedule(self):
-        page, content = self._new_category()
-        self.schedule_enabled = self._configure_component(SettingsSwitch())
-        self.schedule_enabled.setChecked(bool(self.push_settings.get("schedule_enabled")))
-        self.schedule_notification = self._configure_component(SettingsSwitch())
-        self.schedule_notification.setChecked(
-            bool(self.push_settings.get("schedule_notification_enabled", True))
-        )
+        page, _ = self._new_category()
         schedule_channels = self.push_settings.get("schedule_channels", ["email"])
-        self.schedule_email_enabled = self._configure_component(SettingsSwitch())
-        self.schedule_email_enabled.setChecked("email" in schedule_channels)
-        self.schedule_dingtalk_enabled = self._configure_component(SettingsSwitch())
-        self.schedule_dingtalk_enabled.setChecked(
-            "dingtalk" in schedule_channels
-        )
+        values = {
+            "schedule_enabled": self.push_settings.get("schedule_enabled", False),
+            "schedule_email_enabled": "email" in schedule_channels,
+            "schedule_dingtalk_enabled": "dingtalk" in schedule_channels,
+            "schedule_notification": self.push_settings.get("schedule_notification_enabled", True),
+            "schedule_time": self.push_settings.get("schedule_time", "18:00:00"),
+        }
+        self._render_schema(page, _load_dashboard_entries("push/schedule.json", values))
+        controls = self._category_components[page]
+        self.schedule_enabled = self._configure_component(controls["schedule_enabled"])
+        self.schedule_email_enabled = self._configure_component(controls["schedule_email_enabled"])
+        self.schedule_dingtalk_enabled = self._configure_component(controls["schedule_dingtalk_enabled"])
+        self.schedule_notification = self._configure_component(controls["schedule_notification"])
+        self.schedule_time = self._configure_component(controls["schedule_time"])
         self.schedule_enabled.toggled.connect(
             self._update_schedule_controls_enabled
         )
-        self.schedule_time = self._configure_component(
-            SettingsLineEdit(
-                str(self.push_settings.get("schedule_time", "18:00:00"))
-            )
-        )
-        self.save_schedule_button = self._add_push_footer_action(
-            0, "保存定时配置", self._save_schedule, ACCENT
-        )
-        entries = [
-            {
-                "type": "title",
-                "label": "推送计划",
-                "note": "每日在指定时间向所选渠道中的已启用订阅发送作业",
-                "children": [
-                    {
-                        "type": "item",
-                        "label": "启用定时推送",
-                        "control": self.schedule_enabled,
-                    },
-                    {
-                        "type": "item",
-                        "label": "定时邮件",
-                        "control": self.schedule_email_enabled,
-                    },
-                    {
-                        "type": "item",
-                        "label": "定时钉钉",
-                        "control": self.schedule_dingtalk_enabled,
-                    },
-                    {
-                        "type": "item",
-                        "label": "发送成功后通知",
-                        "control": self.schedule_notification,
-                    },
-                    {
-                        "type": "item",
-                        "label": "定时",
-                        "note": "时间格式为 HH:MM:SS，例如：18:30:00",
-                        "control": self.schedule_time,
-                    },
-                ],
-            },
-        ]
-        self._render_schema(page, entries)
         self._update_schedule_controls_enabled()
         return page
 
@@ -7716,48 +7482,26 @@ class DashboardPushPage(DashboardSettingsPage):
     def _open_smtp_popup(self):
         source = self.push_settings.get("source", {})
         self._source_vars = {}
-        children = []
-        for key, label in (
-            ("host", "SMTP 服务器"), ("port", "端口"),
-            ("email", "发件邮箱"), ("username", "SMTP 用户名"),
-            ("password", "SMTP 密码 / 授权码"),
-        ):
+        for key in ("host", "port", "email", "username", "password"):
             field = self._configure_component(
                 SettingsLineEdit(str(source.get(key, ""))), track=False
             )
             if key == "password":
                 field.setEchoMode(QLineEdit.EchoMode.Password)
             self._source_vars[key] = field
-            children.append({"type": "item", "label": label, "control": field})
         self.security = self._configure_component(SettingsComboBox(), track=False)
         self.security.addItems(("SSL", "STARTTLS", "无加密"))
         self.security.setCurrentText(str(source.get("security", "SSL")))
-        children.append({"type": "item", "label": "加密方式", "control": self.security})
         self.smtp_status_label = QLabel("尚未检测")
         self.smtp_status_label.setObjectName("settingsRowDescription")
-        children.append({"type": "item", "label": "连接状态", "control": self.smtp_status_label})
-        entries = [
-            {
-                "type": "title",
-                "label": "发件服务器",
-                "note": "填写发件服务器和账户，并检查连接状态",
-                "children": children,
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "刷新 SMTP 状态",
-                        "callback": self._check_smtp_connection,
-                    },
-                    {
-                        "label": "保存 SMTP 设置",
-                        "callback": self._save_smtp,
-                        "color": ACCENT,
-                    },
-                ],
-            },
-        ]
+        entries = _load_dashboard_entries("popup/push/smtp.json", {
+            **self._source_vars,
+            "security": self.security,
+            "status": self.smtp_status_label,
+            "check_smtp_connection": self._check_smtp_connection,
+            "save_smtp": self._save_smtp,
+            "accent": ACCENT,
+        })
         popup = self.dashboard.show_top_level_popup(
             "邮件发件服务",
             description="配置并检测 SMTP 发件服务",
@@ -7852,96 +7596,25 @@ class DashboardPushPage(DashboardSettingsPage):
             return
 
     def _build_format(self):
-        page, content = self._new_category()
+        page, _ = self._new_category()
         from subscriptionService import DEFAULTS
-        self.title_template = self._configure_component(
-            SettingsLineEdit()
-        )
-        self.title_template.setText(
-            self.push_settings.get("title_template", DEFAULTS["title_template"])
-        )
-        self.body_template = self._configure_component(LongTextEdit())
-        self.body_template.setPlainText(
-            self.push_settings.get("body_template", DEFAULTS["body_template"])
-        )
-        self.dingtalk_template = self._configure_component(LongTextEdit())
-        self.dingtalk_template.setPlainText(
-            self.push_settings.get(
-                "dingtalk_template",
-                DEFAULTS["dingtalk_template"],
-            )
-        )
-        self.edit_settings_button = self._add_push_footer_action(
-            3, "编辑配置文件", self._open_settings_file
-        )
-        self.save_format_button = self._add_push_footer_action(
-            3, "保存格式", self._save_format, ACCENT
-        )
-        entries = [
-            {
-                "type": "title",
-                "label": "邮件格式",
-                "note": "可用的变量：%date% 日期、%time% 时间、%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容",
-                "children": [
-                    {"type": "item", "label": "标题", "control": self.title_template},
-                    {
-                        "type": "item",
-                        "label": "正文（HTML）",
-                        "control": self.body_template,
-                        "full_width": True,
-                    },
-                ],
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {"label": "预览邮件", "callback": self._open_push_preview},
-                ],
-            },
-            {
-                "type": "title",
-                "label": "钉钉格式",
-                "note": "可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容",
-                "children": [
-                    {
-                        "type": "item",
-                        "label": "消息（Markdown）",
-                        "control": self.dingtalk_template,
-                        "full_width": True,
-                    },
-                ],
-            },
-            {
-                "type": "actions",
-                "buttons": [
-                    {
-                        "label": "预览钉钉消息",
-                        "callback": self._open_dingtalk_preview,
-                    },
-                ],
-            },
-            {
-                "type": "link",
-                "label": "更改学校与班级",
-                "mode": "goto",
-                "action": self._open_custom_info_settings,
-            },
-        ]
+        entries = _load_dashboard_entries("push/format.json", {
+            "title_template": self.push_settings.get("title_template", DEFAULTS["title_template"]),
+            "body_template": self.push_settings.get("body_template", DEFAULTS["body_template"]),
+            "open_push_preview": self._open_push_preview,
+            "dingtalk_template": self.push_settings.get("dingtalk_template", DEFAULTS["dingtalk_template"]),
+            "open_dingtalk_preview": self._open_dingtalk_preview,
+            "open_custom_info_settings": self._open_custom_info_settings,
+        })
         self._render_schema(page, entries)
+        controls = self._category_components[page]
+        self.title_template = self._configure_component(controls["title_template"])
+        self.body_template = self._configure_component(controls["body_template"])
+        self.dingtalk_template = self._configure_component(controls["dingtalk_template"])
         return page
 
     def _open_custom_info_settings(self):
-        index = next(
-            (
-                position for position, category in enumerate(
-                    DashboardSettingsPage.CATEGORY_DEFINITIONS
-                )
-                if category["display_name"] == "信息"
-            ),
-            0,
-        )
-        # 先选中目标分类再切换页面，保证转场截取的是目标分类
-        self.dashboard._show_settings(index)
+        self.dashboard.open_page("settings", "custom_info")
 
     def _save_format(self):
         from subscriptionService import DEFAULTS
@@ -7951,11 +7624,9 @@ class DashboardPushPage(DashboardSettingsPage):
                 "title_template", "body_template", "dingtalk_template",
             )
         }
-        self.push_settings["title_template"] = self.title_template.text()
-        self.push_settings["body_template"] = self.body_template.toPlainText()
-        self.push_settings["dingtalk_template"] = (
-            self.dingtalk_template.toPlainText()
-        )
+        self.push_settings.update({
+            key: self._control_value(getattr(self, key)) for key in previous
+        })
         if not self._save_push_settings():
             self.push_settings.update(previous)
 
@@ -8123,24 +7794,12 @@ class DashboardPushPage(DashboardSettingsPage):
                 self.status.setText("推送配置文件已保存")
                 self.dashboard.close_popup_page()
 
-            entries = [
-                {
-                    "type": "item",
-                    "label": "配置文件（JSON）",
-                    "control": editor,
-                    "full_width": True,
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "保存配置", "callback": commit, "color": ACCENT},
-                    ],
-                },
-            ]
+            entries = _load_dashboard_entries("popup/push/settings_file.json", {
+                "editor": editor,
+                "close_popup_page": self.dashboard.close_popup_page,
+                "commit": commit,
+                "accent": ACCENT,
+            })
             self.dashboard.show_top_level_popup(
                 "编辑订阅配置",
                 description=(
@@ -8205,20 +7864,11 @@ class DashboardPushPage(DashboardSettingsPage):
         self.dashboard.show_top_level_popup(
             "钉钉消息预览",
             description="以下为钉钉消息的 Markdown 原文",
-            entries=[
-                {
-                    "type": "text",
-                    "text": text or "（消息为空）",
-                },
-                {
-                    "type": "actions",
-                    "buttons": [{
-                        "label": "关闭",
-                        "callback": self.dashboard.close_popup_page,
-                        "color": ACCENT,
-                    }],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/push/dingtalk_preview.json", {
+                "text": text or '（消息为空）',
+                "close_popup_page": self.dashboard.close_popup_page,
+                "accent": ACCENT,
+            }),
         )
 
     def global_search_entries(self):
@@ -8237,8 +7887,8 @@ class DashboardPushPage(DashboardSettingsPage):
         super().apply_scale(scale)
         for control in self._component_controls:
             self._configure_component(control, track=False)
-        for actions in self._push_footer_actions.values():
-            for button in actions:
+        if self._push_footer_components is not None:
+            for button in self._push_footer_components.buttons:
                 button.apply_scale(scale)
                 button.setFixedHeight(round(36 * scale))
         settings_page = getattr(self.dashboard, "_settings_page", None)
@@ -8265,18 +7915,19 @@ class DashboardDataPage(DashboardSettingsPage):
             "display_name": "概览",
             "content": "使用统计",
             "glyph": "\uE9D9",
+            "id": "overview",
             "builder": "_build_overview_category",
         },
         {
             "display_name": "档案",
-            "content": "创建、导入、恢复或删除档案",
+            "content": "创建、导入、应用或删除档案",
             "glyph": "\uE777",
+            "id": "backup",
             "builder": "_build_backup_category",
         },
     )
 
     def __init__(self, dashboard):
-        self._overview_labels = {}
         self._backup_type = "config"
         self._backup_type_combo = None
         self._backup_list = None
@@ -8290,102 +7941,40 @@ class DashboardDataPage(DashboardSettingsPage):
         return dict(self.BACKUP_TYPES)[self._backup_type]
 
     def _build_overview_category(self):
-        page, content = self._new_category()
-        labels = {
-            key: {"type": "text", "text": ""}
-            for key in ("first_launch", "settings", "push")
-        }
-        build_page_content(content, [
-            {
-                "type": "title",
-                "label": "使用统计",
-                "note": "统计保存在 data/stats.json",
-                "children": [
-                    labels["first_launch"], labels["settings"], labels["push"],
-                ],
-            },
-        ], self)
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("data/overview.json", {
+            "stats": self._overview_stats,
+        })
+        return self._render_schema(page, entries)
 
-        content.addStretch(1)
-        self._overview_labels = {
-            key: spec.get("widget") for key, spec in labels.items()
-        }
-        self._refresh_overview()
-        return page
-
-    def _refresh_overview(self):
+    def _overview_stats(self):
         stats = load_stats(APPLICATION_DIR)
-        values = {
-            "first_launch": "首次启动时间：{}".format(
-                stats.get("first_launch_at") or "尚未记录"
-            ),
-            "settings": "更改设置次数：{} 次".format(
-                stats.get("settings_saved_count", 0)
-            ),
-            "push": "推送总数：{} 次成功推送，共 {} 封邮件、{} 个接收群组".format(
-                stats.get("push_count", 0),
-                stats.get("push_email_count", 0),
-                stats.get("push_dingtalk_count", 0),
-            ),
+        return {
+            "first_launch_at": stats.get("first_launch_at") or "尚未记录",
+            "settings_saved_count": stats.get("settings_saved_count", 0),
+            "push_count": stats.get("push_count", 0),
+            "push_email_count": stats.get("push_email_count", 0),
+            "push_dingtalk_count": stats.get("push_dingtalk_count", 0),
         }
-        for key, label in self._overview_labels.items():
-            if label is not None:
-                label.setText(values[key])
 
     def _build_backup_category(self):
-        page, content = self._new_category()
-        self._backup_type_combo = SettingsComboBox()
-        self._backup_type_combo.setObjectName("settingsControl")
-        for value, label in self.BACKUP_TYPES:
-            self._backup_type_combo.addItem(label, value)
-        self._backup_type_combo.currentIndexChanged.connect(
-            self._on_backup_type_changed
-        )
-        self._configure_backup_combo(self._scale)
-        build_page_content(content, [
-            {
-                "type": "item",
-                "label": "档案类型",
-                "note": "选择要查看或管理的档案类别",
-                "control": self._backup_type_combo,
-            },
-        ], self)
-
-        self._backup_list = DashboardSchemaList({
-            "key": "path",
-            "item": {"title": "title", "subtitle": "subtitle"},
-            "empty_text": "暂无档案",
-            "icon": "\uE777",
-            "add_entry": True,
-            "add_title": "创建档案",
-            "add_icon": "\uE710",
-            "add_callback": self._create_backup,
-            "reorder_callback": lambda *_args: self._refresh_backups(),
-            "expandable": {
-                "actions": [
-                    {"label": "导出", "callback": self._export_backup},
-                    {"label": "恢复", "callback": self._restore_backup},
-                    {"label": "删除", "callback": self._delete_backup},
-                ]
-            },
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("data/backup.json", {
+            "backup_types": self.BACKUP_TYPES,
+            "backup_type": self._backup_type,
+            "create_backup": self._create_backup,
+            "refresh_backups": lambda *_args: self._refresh_backups(),
+            "export_backup": self._export_backup,
+            "restore_backup": self._restore_backup,
+            "delete_backup": self._delete_backup,
+            "reset_config": self._reset_config,
         })
-        content.addWidget(self._backup_list)
-
-        build_page_content(content, [
-            {
-                "type": "title",
-                "label": "维护",
-                "children": [
-                    {
-                        "type": "link",
-                        "label": "恢复默认配置",
-                        "mode": "goto",
-                        "action": self._reset_config,
-                    },
-                ],
-            },
-        ], self)
-        content.addStretch(1)
+        self._render_schema(page, entries)
+        components = self._category_components[page]
+        self._backup_list = components["backups"]
+        self._backup_type_combo = components["backup_type"]
+        self._configure_backup_combo(self._scale)
+        self._backup_type_combo.currentIndexChanged.connect(self._on_backup_type_changed)
         self._refresh_backups()
         return page
 
@@ -8396,23 +7985,11 @@ class DashboardDataPage(DashboardSettingsPage):
             return
         self.dashboard.show_top_level_popup(
             "导出作业",
-            entries=[
-                {"type": "title", "label": "原始JSON", "note": "保留档案中的完整作业数据"},
-                {"type": "actions", "buttons": [
-                    {"label": "导出原始JSON", "callback": lambda: self._export_backup_file(record, "json")},
-                ]},
-                {
-                    "type": "title",
-                    "label": "UAF标准（测试）",
-                    "note": "生成可阅读和交换的 PDF，日期使用作业修改时间，缺失时使用档案文件日期",
-                },
-                {"type": "actions", "buttons": [
-                    {"label": "导出UAF PDF", "callback": lambda: self._export_backup_file(record, "uaf")},
-                ]},
-                {"type": "actions", "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                ]},
-            ],
+            entries=_load_dashboard_entries("popup/data/export.json", {
+                "callback": lambda: self._export_backup_file(record, 'json'),
+                "callback_2": lambda: self._export_backup_file(record, 'uaf'),
+                "close_popup_page": self.dashboard.close_popup_page,
+            }),
         )
 
     def _export_backup_file(self, record, export_type):
@@ -8489,40 +8066,18 @@ class DashboardDataPage(DashboardSettingsPage):
                 "备份完成",
             )
 
-        entries = [
-            {
-                "type": "item",
-                "label": "档案名称",
-                "note": "备份当前数据时必填，导入时可留空以使用文件名",
-                "control": name_control,
-            },
-            {
-                "type": "actions",
-                "buttons": [{"label": "备份当前数据", "callback": commit, "color": ACCENT}],
-            },
-        ]
         format_note = {
             "assignment": "支持作业 JSON 和 UAF PDF",
             "config": "支持原始配置 JSON",
             "custom": "支持自定义数据 TAR",
         }[backup_type]
-        entries.extend([
-            {
-                "type": "title",
-                "label": "从外部导入",
-                "note": format_note + "，校验通过后加入档案列表",
-            },
-            {
-                "type": "actions",
-                "buttons": [{
-                    "label": "选择文件并导入",
-                    "callback": lambda: self._import_archive(backup_type, name_control.text()),
-                }],
-            },
-        ])
-        entries.append({
-            "type": "actions",
-            "buttons": [{"label": "取消", "callback": self.dashboard.close_popup_page}],
+        entries = _load_dashboard_entries("popup/data/create.json", {
+            "name": name_control,
+            "commit": commit,
+            "accent": ACCENT,
+            "import_note": format_note + "，校验通过后加入档案列表",
+            "import_archive": lambda: self._import_archive(backup_type, name_control.text()),
+            "close": self.dashboard.close_popup_page,
         })
         self.dashboard.show_top_level_popup(
             "创建档案 - {}".format(self._backup_type_label()), entries=entries,
@@ -8590,22 +8145,12 @@ class DashboardDataPage(DashboardSettingsPage):
 
         self.dashboard.show_top_level_popup(
             "恢复档案",
-            entries=[
-                {
-                    "type": "text",
-                    "text": message,
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "恢复", "callback": confirm, "color": ACCENT},
-                    ],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/data/restore.json", {
+                "message": message,
+                "close_popup_page": self.dashboard.close_popup_page,
+                "confirm": confirm,
+                "accent": ACCENT,
+            }),
         )
 
     def _delete_backup(self, record, index):
@@ -8620,24 +8165,12 @@ class DashboardDataPage(DashboardSettingsPage):
 
         self.dashboard.show_top_level_popup(
             "删除档案",
-            entries=[
-                {
-                    "type": "text",
-                    "text": "确定删除档案“{}”吗？此操作不可恢复".format(
-                        record["title"]
-                    ),
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "删除", "callback": confirm, "color": ACCENT},
-                    ],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/data/delete.json", {
+                "text": '确定删除档案“{}”吗？此操作不可恢复'.format(record['title']),
+                "close_popup_page": self.dashboard.close_popup_page,
+                "confirm": confirm,
+                "accent": ACCENT,
+            }),
         )
 
     def _reset_config(self):
@@ -8661,23 +8194,11 @@ class DashboardDataPage(DashboardSettingsPage):
 
         self.dashboard.show_top_level_popup(
             "恢复默认配置",
-            entries=[
-                {
-                    "type": "text",
-                    "text": "这会覆盖当前所有设置并重新保存配置，但会保留学校与"
-                            "班级。你确定吗？",
-                },
-                {
-                    "type": "actions",
-                    "buttons": [
-                        {
-                            "label": "取消",
-                            "callback": self.dashboard.close_popup_page,
-                        },
-                        {"label": "恢复", "callback": confirm, "color": ACCENT},
-                    ],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/data/reset_config.json", {
+                "close_popup_page": self.dashboard.close_popup_page,
+                "confirm": confirm,
+                "accent": ACCENT,
+            }),
         )
 
     def _after_restore(self):
@@ -8713,9 +8234,7 @@ class DashboardDataPage(DashboardSettingsPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if index == 0:
-            self._refresh_overview()
-        elif index == 1:
+        if index == 1:
             self._refresh_backups()
 
     def _configure_backup_combo(self, scale):
@@ -8752,13 +8271,22 @@ class DashboardAppPage(DashboardSettingsPage):
             "display_name": "关于",
             "content": "版本信息、许可与项目链接",
             "glyph": "\uE946",
+            "id": "about",
             "builder": "_build_about_category",
         },
         {
             "display_name": "更新",
             "content": "检查正式版本和预发布版本",
             "glyph": "\uE896",
+            "id": "update",
             "builder": "_build_update_category",
+        },
+        {
+            "display_name": "组件",
+            "content": "查看内置组件和管理第三方组件包",
+            "glyph": "\uE74C",
+            "id": "components",
+            "builder": "_build_components_category",
         },
     )
     REQUEST_TIMEOUT = 15
@@ -8777,109 +8305,373 @@ class DashboardAppPage(DashboardSettingsPage):
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self._settings_footer.hide()
         self.status.setText("关于与更新")
+        footer, components = build_standard_dashboard_footer(self, [{
+            "type": "primary",
+            "id": "restart",
+            "label": "重启程序",
+            "menu": [{
+                "label": "\u00a0\u00a0确定重启程序",
+                "icon": "\uE73E",
+                "callback": lambda: request_main_action("restart"),
+            }],
+        }])
+        footer_layout = self._settings_footer.parentWidget().layout()
+        footer_layout.insertWidget(footer_layout.indexOf(self._settings_footer) + 1, footer)
+        self._components_footer = footer
+        restart_button = components["restart"]
+        self._additional_footer_buttons.append(restart_button)
+        restart_button.apply_scale(self._scale)
+        restart_button.setFixedHeight(round(36 * self._scale))
+        footer.setVisible(self.category_stack.currentWidget() is self._components_page)
         self.cancel_button.hide()
         self.save_button.hide()
         self._signals.releases_ready.connect(self._apply_releases)
         self._signals.releases_failed.connect(self._show_release_error)
         self._select_category(self.category_stack.currentIndex(), record=False)
 
-    def _build_about_category(self):
-        page, _content = self._new_category()
-        entries = [
-            {
-                "type": "title",
-                "label": "Homework Manager",
-                "note": "适用于信息化教学的简单作业显示工具",
-                "children": [
-                    {"type": "text", "text": "版本 {}".format(APP_VERSION)},
-                    {"type": "text", "text": "Build {}".format(APP_BUILD)},
-                    {
-                        "type": "link",
-                        "label": "在 GitHub 上查看项目",
-                        "mode": "browser",
-                        "action": PROJECT_URL,
-                    },
-                    {
-                        "type": "link",
-                        "label": "检查更新",
-                        "action": lambda: self._select_category(1),
-                    },
-                ],
-            },
-            {
-                "type": "title",
-                "label": "许可与声明",
-                "children": [
-                    {
-                        "type": "text",
-                        "text": "Copyright (C) 2026 AUimpostor "
-                                "<auimpostor@outlook.com>",
-                    },
-                    {
-                        "type": "link",
-                        "label": "GPL 许可证",
-                        "action": lambda: self._open_license_file("LICENSE.md"),
-                    },
-                    {
-                        "type": "link",
-                        "label": "第三方许可声明",
-                        "action": lambda: self._open_license_file(
-                            "THIRD_PARTY_NOTICES.md"
-                        ),
-                    },
-                    {
-                        "type": "link",
-                        "label": "所有许可文件",
-                        "action": self._open_license_folder,
-                    },
-                ],
-            },
-        ]
-        self._render_schema(page, entries)
+    def _build_components_category(self):
+        page, _ = self._new_category()
+        self._components_page = page
+        self._refresh_components()
         return page
+
+    def _refresh_components(self):
+        self._components_list = None
+        content = self._components_page.layout()
+        while content.count():
+            item = content.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        dashboard = self.dashboard
+        builtin = dashboard._builtin_component
+        packages, enabled, error = dashboard.scan_component_packages()
+        def package_card(name, detail, icon="\uE74C", actions=(), data=None):
+            schema = {
+                "item": {"title": "name", "subtitle": "detail"},
+                "icon": icon,
+            }
+            if actions:
+                schema["expandable"] = {"actions": list(actions)}
+            return {
+                "type": "list", "schema": schema,
+                "data": data if data is not None else [{"name": name, "detail": detail}],
+            }
+
+        entries = [
+            {"type": "title", "label": "内置组件"},
+            package_card(
+                builtin["name"],
+                f"{builtin['description']} ({APP_VERSION})",
+                actions=[{
+                    "label": "详细信息",
+                    "callback": lambda *_args: self._show_component_details(),
+                }],
+            ),
+            {
+                "type": "title", "label": "第三方组件",
+                "note": "将 ZIP 或含 manifest.json 的组件文件夹放入组件目录，启停将在重新打开仪表盘后生效",
+            },
+            {"type": "actions", "buttons": [
+                {"label": "打开组件目录", "callback": dashboard.open_component_directory},
+                {"label": "重新扫描", "callback": self._refresh_components},
+            ]},
+        ]
+        if error:
+            entries.append({"type": "text", "text": error})
+        elif not packages:
+            entries.append({"type": "text", "text": "未发现第三方组件包"})
+        component_records = []
+        for package in packages:
+            actions = [
+                {
+                    "label": "详细信息",
+                    "callback": lambda *_args, item=package: self._show_component_details(item),
+                },
+                {
+                    "label": "删除",
+                    "callback": lambda *_args, item=package: self._confirm_component_removal(item),
+                },
+            ]
+            if package.error:
+                detail = package.error.replace("<", "‹").replace(">", "›")
+                entries.append(package_card(
+                    package.filename, f"无法加载：{detail}", actions=actions,
+                ))
+                continue
+            selected = package.id in enabled
+            active = package.id in dashboard._active_component_ids
+            status = "已启用" if active else "已停用"
+            if selected != active:
+                status = "重启后启用" if selected else "重启后停用"
+            title = package.name
+            if status != "已启用":
+                title += f"（{status}）"
+            description = package.description
+            if package.version:
+                description += f" ({package.version})"
+            record = {"name": title, "detail": description, "enabled": selected}
+            component_records.append(record)
+            if not error:
+                actions.insert(0, {
+                    "label": "停用" if selected else "启用",
+                    "callback": lambda current, _index, key=package.id:
+                        self._toggle_component_enabled(key, current),
+                })
+            entries.append(package_card(
+                package.name, description, package.icon or "\uE74C", actions,
+                data=[record],
+            ))
+        build_page_content(content, entries, self)
+        lists = [entry["widget"] for entry in entries if entry.get("type") == "list"]
+        self._components_list = lists[-len(component_records):] if component_records else []
+        self._component_records = {
+            record["name"]: record for record in component_records
+        }
+        content.addStretch(1)
+        if self.category_stack.currentWidget() is self._components_page:
+            self._refresh_category_stack_height()
+
+    def _show_component_details(self, package=None, *, replace=False):
+        dashboard = self.dashboard
+        close = dashboard.close_popup_page
+        can_disable = False
+        if package is None:
+            builtin = dashboard._builtin_component
+            fields = [
+                ("包名", builtin["name"]),
+                ("包 ID", builtin["id"]),
+                ("包说明", builtin["description"]),
+                ("版本", APP_VERSION),
+                ("包含页面", "、".join(
+                    entry.title for entry in self.dashboard._builtin_page_registrations
+                )),
+            ]
+        elif package.error:
+            fields = [("组件来源", package.filename), ("加载错误", package.error)]
+        else:
+            _, enabled, error = dashboard.scan_component_packages()
+            active = package.id in dashboard._active_component_ids
+            selected = package.id in enabled
+            can_disable = selected and not error
+            status = "已启用" if active else "已停用"
+            if not error and active != selected:
+                status = "下次启动时启用" if selected else "下次启动时停用"
+            fields = [
+                ("包名", package.name),
+                ("包 ID", package.id),
+                ("包说明", package.description),
+                ("版本", package.version),
+                ("作者", package.author),
+                ("网站", package.website),
+                ("启用状态", status),
+                ("所需权限", "、".join(package.permissions) if package.permissions else "无"),
+                ("组件来源", package.filename),
+            ]
+        def disable():
+            if self._set_component_enabled(package.id, False):
+                self._refresh_components()
+                close()
+
+        buttons = []
+        if package is not None:
+            buttons.append({"label": "停用", "callback": disable, "enabled": can_disable})
+            if not package.error:
+                buttons.append({
+                    "label": "管理权限",
+                    "callback": lambda item=package: self._show_component_permissions(item),
+                })
+            buttons.append({
+                "label": "打开所在位置",
+                "callback": lambda: dashboard.open_component_location(package),
+            })
+            buttons.append({
+                "label": "删除",
+                "callback": lambda: self._confirm_component_removal(package, from_details=True),
+            })
+        buttons.append({"label": "取消", "callback": close})
+        entries = _load_dashboard_entries("popup/app/component_details.json", {
+            "details": "\n".join(f"{label}：{value}" for label, value in fields if value),
+            "buttons": buttons,
+        })
+        if replace:
+            dashboard._popup_layer.replace_current_page("组件详细信息", entries)
+        else:
+            dashboard.show_top_level_popup("组件详细信息", entries=entries)
+
+    def _set_component_enabled(self, package_id, enabled):
+        try:
+            self.dashboard.set_component_enabled(package_id, enabled)
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("组件设置未保存", str(error))
+            return False
+        return True
+
+    def _component_permission_entries(self, package):
+        labels = {
+            "open": "打开网址、文件或邮件地址",
+            "process": "启动外部程序并传递参数",
+            "cmd": "运行组件包内的 CMD 脚本",
+            "powershell": "运行组件包内的 PowerShell 脚本",
+            "worker": "启动组件进程并通过 JSON 消息交互",
+        }
+        entries = [{
+            "type": "text",
+            "text": f"{package.name}（{package.id}）声明了自己需要用到这些权限：",
+        }]
+        if not package.permissions:
+            entries.append({"type": "text", "text": "组件未声明需要外部权限"})
+            return entries
+        for permission in package.permissions:
+            label = labels.get(permission, permission)
+            control = SettingsSwitch(label, show_state_text=False)
+            control.setChecked(
+                self.dashboard._component_permission_granted(package, permission)
+            )
+            control.toggled.connect(
+                lambda checked, item=package, key=permission, widget=control:
+                    self._set_component_permission(item, key, checked, widget)
+            )
+            entries.append({"type": "checkbox", "label": label, "control": control})
+        entries.append({
+            "type": "text",
+            "text": (
+                "此文件夹位置获授权，后续编辑内容仍保留授权"
+                if package.is_directory else
+                "授权记录绑定 ZIP 文件指纹，组件包更改后需要重新授权"
+            ),
+        })
+        return entries
+
+    def _show_component_permissions(self, package):
+        dashboard = self.dashboard
+        entries = self._component_permission_entries(package)
+        if dashboard._popup_layer is not None and dashboard._popup_layer.isVisible():
+            dashboard._popup_layer.push_page("管理权限", entries)
+        else:
+            dashboard.show_top_level_popup("管理权限", entries=entries)
+
+    def _set_component_permission(self, package, permission, allowed, control):
+        try:
+            self.dashboard._set_component_permission(package, permission, allowed)
+        except (OSError, ValueError) as error:
+            control.blockSignals(True)
+            control.setChecked(not allowed)
+            control.blockSignals(False)
+            self.dashboard.show_message_popup("组件权限未保存", str(error))
+            return
+        if not allowed:
+            self.dashboard._component_runtime.stop_permission(package.id, permission)
+        self._refresh_components()
+
+    def _confirm_component_removal(self, package, *, from_details=False):
+        def remove():
+            try:
+                self.dashboard.remove_component_package(
+                    package.filename,
+                    delete_data=delete_data_checkbox.isChecked(),
+                )
+            except (OSError, ValueError) as error:
+                self.dashboard.show_message_popup("删除组件失败", str(error))
+                self._refresh_components()
+                return
+            self.dashboard.close_popup_page()
+            self._refresh_components()
+
+        source_kind = "组件文件夹" if package.is_directory else "组件包"
+        message = f"确定删除{source_kind}“{package.filename}”吗？此操作不可恢复"
+        if package.id in self.dashboard._active_component_ids:
+            message += "\n当前已加载的页面将在重启现代仪表盘后移除"
+        entries = _load_dashboard_entries("popup/app/remove_component.json", {
+            "message": message,
+            "close": (lambda: self._show_component_details(package, replace=True))
+            if from_details else self.dashboard.close_popup_page,
+            "remove": remove,
+            "accent": ACCENT,
+        })
+        delete_data_checkbox = SettingsSwitch(
+            "同时删除组件数据", show_state_text=False
+        )
+        delete_data_checkbox.setChecked(True)
+        entries.insert(1, {
+            "type": "checkbox",
+            "label": "同时删除组件数据",
+            "control": delete_data_checkbox,
+        })
+        if from_details:
+            self.dashboard._popup_layer.replace_current_page("删除组件", entries)
+        else:
+            self.dashboard.show_top_level_popup("删除组件", entries=entries)
+
+    def _toggle_component_enabled(self, package_id, record):
+        enabled = not record.get("enabled", False)
+        packages, _, error = self.dashboard.scan_component_packages()
+        package = next(
+            (
+                package for package in packages
+                if package.id == package_id and not package.error
+            ),
+            None,
+        )
+        if error or package is None:
+            self._refresh_components()
+            message = error or "组件包已移除或无法加载，组件列表已刷新"
+            self.dashboard.show_message_popup("组件列表已更新", message)
+            return
+        if not self._set_component_enabled(package_id, enabled):
+            return
+        if not enabled:
+            self.dashboard._component_runtime.stop_component(package_id)
+        record["enabled"] = enabled
+        active = package_id in self.dashboard._active_component_ids
+        status = "已启用" if active else "已停用"
+        if enabled != active:
+            status = "重启后启用" if enabled else "重启后停用"
+        title = package.name
+        if status != "已启用":
+            title += f"（{status}）"
+        record["name"] = title
+        detail = package.description
+        if package.version:
+            detail += f" ({package.version})"
+        record["detail"] = detail
+        # Refresh this package's one-card list so both its subtitle and action label
+        # are rebuilt from the updated record without rebuilding the component page.
+        for widget in self._components_list:
+            if record in widget._data:
+                widget.refresh()
+                break
+
+    def _build_about_category(self):
+        page, _ = self._new_category()
+        return self._render_schema(page, _load_dashboard_entries("app/about.json", {
+            "name": self.dashboard._builtin_component["name"],
+            "version": f"版本 {APP_VERSION}",
+            "build": f"Build {APP_BUILD}",
+            "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
+            "show_updates": lambda: self._select_category(1),
+            "open_license": lambda: self._open_license_file("LICENSE.md"),
+            "open_notices": lambda: self._open_license_file("THIRD_PARTY_NOTICES.md"),
+            "open_license_folder": self._open_license_folder,
+        }))
 
     def _build_update_category(self):
         page, content = self._new_category()
-        status_spec = {"type": "text", "text": "正在检查更新…"}
-        build_page_content(content, [
-            {
-                "type": "title",
-                "label": "当前状态",
-                "children": [
-                    status_spec,
-                    {
-                        "type": "link",
-                        "label": "重新检查更新",
-                        "action": self._check_for_updates,
-                    },
-                ],
-            },
-            {
-                "type": "title",
-                "label": "正式版本",
-                "note": "来自 GitHub Releases 的最新正式版本",
-            },
-        ], self)
-        self._status_label = status_spec.get("widget")
+        entries = _load_dashboard_entries("app/update.json", {
+            "check_updates": self._check_for_updates,
+            "prerelease_notice": PRERELEASE_NOTICE,
+            "open_releases": lambda: self.dashboard.open_builtin_target(PROJECT_URL + "/releases"),
+        })
         self._stable_host = self._new_release_host()
-        content.addWidget(self._stable_host)
-        build_page_content(content, [
-            {
-                "type": "title",
-                "label": "预发布版本",
-                "note": PRERELEASE_NOTICE,
-            },
-        ], self)
         self._prerelease_host = self._new_release_host()
-        content.addWidget(self._prerelease_host)
-        build_page_content(content, [
-            {
-                "type": "link",
-                "label": "在 GitHub 上查看所有版本",
-                "mode": "browser",
-                "action": PROJECT_URL + "/releases",
-            },
-        ], self)
+        components = DashboardComponents()
+        for entry in entries:
+            build_page_content(content, [entry], self, components=components)
+            if entry.get("id") == "stable":
+                content.addWidget(self._stable_host)
+            elif entry.get("id") == "prerelease":
+                content.addWidget(self._prerelease_host)
+        self._status_label = components["status_text"]
         content.addStretch(1)
         self._render_placeholder(self._stable_host, "尚未获取正式版本信息")
         self._render_placeholder(self._prerelease_host, "尚未获取预发布版本信息")
@@ -8897,6 +8689,10 @@ class DashboardAppPage(DashboardSettingsPage):
         if index == 1 and not getattr(self, "_releases_loaded", False):
             if not getattr(self, "_updating", False):
                 QTimer.singleShot(0, self._check_for_updates)
+        if hasattr(self, "_components_footer"):
+            self._components_footer.setVisible(
+                self.category_stack.currentWidget() is self._components_page
+            )
 
     def _check_for_updates(self):
         if self._updating:
@@ -9131,13 +8927,13 @@ class DashboardAppPage(DashboardSettingsPage):
                 "无法打开", "找不到许可文件：{}".format(path)
             )
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        self.dashboard.open_builtin_target(path.as_uri())
 
     def _open_license_folder(self):
         if not LICENSE_BUNDLE_DIR.is_dir():
             self.dashboard.show_message_popup("无法打开", "找不到内嵌许可文件目录")
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(LICENSE_BUNDLE_DIR)))
+        self.dashboard.open_builtin_target(LICENSE_BUNDLE_DIR.as_uri())
 
     def global_search_entries(self):
         return [
@@ -9170,8 +8966,6 @@ class DashboardAppPage(DashboardSettingsPage):
 
 
 class CloseSnapshot(QWidget):
-    """关闭动画：承载窗口快照，先快后慢缩到 80%，再渐隐消失"""
-
     SCALE_DURATION = 60
     SCALE_RATIO = 0.8
     FADE_DELAY = 30
@@ -9196,8 +8990,6 @@ class CloseSnapshot(QWidget):
         self._opacity = 1.0
         self.setGeometry(geometry)
 
-        # 窗口本身不移动也不缩放，只在原位重绘快照的缩放与透明，
-        # 避免逐帧改窗口矩形时被系统取整而让中心左右漂移
         self._scale = QPropertyAnimation(self, b"scaleProgress", self)
         self._scale.setDuration(self.SCALE_DURATION)
         self._scale.setStartValue(0.0)
@@ -9240,7 +9032,6 @@ class CloseSnapshot(QWidget):
     def start(self):
         self.show()
         self.raise_()
-        # 立即上屏，调用方随后把主窗口设为全透明时才不会露出桌面
         self.repaint()
         QTimer.singleShot(self.PRESENT_DELAY, self._start_animation)
 
@@ -9336,10 +9127,59 @@ def _set_acrylic_backdrop(hwnd, enabled=True, gradient_color=0x66F8FBFD):
     )
 
 
+class DashboardPackagePage(DashboardPackagePageMixin, DashboardSettingsPage):
+    pass
+
+
+@dataclass(frozen=True)
+class DashboardPageRegistration:
+    id: str
+    factory: type
+    title: str
+    description: str
+    glyph: str
+    home_order: int
+    prepare: Callable | None = None
+    lazy_search: tuple = ()
+    legacy_attribute: str | None = None
+    home_card: bool = True
+
+    def search_entries(self):
+        if self.lazy_search:
+            return [{
+                "title": title,
+                "description": self.description,
+                "glyph": self.glyph,
+                "target": (self.id, category, None),
+            } for title, category in self.lazy_search]
+        return [{
+            "title": category["display_name"],
+            "description": category["content"],
+            "glyph": category["glyph"],
+            "target": (self.id, category["id"], None),
+        } for category in self.factory.CATEGORY_DEFINITIONS]
+
+
 class FluentDashboard(QMainWindow):
-    def __init__(self, initial_page=None):
+    def __init__(self, initial_page=None, *, page_registrations=()):
         super().__init__()
-        self._initial_page = initial_page if initial_page == "assignment" else None
+        self._page_registry = {}
+        self._page_instances = {}
+        self._builtin_component = _load_builtin_document("manifest.json")
+        self._home_card_specs = _load_dashboard_entries("home/cards.json")
+        self._register_builtin_pages()
+        self._builtin_page_registrations = tuple(self._page_registry.values())
+        self._component_directory = APPLICATION_DIR / "components"
+        self._component_state_path = data_directory(APPLICATION_DIR) / "components_enabled.json"
+        self._component_grants_path = data_directory(APPLICATION_DIR) / "component_permissions.json"
+        self._component_runtime = ComponentRuntimeManager(self, self._component_directory)
+        self._component_startup_error = ""
+        self._active_component_ids = set()
+        self._component_home_cards = []
+        self._register_component_packages()
+        for registration in page_registrations:
+            self.register_page(registration)
+        self._initial_page = initial_page if initial_page in self._page_registry else None
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("fluentDashboard")
         self.setWindowTitle(WINDOW_TITLE)
@@ -9388,11 +9228,8 @@ class FluentDashboard(QMainWindow):
         self._input_lock_timer.setSingleShot(True)
         self._input_lock_timer.timeout.connect(self._input_guard.hide)
         self._click_debouncer = _ClickDebouncer(QApplication.instance())
-        initial_page_attribute = {
-            "assignment": "_assignment_page",
-        }.get(self._initial_page)
-        if initial_page_attribute is not None:
-            page = self._ensure_page(initial_page_attribute)
+        if self._initial_page is not None:
+            page = self._ensure_page(self._initial_page)
             self._active_page = page
             self._shared_sidebar.category_nav_stack.setCurrentWidget(
                 page.category_nav_scroll
@@ -9400,8 +9237,417 @@ class FluentDashboard(QMainWindow):
             self._shared_sidebar.group_label.setText(page.SIDEBAR_GROUP_LABEL)
             self._page_stack.setCurrentWidget(page)
             self._stack.setCurrentWidget(self._page_shell)
-            self._page_preparers[initial_page_attribute]()
+            self._prepare_registered_page(self._initial_page, page)
         self._apply_scale(self._scale)
+
+    def scan_component_packages(self):
+        try:
+            packages = discover_components(self._component_directory)
+        except OSError as error:
+            return (), set(), f"无法扫描组件目录：{error}"
+        try:
+            enabled = read_enabled_components(self._component_state_path)
+        except (OSError, ValueError) as error:
+            return packages, set(), f"无法读取组件启用配置：{error}"
+        return packages, enabled, ""
+
+    def _component_package_fingerprint(self, package):
+        digest = hashlib.sha256()
+        package_path = self._component_directory / package.filename
+        if package.is_directory:
+            if package_path.is_symlink() or getattr(
+                package_path, "is_junction", lambda: False
+            )():
+                raise ValueError("文件夹组件不能是符号链接")
+            for path in package_path.rglob("*"):
+                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                    raise ValueError("文件夹组件不能包含符号链接")
+            digest.update(b"folder-component\0")
+            digest.update(str(package_path.resolve()).casefold().encode("utf-8"))
+        else:
+            with package_path.open("rb") as source:
+                for block in iter(lambda: source.read(128 * 1024), b""):
+                    digest.update(block)
+        return digest.hexdigest()
+
+    def _read_component_permission_grants(self):
+        try:
+            raw = self._component_grants_path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        if len(raw) > 256 * 1024:
+            raise ValueError("组件权限记录过大")
+        value = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError("组件权限记录无效")
+        return value
+
+    def _component_permissions_granted(self, package):
+        return all(
+            self._component_permission_granted(package, permission)
+            for permission in package.permissions
+        )
+
+    def _component_permission_granted(self, package, permission):
+        if permission not in package.permissions:
+            return False
+        try:
+            grants = self._read_component_permission_grants()
+            record = grants.get(package.id, {})
+            permissions = record.get("permissions", []) if isinstance(record, dict) else []
+            return (
+                isinstance(record, dict)
+                and record.get("sha256") == self._component_package_fingerprint(package)
+                and isinstance(permissions, list)
+                and permission in permissions
+            )
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def _set_component_permission(self, package, permission, allowed):
+        if permission not in package.permissions:
+            raise ValueError("组件未声明此权限")
+        grants = self._read_component_permission_grants()
+        fingerprint = self._component_package_fingerprint(package)
+        current = grants.get(package.id, {})
+        if not isinstance(current, dict) or current.get("sha256") != fingerprint:
+            permissions = set()
+        else:
+            current_permissions = current.get("permissions", [])
+            permissions = (
+                set(current_permissions).intersection(package.permissions)
+                if isinstance(current_permissions, list)
+                and all(isinstance(value, str) for value in current_permissions)
+                else set()
+            )
+        if allowed:
+            permissions.add(permission)
+        else:
+            permissions.discard(permission)
+        if permissions:
+            grants[package.id] = {
+                "sha256": fingerprint,
+                "permissions": sorted(permissions),
+            }
+        else:
+            grants.pop(package.id, None)
+        self._write_component_permission_grants(grants)
+
+    def _write_component_permission_grants(self, grants):
+        self._component_grants_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self._component_grants_path.parent,
+                prefix=".component-permissions-", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary = stream.name
+                json.dump(grants, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._component_grants_path)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def _forget_component_permission_grant(self, package_id):
+        grants = self._read_component_permission_grants()
+        if package_id not in grants:
+            return
+        grants.pop(package_id)
+        self._write_component_permission_grants(grants)
+
+    def open_builtin_target(self, target):
+        try:
+            if "open" not in self._builtin_component["permissions"]:
+                raise ValueError("内置组件未声明打开权限")
+            self._component_runtime.open_target(target)
+        except (OSError, ValueError) as error:
+            self.show_message_popup("无法打开", str(error))
+
+    def run_component_action(self, package, action, data_store):
+        required_permission = {
+            "open": "open",
+            "process": "process",
+            "cmd": "cmd",
+            "powershell": "powershell",
+            "worker": "worker",
+        }.get(action.get("type"))
+        if (required_permission is None
+                or not self._component_permission_granted(package, required_permission)):
+            def argument_description(specifications):
+                values = []
+                for item in specifications or []:
+                    if isinstance(item, dict):
+                        source = item.get("data", item.get("resource", "未知来源"))
+                        kind = "数据键" if "data" in item else "资源"
+                        values.append(f"{kind} {source}")
+                    else:
+                        values.append(str(item))
+                return "，参数：" + " ".join(values) if values else ""
+
+            operation_type, operation_content = {
+                "open": ("打开", action.get("target", "未知目标")),
+                "process": (
+                    "启动外部程序",
+                    action.get("program", "未知程序")
+                    + argument_description(action.get("args")),
+                ),
+                "cmd": (
+                    "运行 CMD 脚本",
+                    action.get("script", "未知脚本")
+                    + argument_description(action.get("args")),
+                ),
+                "powershell": (
+                    "运行 PowerShell 脚本",
+                    action.get("script", "未知脚本")
+                    + argument_description(action.get("args")),
+                ),
+                "worker": (
+                    "调用运行时动作",
+                    action.get("action", "未知动作")
+                    + argument_description(action.get("args")),
+                ),
+            }.get(action.get("type"), ("执行组件动作", "未知操作"))
+            blocked_line = (
+                f"{package.name}（{package.id}）试图{operation_type}："
+                f"{operation_content}，但是被拦截了。"
+            )
+            entries = [
+                {"type": "text", "text": blocked_line},
+                {"type": "text", "text": "此操作需要外部权限，请在组件详细信息的“管理权限”中授权"},
+                {
+                    "type": "link",
+                    "label": f"转到{package.name}（{package.id}）的详细信息",
+                    "mode": "goto",
+                    "action": lambda: self._open_component_details_from_permission(package),
+                },
+                {"type": "actions", "buttons": [{
+                    "label": "确定",
+                    "callback": self.close_popup_page,
+                    "color": ACCENT,
+                }]},
+            ]
+            self.show_top_level_popup("组件操作未授权", entries=entries)
+            return
+        try:
+            self._component_runtime.run_action(package, action, data_store)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.show_message_popup("组件运行失败", str(error))
+
+    def _open_component_details_from_permission(self, package):
+        app_page = self._ensure_page("app")
+        self._select_registered_category(app_page, "components")
+        self.open_page("app", "components")
+        app_page._show_component_details(
+            package, replace=self._popup_layer is not None
+        )
+
+    def set_component_enabled(self, package_id, enabled):
+        packages, selected, error = self.scan_component_packages()
+        if error:
+            raise ValueError(error)
+        if not any(package.id == package_id and not package.error for package in packages):
+            raise ValueError("组件包已移除或无法加载")
+        if enabled:
+            selected.add(package_id)
+        else:
+            selected.discard(package_id)
+        self._component_state_path.parent.mkdir(parents=True, exist_ok=True)
+        write_enabled_components(self._component_state_path, selected)
+
+    def remove_component_package(self, filename, *, delete_data=False):
+        packages = discover_components(self._component_directory)
+        package = next(
+            (package for package in packages if package.filename == filename),
+            None,
+        )
+        if package is None:
+            raise ValueError("组件包已移除或无法访问")
+        enabled = (
+            read_enabled_components(self._component_state_path)
+            if package.id else set()
+        )
+        was_enabled = package.id in enabled
+        if was_enabled:
+            enabled.remove(package.id)
+            write_enabled_components(self._component_state_path, enabled)
+        runtime_manager = getattr(self, "_component_runtime", None)
+        if package.id and runtime_manager is not None:
+            runtime_manager.stop_component(package.id)
+        component_path = self._component_directory / filename
+        try:
+            if package.is_directory:
+                shutil.rmtree(component_path)
+            else:
+                component_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as removal_error:
+            if was_enabled:
+                enabled.add(package.id)
+                try:
+                    write_enabled_components(self._component_state_path, enabled)
+                except OSError as rollback_error:
+                    raise OSError(
+                        f"删除组件失败：{removal_error}；恢复启用状态失败：{rollback_error}"
+                    ) from rollback_error
+            raise
+        if delete_data and package.id:
+            component_data_directory = component_custom_directory(
+                APPLICATION_DIR, package.id
+            )
+            if component_data_directory.exists() or component_data_directory.is_symlink():
+                shutil.rmtree(component_data_directory)
+        forget_grant = getattr(self, "_forget_component_permission_grant", None)
+        if package.id and callable(forget_grant):
+            forget_grant(package.id)
+
+    def open_component_location(self, package):
+        try:
+            directory = self._component_directory
+            if package is not None and not (directory / package.filename).exists():
+                raise FileNotFoundError("组件文件已移除")
+            directory.mkdir(parents=True, exist_ok=True)
+            if package is not None:
+                target = (directory / package.filename).resolve()
+                if package.is_directory:
+                    subprocess.Popen(["explorer.exe", str(target)])
+                else:
+                    subprocess.Popen(["explorer.exe", "/select,", str(target)])
+                return
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory.resolve()))):
+                raise OSError(f"无法打开组件目录：{directory}")
+        except OSError as error:
+            self.show_message_popup("无法打开所在位置", str(error))
+
+    def open_component_directory(self):
+        try:
+            self._component_directory.mkdir(exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._component_directory))):
+                return
+        except OSError as error:
+            self.show_message_popup("无法打开组件目录", str(error))
+            return
+        self.show_message_popup("无法打开组件目录", str(self._component_directory))
+
+    def _register_component_packages(self):
+        packages, enabled, error = self.scan_component_packages()
+        self._component_startup_error = error
+        if error:
+            return
+        for package in packages:
+            if package.error or package.id not in enabled:
+                continue
+            data_store = ComponentDataStore(
+                APPLICATION_DIR, package.id, package.data_defaults
+            )
+            for page in package.pages:
+                page_id = package.route(page["id"])
+                glyph = package.icon or "\uE74C"
+                factory = type("PackageDashboardPage", (DashboardPackagePage,), {
+                    "SIDEBAR_GROUP_LABEL": package.name,
+                    "CATEGORY_DEFINITIONS": ({
+                        "id": "content",
+                        "display_name": page["title"],
+                        "content": page["description"],
+                        "glyph": glyph,
+                        "builder": "_build_package_content",
+                    },),
+                    "package_entries": page["entries"],
+                    "COMPONENT_PACKAGE": package,
+                    "package_route": staticmethod(package.route),
+                    "package_data_store": data_store,
+                })
+                self._register_page(DashboardPageRegistration(
+                    page_id, factory, page["title"], page["description"], glyph,
+                    len(self._page_registry) + 1,
+                    prepare=lambda page: page.refresh_component_data(),
+                    home_card=False,
+                ), component=True)
+            self._component_home_cards.extend(
+                (card["title"], card["description"], package.icon or "\uE74C",
+                 f"internal_{package.route(card['page'])}")
+                for card in package.home_cards
+            )
+            self._active_component_ids.add(package.id)
+
+    def register_page(self, registration):
+        """Register a host-provided page before the dashboard UI is built."""
+        if hasattr(self, "_home_features"):
+            raise RuntimeError("页面必须在构建仪表盘前注册")
+        self._register_page(registration)
+
+    def _register_page(self, registration, *, component=False):
+        page_id = registration.id
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]*", page_id)
+            or page_id in ("home", "component")
+        ):
+            raise ValueError(f"无效的页面 ID: {page_id!r}")
+        if page_id.startswith(COMPONENT_ROUTE_PREFIX) != component:
+            raise ValueError(
+                f"页面 ID 前缀 {COMPONENT_ROUTE_PREFIX!r} "
+                f"{'仅供第三方组件使用' if component else '保留给第三方组件'}"
+            )
+        if page_id in self._page_registry:
+            raise ValueError(f"重复的页面 ID: {page_id!r}")
+        self._page_registry[page_id] = registration
+
+    def show_component_startup_error(self):
+        if not self._component_startup_error:
+            return
+        error = self._component_startup_error
+        self.show_message_popup("第三方组件未能加载", error)
+        self._component_startup_error = ""
+
+    def _register_builtin_pages(self):
+        cards = {
+            spec["page"]: (index, spec)
+            for index, spec in enumerate(self._home_card_specs)
+            if "page" in spec
+        }
+        factories = {
+            "settings": DashboardSettingsPage,
+            "assignment": DashboardAssignmentPage,
+            "push": DashboardPushPage,
+            "data": DashboardDataPage,
+            "app": DashboardAppPage,
+        }
+        for page_id in self._builtin_component["pages"]:
+            factory = factories[page_id]
+            index, card = cards[page_id]
+            self.register_page(DashboardPageRegistration(
+                page_id, factory, card["title"], card["description"],
+                card["glyph"], index,
+                prepare=self._refresh_data_page if page_id == "data" else None,
+                lazy_search=(("作业编辑", "overview"),) if page_id == "assignment" else (),
+                legacy_attribute=f"_{page_id}_page",
+            ))
+
+    def _build_home_features(self):
+        features = []
+        featured_pages = set()
+        for card in self._home_card_specs:
+            if ("page" in card) == ("component" in card):
+                raise ValueError("首页卡片必须指定一个页面或组件目标")
+            if "page" in card:
+                page_id = card["page"]
+                if page_id not in self._page_registry or page_id in featured_pages:
+                    raise ValueError(f"无效或重复的首页页面：{page_id}")
+                featured_pages.add(page_id)
+                component = f"internal_{page_id}"
+            else:
+                component = card["component"]
+                if component not in ("assignment_preview", "assignment_editor"):
+                    raise ValueError(f"未知的首页组件：{component}")
+            features.append((card["title"], card["description"], card["glyph"], component))
+        for entry in sorted(self._page_registry.values(), key=lambda entry: entry.home_order):
+            if entry.home_card and entry.id not in featured_pages:
+                features.append((entry.title, entry.description, entry.glyph, f"internal_{entry.id}"))
+        features.extend(self._component_home_cards)
+        return features
 
     def _build_ui(self):
         shell = _WindowShell()
@@ -9470,14 +9716,7 @@ class FluentDashboard(QMainWindow):
         shell.raise_border()
         self._content = central
 
-        features = (
-            ("设置", "屏幕浮窗、作业样式、自定义信息、程序", "\uE713", "internal_settings"),
-            ("推送", "邮件订阅、钉钉接收群组、定时推送和邮件服务", "\uE724", "internal_push"),
-            ("预览", "预览作业、浏览作业（外部）", "\uE7B3", "assignment_preview"),
-            ("编辑", "按科目添加、编辑和管理作业", "\uE70F", "internal_assignment"),
-            ("数据", "使用统计、档案管理", "\uE9D9", "internal_data"),
-            ("应用", "关于、更新", "\uE946", "internal_app"),
-        )
+        features = self._build_home_features()
         self._home_features = features
         self._feature_search_entries = [
             {
@@ -9497,21 +9736,6 @@ class FluentDashboard(QMainWindow):
                 "target": ("home",),
             },
         )
-
-        self._page_factories = {
-            "_settings_page": DashboardSettingsPage,
-            "_assignment_page": DashboardAssignmentPage,
-            "_push_page": DashboardPushPage,
-            "_data_page": DashboardDataPage,
-            "_app_page": DashboardAppPage,
-        }
-        self._page_preparers = {
-            "_settings_page": self._prepare_settings_page,
-            "_assignment_page": self._prepare_assignment_page,
-            "_push_page": self._prepare_push_page,
-            "_data_page": self._prepare_data_page,
-            "_app_page": self._prepare_app_page,
-        }
 
         if self._initial_page is None:
             self._build_home_page()
@@ -9607,14 +9831,17 @@ class FluentDashboard(QMainWindow):
         self._build_home_page()
         self._apply_scale(self._scale)
 
-    def _ensure_page(self, attribute):
+    def _ensure_page(self, page_id):
         """首次进入时构建页面，避免拖慢窗口启动"""
-        page = getattr(self, attribute, None)
+        registration = self._page_registry[page_id]
+        page = self._page_instances.get(page_id)
         if page is not None:
             return page
-        page = self._page_factories[attribute](self)
+        page = registration.factory(self)
         self._page_stack.addWidget(page)
-        setattr(self, attribute, page)
+        self._page_instances[page_id] = page
+        if registration.legacy_attribute is not None:
+            setattr(self, registration.legacy_attribute, page)
         if abs(page._scale - self._scale) >= 0.01:
             page.apply_scale(self._scale)
         page.setGeometry(self._page_stack.rect())
@@ -9701,14 +9928,12 @@ class FluentDashboard(QMainWindow):
 
     def _show_home_exit_popup(self):
         menu = self._new_action_menu()
-        menu.addAction(
-            _font_glyph_icon("\uE7E8", "#25252a", max(15, round(16 * self._scale))),
-            "\u00a0\u00a0退出",
-        ).triggered.connect(lambda _checked=False: request_main_action("exit"))
-        menu.addAction(
-            _font_glyph_icon("\uE777", "#25252a", max(15, round(16 * self._scale))),
-            "\u00a0\u00a0重启",
-        ).triggered.connect(lambda _checked=False: request_main_action("restart"))
+        populate_dashboard_action_menu(menu, [
+            {"label": "\u00a0\u00a0退出", "icon": "\uE7E8",
+             "callback": lambda: request_main_action("exit")},
+            {"label": "\u00a0\u00a0重启", "icon": "\uE777",
+             "callback": lambda: request_main_action("restart")},
+        ], self._scale)
         self._popup_action_menu(menu, self.home_exit_button)
 
     def _base_line_height(self):
@@ -9774,10 +9999,8 @@ class FluentDashboard(QMainWindow):
             self.home_exit_button.setFont(exit_font)
             self._position_home_exit()
 
-        for attribute in self._page_factories:
-            page = getattr(self, attribute, None)
-            if page is not None:
-                page.apply_scale(scale)
+        for page in self._page_instances.values():
+            page.apply_scale(scale)
         if self._active_page is None:
             self._apply_shared_sidebar_width()
         if hasattr(self, "_settings_page"):
@@ -10066,81 +10289,38 @@ class FluentDashboard(QMainWindow):
         self._content.updateGeometry()
         self._content.update()
 
-    PAGE_SEARCH_KINDS = {
-        "_settings_page": "settings",
-        "_assignment_page": "assignment",
-        "_push_page": "push",
-        "_data_page": "data",
-        "_app_page": "app",
-    }
-
-    def _static_page_search_entries(self, attribute):
-        """未构建页面的分类级搜索项，避免搜索时一次性构建所有页面"""
-        kind = self.PAGE_SEARCH_KINDS[attribute]
-        if attribute == "_assignment_page":
-            return [{
-                "title": "作业编辑",
-                "description": "按科目添加、编辑和管理作业",
-                "glyph": "\uE70F",
-                "target": (kind, 0, None),
-            }]
-        definitions = getattr(
-            self._page_factories[attribute], "CATEGORY_DEFINITIONS", ()
-        )
-        return [
-            {
-                "title": item["display_name"],
-                "description": item["content"],
-                "glyph": item["glyph"],
-                "target": (kind, index, None),
-            }
-            for index, item in enumerate(definitions)
-        ]
-
     def _global_search_entries(self):
         entries = list(self._feature_search_entries)
-        for attribute in self._page_factories:
-            page = getattr(self, attribute, None)
+        for registration in self._page_registry.values():
+            page = self._page_instances.get(registration.id)
             if page is None:
-                entries.extend(self._static_page_search_entries(attribute))
-            else:
-                entries.extend(page.global_search_entries())
+                entries.extend(registration.search_entries())
+                continue
+            for entry in page.global_search_entries():
+                _, index, row = entry["target"]
+                category = page.CATEGORY_DEFINITIONS[index]["id"]
+                entries.append({**entry, "target": (registration.id, category, row)})
         return entries
 
     def _activate_search_entry(self, entry):
         if self._lazy_build_pending:
             return
-        target = entry["target"]
-        kind = target[0]
+        kind, *target = entry["target"]
         if kind == "home":
             self._show_home()
         elif kind == "component":
-            self._open_component(target[1])
-        elif kind == "settings":
-            self._show_settings(target[1], target[2])
-        elif kind == "push":
-            self._show_push(target[1])
-        elif kind == "assignment":
-            self._show_assignment(target[1])
-        elif kind == "data":
-            self._show_data(target[1])
-        elif kind == "app":
-            self._show_app(target[1])
+            self._open_component(target[0])
+        elif kind in self._page_registry:
+            self.open_page(kind, *target)
 
     def _current_view(self):
         """返回当前视图标识，供导航历史使用"""
         widget = self._active_page
         if widget is not None:
-            if widget is getattr(self, "_settings_page", None):
-                return ("settings", widget.category_stack.currentIndex())
-            if widget is getattr(self, "_assignment_page", None):
-                return ("assignment", widget.category_stack.currentIndex())
-            if widget is getattr(self, "_push_page", None):
-                return ("push", widget.category_stack.currentIndex())
-            if widget is getattr(self, "_data_page", None):
-                return ("data", widget.category_stack.currentIndex())
-            if widget is getattr(self, "_app_page", None):
-                return ("app", widget.category_stack.currentIndex())
+            for registration in self._page_registry.values():
+                if widget is self._page_instances.get(registration.id):
+                    index = widget.category_stack.currentIndex()
+                    return (registration.id, widget.CATEGORY_DEFINITIONS[index]["id"])
         return ("home",)
 
     def _remember_view(self):
@@ -10163,48 +10343,13 @@ class FluentDashboard(QMainWindow):
         if target is None or target[0] == "home":
             self._show_home()
             return
-        if target[0] == "settings":
-            self._settings_page._select_category(target[1], record=False)
-            if self._active_page is not self._settings_page:
-                self._switch_page(
-                    self._settings_page,
-                    entering=False,
-                    prepare=self._prepare_settings_page,
-                )
-            return
-        if target[0] == "assignment":
-            self._assignment_page._select_category(target[1], record=False)
-            if self._active_page is not self._assignment_page:
-                self._switch_page(
-                    self._assignment_page,
-                    entering=False,
-                    prepare=self._prepare_assignment_page,
-                )
-            return
-        if target[0] == "app":
-            self._app_page._select_category(target[1], record=False)
-            if self._active_page is not self._app_page:
-                self._switch_page(
-                    self._app_page,
-                    entering=False,
-                    prepare=self._prepare_app_page,
-                )
-            return
-        if target[0] == "data":
-            self._data_page._select_category(target[1], record=False)
-            if self._active_page is not self._data_page:
-                self._switch_page(
-                    self._data_page,
-                    entering=False,
-                    prepare=self._prepare_data_page,
-                )
-            return
-        self._push_page._select_category(target[1], record=False)
-        if self._active_page is not self._push_page:
+        page_id, category = target
+        page = self._ensure_page(page_id)
+        self._select_registered_category(page, category)
+        if self._active_page is not page:
             self._switch_page(
-                self._push_page,
-                entering=False,
-                prepare=self._prepare_push_page,
+                page, entering=False,
+                prepare=lambda: self._prepare_registered_page(page_id, page),
             )
 
     def _show_home(self):
@@ -10220,49 +10365,41 @@ class FluentDashboard(QMainWindow):
         self._title_bar._title.setText("仪表盘")
         self._title_bar.set_settings_mode(False)
 
-    def _show_settings(self, category=None, row=None):
-        self._show_page("_settings_page", category, row)
+    @staticmethod
+    def _select_registered_category(page, category, row=None):
+        if isinstance(category, str):
+            category = next((
+                index for index, definition in enumerate(page.CATEGORY_DEFINITIONS)
+                if definition["id"] == category
+            ), None)
+        if category is not None and 0 <= category < page.category_stack.count():
+            page.show_search_result(category, row)
 
-    def _show_push(self, category=None):
-        self._show_page("_push_page", category)
-
-    def _show_assignment(self, category=None):
-        self._show_page("_assignment_page", category)
-
-    def _show_app(self, category=None):
-        self._show_page("_app_page", category)
-
-    def _show_data(self, category=None):
-        self._show_page("_data_page", category)
-
-    def _show_page(self, attribute, category=None, row=None):
+    def open_page(self, page_id, category=None, row=None):
+        """Open a registered page by ID and optionally select a category."""
         if self._lazy_build_pending:
             return
-        page = getattr(self, attribute, None)
+        page = self._page_instances.get(page_id)
         if page is None:
-            self._start_lazy_page_build(attribute, category, row)
+            self._start_lazy_page_build(page_id, category, row)
             return
-        if category is not None:
-            if attribute == "_settings_page":
-                page.show_search_result(category, row)
-            else:
-                page._select_category(category, record=False)
+        self._select_registered_category(page, category, row)
         if self._active_page is page:
             self._sync_settings_titlebar()
             return
         self._remember_view()
         self._switch_page(
-            page, entering=True, prepare=self._page_preparers[attribute]
+            page, entering=True, prepare=lambda: self._prepare_registered_page(page_id, page)
         )
 
-    def _start_lazy_page_build(self, attribute, category=None, row=None):
+    def _start_lazy_page_build(self, page_id, category=None, row=None):
         """先播放进入空白页的转场，动画结束后再构建目标页并从空白页渐入"""
         if self._lazy_build_pending:
             return
         self._lazy_build_pending = True
         self._remember_view()
         self._apply_shared_sidebar_width()
-        page_factory = self._page_factories[attribute]
+        page_factory = self._page_registry[page_id].factory
         self._shared_sidebar.group_label.setText(
             page_factory.SIDEBAR_GROUP_LABEL
         )
@@ -10280,12 +10417,8 @@ class FluentDashboard(QMainWindow):
             self._input_guard.raise_()
             page = None
             try:
-                page = self._ensure_page(attribute)
-                if category is not None:
-                    if attribute == "_settings_page":
-                        page.show_search_result(category, row)
-                    else:
-                        page._select_category(category, record=False)
+                page = self._ensure_page(page_id)
+                self._select_registered_category(page, category, row)
             finally:
                 self._input_guard.hide()
                 self._lazy_build_pending = False
@@ -10293,7 +10426,7 @@ class FluentDashboard(QMainWindow):
                 self._switch_page(
                     page,
                     entering=True,
-                    prepare=self._page_preparers[attribute],
+                    prepare=lambda: self._prepare_registered_page(page_id, page),
                     fade_only=True,
                 )
 
@@ -10301,30 +10434,16 @@ class FluentDashboard(QMainWindow):
         self._page_reveal_callback = build
         self._switch_page(self._loading_page, entering=True)
 
-    def _prepare_data_page(self):
-        self._data_page.apply_sidebar_width(self._stack.width())
-        self._data_page._refresh_overview()
-        self._data_page._refresh_backups()
-        self._title_bar._title.setText("仪表盘")
-        self._sync_settings_titlebar()
+    @staticmethod
+    def _refresh_data_page(page):
+        page.refresh_category(0)
+        page._refresh_backups()
 
-    def _prepare_app_page(self):
-        self._app_page.apply_sidebar_width(self._stack.width())
-        self._title_bar._title.setText("仪表盘")
-        self._sync_settings_titlebar()
-
-    def _prepare_assignment_page(self):
-        self._assignment_page.apply_sidebar_width(self._stack.width())
-        self._title_bar._title.setText("仪表盘")
-        self._sync_settings_titlebar()
-
-    def _prepare_push_page(self):
-        self._push_page.apply_sidebar_width(self._stack.width())
-        self._title_bar._title.setText("仪表盘")
-        self._sync_settings_titlebar()
-
-    def _prepare_settings_page(self):
-        self._settings_page.apply_sidebar_width(self._stack.width())
+    def _prepare_registered_page(self, page_id, page):
+        page.apply_sidebar_width(self._stack.width())
+        prepare = self._page_registry[page_id].prepare
+        if prepare is not None:
+            prepare(page)
         self._title_bar._title.setText("仪表盘")
         self._sync_settings_titlebar()
 
@@ -10418,13 +10537,7 @@ class FluentDashboard(QMainWindow):
             callback()
 
     def _sync_settings_titlebar(self):
-        pages = [
-            page for page in (
-                getattr(self, attribute, None)
-                for attribute in self._page_factories
-            )
-            if page is not None
-        ]
+        pages = list(self._page_instances.values())
         current = self._active_page
         if current is not None and current in pages:
             self._title_bar.set_settings_mode(True, current.sidebar.width())
@@ -10515,40 +10628,15 @@ class FluentDashboard(QMainWindow):
     def show_message_popup(self, title, message):
         self.show_top_level_popup(
             title,
-            entries=[
-                {"type": "text", "text": str(message)},
-                {
-                    "type": "actions",
-                    "buttons": [{
-                        "label": "确定",
-                        "callback": self.close_popup_page,
-                        "color": ACCENT,
-                    }],
-                },
-            ],
+            entries=_load_dashboard_entries("popup/message.json", {
+                "text": str(message),
+                "close_popup_page": self.close_popup_page,
+                "accent": ACCENT,
+            }),
         )
-
-    def _close_popup_then(self, callback=None):
-        popup = self._popup_layer
-        if popup is None:
-            if callback is not None:
-                callback()
-            return
-        if len(popup._pages) > 1:
-            popup.go_back()
-            if callback is not None:
-                callback()
-            return
-        if callback is not None:
-            popup.closed.connect(callback)
-        popup.close_popup()
 
     def _popup_closed(self):
         self._popup_layer = None
-
-    def close_top_level_popup(self):
-        if self._popup_layer is not None:
-            self._popup_layer.close_popup()
 
     def close_popup_page(self):
         if self._popup_layer is not None:
@@ -10601,20 +10689,9 @@ class FluentDashboard(QMainWindow):
     def _open_component(self, component):
         if self._lazy_build_pending:
             return
-        if component == "internal_settings":
-            self._show_settings()
-            return
-        if component == "internal_push":
-            self._show_push()
-            return
-        if component == "internal_assignment":
-            self._show_assignment()
-            return
-        if component == "internal_data":
-            self._show_data()
-            return
-        if component == "internal_app":
-            self._show_app()
+        page_id = component.removeprefix("internal_")
+        if page_id != component and page_id in self._page_registry:
+            self.open_page(page_id)
             return
         try:
             names = {
@@ -10659,7 +10736,7 @@ class FluentDashboard(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
-        self._show_assignment()
+        self.open_page(page)
 
     def set_shutdown_event(self, event):
         self._shutdown_event = event
@@ -10689,6 +10766,7 @@ class FluentDashboard(QMainWindow):
             self._start_close_animation()
             return
         self._closing = True
+        self._component_runtime.shutdown()
         QApplication.instance().removeEventFilter(self._global_search)
         self._global_search.popup.hide()
         self._resize_handler._update_resize_cursor(Qt.Edges())
@@ -11011,6 +11089,7 @@ def main():
     app.processEvents()
     if splash is not None:
         splash.finish()
+    window.show_component_startup_error()
     window.set_shutdown_event(shutdown_event)
     window.set_page_event(page_event)
     QTimer.singleShot(0, window.start_shutdown_watcher)
@@ -11020,4 +11099,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

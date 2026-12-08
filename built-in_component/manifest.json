@@ -1,0 +1,12 @@
+{
+  "format": "hwm.dashboard.directory-package",
+  "format_version": 1,
+  "id": "hwm",
+  "name": "Homework Manager",
+  "description": "Homework Manager 内置组件",
+  "pages": ["settings", "assignment", "push", "data", "app"],
+  "permissions": ["open"],
+  "resources": {
+    "page_definitions": "pages"
+  }
+}

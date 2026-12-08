@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "title",
+      "label": "邮件格式",
+      "children": [
+        {
+          "type": "text",
+          "text": "可用的变量：%date% 日期、%time% 时间、%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容"
+        },
+        {
+          "type": "item",
+          "label": "标题",
+          "id": "title_template",
+          "control_type": "text",
+          "value": {
+            "$binding": "title_template"
+          }
+        },
+        {
+          "type": "item",
+          "label": "正文（HTML）",
+          "id": "body_template",
+          "control_type": "long_text",
+          "value": {
+            "$binding": "body_template"
+          },
+          "full_width": true
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "预览邮件",
+          "callback": {
+            "$binding": "open_push_preview"
+          }
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "钉钉格式",
+      "children": [
+        {
+          "type": "text",
+          "text": "可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容"
+        },
+        {
+          "type": "item",
+          "label": "消息（Markdown）",
+          "id": "dingtalk_template",
+          "control_type": "long_text",
+          "value": {
+            "$binding": "dingtalk_template"
+          },
+          "full_width": true
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "预览钉钉消息",
+          "callback": {
+            "$binding": "open_dingtalk_preview"
+          }
+        }
+      ]
+    },
+    {
+      "type": "link",
+      "label": "更改学校与班级",
+      "mode": "goto",
+      "action": {
+        "$binding": "open_custom_info_settings"
+      }
+    }
+  ]
+}

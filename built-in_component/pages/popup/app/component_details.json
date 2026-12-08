@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "text",
+      "text": {"$binding": "details"}
+    },
+    {
+      "type": "actions",
+      "buttons": {"$binding": "buttons"}
+    }
+  ]
+}

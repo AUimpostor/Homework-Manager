@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "item",
+      "label": "档案名称",
+      "note": "备份当前数据时必填，导入时可留空以使用文件名",
+      "control": {
+        "$binding": "name"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "备份当前数据",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "从外部导入",
+      "children": [
+        {
+          "type": "text",
+          "text": {"$binding": "import_note"}
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "选择文件并导入",
+          "callback": {
+            "$binding": "import_archive"
+          }
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close"
+          }
+        }
+      ]
+    }
+  ]
+}

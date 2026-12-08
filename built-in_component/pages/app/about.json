@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "title",
+      "label": {"$binding": "name"},
+      "children": [
+        {"type": "text", "text": "适用于信息化教学的简单作业显示工具"},
+        {"type": "text", "text": {"$binding": "version"}},
+        {"type": "text", "text": {"$binding": "build"}},
+        {"type": "link", "label": "在 GitHub 上查看项目", "action": {"$binding": "open_project"}},
+        {"type": "link", "label": "检查更新", "action": {"$binding": "show_updates"}}
+      ]
+    },
+    {
+      "type": "title",
+      "label": "许可与声明",
+      "children": [
+        {"type": "text", "text": "Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>"},
+        {"type": "link", "label": "GPL 许可证", "action": {"$binding": "open_license"}},
+        {"type": "link", "label": "第三方许可声明", "action": {"$binding": "open_notices"}},
+        {"type": "link", "label": "所有许可文件", "action": {"$binding": "open_license_folder"}}
+      ]
+    }
+  ]
+}

@@ -16,12 +16,16 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import hashlib
+import ctypes
 import json
 import ntpath
+import re
 import shutil
+import sys
 import tarfile
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -177,19 +181,6 @@ TRAY_MENU_ACTIONS = (
     ("restart", "重启程序"),
     ("exit", "退出"),
 )
-COLOR_PRESETS = (
-    ("浅灰色", "#F5F5F5"),
-    ("灰色", "#808080"),
-    ("深灰色", "#A9A9A9"),
-    ("白色", "#FFFFFF"),
-    ("深蓝色", "#315E7D"),
-    ("水蓝色", "#69C8D0"),
-    ("蓝色", "#4C8DB4"),
-    ("浅蓝色", "#CFE8FF"),
-    ("浅黄色", "#FFF2A8"),
-    ("浅绿色", "#C8F7C5"),
-    ("浅粉色", "#FFD6E7"),
-)
 DEFAULT_SUBJECTS = (
     "chinese", "maths", "english", "history", "politics", "physics",
     "chemistry", "biology", "geography", "it", "pe", "music", "art", "other",
@@ -301,8 +292,22 @@ def data_directory(application_dir):
 
 
 def custom_directory(application_dir):
-    """Return the custom data directory without creating it."""
+    """Return HWM's private custom data directory without creating it."""
+    return component_custom_directory(application_dir, "hwm")
+
+
+def custom_data_directory(application_dir):
+    """Return the root containing HWM and third-party component data."""
     return data_directory(application_dir) / "custom"
+
+
+def component_custom_directory(application_dir, component_id):
+    """Return a component's isolated custom data directory."""
+    if not isinstance(component_id, str) or not re.fullmatch(
+        r"[a-z][a-z0-9_]{0,31}", component_id
+    ):
+        raise ValueError("无效的组件 ID")
+    return custom_data_directory(application_dir) / component_id
 
 
 def load_custom_params(application_dir, directory, defaults_table, name, label):
@@ -603,6 +608,39 @@ STATS_FILENAME = "stats.json"
 _STATS_LOCK = threading.Lock()
 
 
+@contextmanager
+def _stats_write_lock(application_dir):
+    with _STATS_LOCK:
+        if sys.platform != "win32":
+            yield
+            return
+        path = str(stats_file(application_dir).resolve()).casefold()
+        name = "Local\\HomeworkManagerStats-" + hashlib.sha256(
+            path.encode("utf-8")
+        ).hexdigest()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel32.WaitForSingleObject.restype = ctypes.c_ulong
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateMutexW(None, False, name)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        acquired = False
+        try:
+            result = kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            if result not in (0, 0x80):
+                raise ctypes.WinError(ctypes.get_last_error())
+            acquired = True
+            yield
+        finally:
+            if acquired:
+                kernel32.ReleaseMutex(handle)
+            kernel32.CloseHandle(handle)
+
+
 def stats_file(application_dir):
     return data_directory(application_dir) / STATS_FILENAME
 
@@ -663,7 +701,7 @@ def _earliest_data_timestamp(application_dir):
 
 def record_first_launch(application_dir):
     """在首次完成配置后写入首次启动时间，已有记录时保持不变。"""
-    with _STATS_LOCK:
+    with _stats_write_lock(application_dir):
         stats = load_stats(application_dir)
         if stats["first_launch_at"]:
             return stats
@@ -681,7 +719,7 @@ def update_stats(
     application_dir, settings_saved=0, push_count=0, push_emails=0,
     push_dingtalks=0,
 ):
-    with _STATS_LOCK:
+    with _stats_write_lock(application_dir):
         stats = load_stats(application_dir)
         stats["settings_saved_count"] += settings_saved
         stats["push_count"] += push_count
@@ -709,10 +747,6 @@ def backup_modified_time(path):
     return datetime.fromtimestamp(Path(path).stat().st_mtime).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
-
-
-def backup_storage_type(path):
-    return "自动" if Path(path).name.startswith("auto_") else "手动"
 
 
 def list_backups(application_dir, backup_type):
@@ -746,7 +780,7 @@ def create_config_backup(application_dir):
 
 
 def custom_directory_hash(application_dir):
-    custom_dir = custom_directory(application_dir)
+    custom_dir = custom_data_directory(application_dir)
     if not custom_dir.is_dir():
         return None
     files = sorted(path for path in custom_dir.rglob("*") if path.is_file())
@@ -780,7 +814,7 @@ def create_custom_backup(application_dir):
     if current_hash == last_hash:
         return None
     backup = next_backup_path(directory, ".tar", automatic=True)
-    custom_dir = custom_directory(application_dir)
+    custom_dir = custom_data_directory(application_dir)
     with tarfile.open(backup, "w") as tar:
         for path in sorted(
             item for item in custom_dir.rglob("*") if item.is_file()
@@ -813,7 +847,7 @@ def create_manual_backup(application_dir, backup_type, name):
             raise FileNotFoundError(str(source))
         shutil.copy2(source, backup)
     else:
-        custom_dir = custom_directory(application_dir)
+        custom_dir = custom_data_directory(application_dir)
         with tarfile.open(backup, "w") as tar:
             if custom_dir.is_dir():
                 for path in sorted(
@@ -881,7 +915,7 @@ def validate_custom_archive(path):
 
 
 def restore_custom_backup(application_dir, path):
-    custom_dir = custom_directory(application_dir)
+    custom_dir = custom_data_directory(application_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
     root_resolved = custom_dir.resolve()
     with tarfile.open(path, "r:") as tar:

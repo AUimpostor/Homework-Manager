@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "title",
+      "label": "发件服务器",
+      "note": "填写发件服务器和账户，并检查连接状态",
+      "children": [
+        {
+          "type": "item",
+          "label": "SMTP 服务器",
+          "control": {
+            "$binding": "host"
+          }
+        },
+        {
+          "type": "item",
+          "label": "端口",
+          "control": {
+            "$binding": "port"
+          }
+        },
+        {
+          "type": "item",
+          "label": "发件邮箱",
+          "control": {
+            "$binding": "email"
+          }
+        },
+        {
+          "type": "item",
+          "label": "SMTP 用户名",
+          "control": {
+            "$binding": "username"
+          }
+        },
+        {
+          "type": "item",
+          "label": "SMTP 密码 / 授权码",
+          "control": {
+            "$binding": "password"
+          }
+        },
+        {
+          "type": "item",
+          "label": "加密方式",
+          "control": {
+            "$binding": "security"
+          }
+        },
+        {
+          "type": "item",
+          "label": "连接状态",
+          "control": {
+            "$binding": "status"
+          }
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "刷新 SMTP 状态",
+          "callback": {
+            "$binding": "check_smtp_connection"
+          }
+        },
+        {
+          "label": "保存 SMTP 设置",
+          "callback": {
+            "$binding": "save_smtp"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

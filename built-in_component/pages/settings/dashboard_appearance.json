@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "title",
+      "label": "效果",
+      "children": [
+        {
+          "type": "item",
+          "key": "dashboard_full_acrylic",
+          "control_type": "switch",
+          "label": "实时亚克力模糊",
+          "note": "启用 Windows 实时背景模糊"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "text",
+      "id": "status",
+      "text": "更改会在保存后生效"
+    },
+    {
+      "type": "secondary",
+      "id": "cancel",
+      "label": "×",
+      "callback": {
+        "$binding": "show_cancel"
+      },
+      "color": "#ECECEC",
+      "object_name": "settingsCancelButton",
+      "accessible_name": "取消更改",
+      "enabled": false,
+      "choices": [
+        {
+          "label": "  确定取消更改",
+          "callback": {
+            "$binding": "cancel"
+          }
+        }
+      ]
+    },
+    {
+      "type": "primary",
+      "id": "save",
+      "label": "保存更改",
+      "callback": {
+        "$binding": "save"
+      },
+      "color": "#315E7D",
+      "disabled_color": "#AAB8C1",
+      "disabled_text_color": "#FFFFFF",
+      "object_name": "settingsSave",
+      "enabled": false
+    }
+  ]
+}

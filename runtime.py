@@ -98,26 +98,6 @@ DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\fluentDashboardPageAssignment",
 }
 
-WINDOW_GROUP_MUTEX = "Local\\HomeworkManagerExclusiveWindow"
-
-
-def acquire_window_group_mutex():
-    """Allow only one dashboard/editor/manager process at a time."""
-    if sys.platform != "win32":
-        return True
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    kernel32.GetLastError.restype = ctypes.c_ulong
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.CreateMutexW(None, False, WINDOW_GROUP_MUTEX)
-    if not handle:
-        return True
-    if kernel32.GetLastError() == 183:
-        kernel32.CloseHandle(handle)
-        return False
-    return handle
-
-
 def activate_window(title, timeout=2.0):
     if sys.platform != "win32":
         return False

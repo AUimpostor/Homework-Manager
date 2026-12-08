@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "type": "text",
+      "text": {
+        "$binding": "text"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "关闭",
+          "callback": {
+            "$binding": "close_popup_page"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}
