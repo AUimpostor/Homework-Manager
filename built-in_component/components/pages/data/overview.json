@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "使用统计",
+      "note": "统计保存在 data/stats.json",
+      "children": [
+        {
+          "type": "text",
+          "id": "first_launch",
+          "text_source": {
+            "$binding": "stats"
+          },
+          "text_template": "首次启动时间：{first_launch_at}"
+        },
+        {
+          "type": "text",
+          "id": "settings",
+          "text_source": {
+            "$binding": "stats"
+          },
+          "text_template": "更改设置次数：{settings_saved_count} 次"
+        },
+        {
+          "type": "text",
+          "id": "push",
+          "text_source": {
+            "$binding": "stats"
+          },
+          "text_template": "推送总数：{push_count} 次成功推送，共 {push_email_count} 封邮件、{push_dingtalk_count} 个接收群组"
+        }
+      ]
+    }
+  ]
+}

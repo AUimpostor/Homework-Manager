@@ -1,0 +1,47 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "原始JSON",
+      "note": "保留档案中的完整作业数据"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "导出原始JSON",
+          "callback": {
+            "$binding": "callback"
+          }
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "UAF标准（测试）",
+      "note": "生成可阅读和交换的 PDF，日期使用作业修改时间，缺失时使用档案文件日期"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "导出UAF PDF",
+          "callback": {
+            "$binding": "callback_2"
+          }
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        }
+      ]
+    }
+  ]
+}

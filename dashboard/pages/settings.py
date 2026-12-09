@@ -1,0 +1,601 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import html
+import shutil
+
+from PySide6.QtCore import QPoint, QSize
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+from config import (
+    DISPLAY_ANIMATION_REGISTRY,
+    TITLE_THEME_REGISTRY,
+    TRAY_MENU_ACTIONS,
+    backup_directory,
+    create_custom_backup,
+    ensure_backup_layout,
+    load_config,
+    load_display_animation_params,
+    load_title_theme_params,
+    next_backup_path,
+    normalize_tray_menu_preferences,
+    save_config,
+    save_display_animation_params,
+    save_title_theme_params,
+    update_stats,
+)
+from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.constants import ACCENT
+from dashboard.page_base import DashboardPage
+from dashboard.page_layout import (
+    build_standard_dashboard_footer,
+    populate_dashboard_action_menu,
+)
+from dashboard.popup import AnimatedActionMenu
+from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+from dashboard.widgets.inputs import (
+    DashboardColorButton,
+    NumberSlider,
+    SettingsColorButton,
+    SettingsSwitch,
+)
+from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.scrolling import (
+    ANIMATION_PARAMETER_UI,
+    RESTART_REQUIRED_CONFIG_KEYS,
+    TITLE_THEME_PARAMETER_UI,
+)
+from runtime import (
+    notify_config_saved,
+    show_restart_notification,
+    show_windows_notification,
+    update_display_startup,
+)
+
+
+class DashboardSettingsPage(DashboardPage):
+    """设置页以内嵌双栏布局呈现，并直接编辑应用配置"""
+
+    SIDEBAR_GROUP_LABEL = "设置"
+
+    CATEGORY_DEFINITIONS = (
+        {
+            "display_name": "作业浮窗",
+            "content": "亮度和颜色、缩放与布局、显示区域",
+            "glyph": "\uE7F4",
+            "id": "display",
+            "builder": "_build_display_category",
+        },
+        {
+            "display_name": "作业显示",
+            "content": "标题、作业文字和显示样式",
+            "glyph": "\uE790",
+            "id": "appearance",
+            "builder": "_build_appearance_category",
+        },
+        {
+            "display_name": "信息",
+            "content": "学校、班级",
+            "glyph": "\uE77B",
+            "id": "custom_info",
+            "builder": "_build_custom_info_category",
+        },
+        {
+            "display_name": "程序",
+            "content": "启动、打开方式和窗口尺寸",
+            "glyph": "\uE71D",
+            "id": "preferences",
+            "builder": "_build_preferences_category",
+        },
+        {
+            "display_name": "仪表盘外观",
+            "content": "调整现代仪表盘的外观",
+            "glyph": "\uE790",
+            "id": "dashboard_appearance",
+            "builder": "_build_dashboard_appearance_category",
+        },
+    )
+
+    OPEN_ACTIONS = (
+        ("fluent_dashboard", "现代仪表盘"),
+        ("assignment_edit", "编辑作业"),
+        ("assignment_editor", "作业编辑器（旧版）"),
+    )
+    TRAY_ACTIONS = TRAY_MENU_ACTIONS + (("menu", "托盘菜单"),)
+
+    def _initialize_page_state(self):
+        self._loading = True
+        self._dirty = False
+        self._config = load_config(CONFIG_FILE)
+        self._animation_params = {}
+        self._title_theme_params = {}
+        self._title_theme_params_link = None
+        self._title_theme_params_link_spec = None
+        self._tray_menu_prefs = None
+
+    def _build_ui(self):
+        super()._build_ui()
+        self._load_values()
+
+    def _build_footer(self, layout):
+        entries = _load_dashboard_entries("settings/footer.json", {
+            "show_cancel": self._show_cancel_menu,
+            "cancel": self._cancel_changes,
+            "save": self._save,
+        })
+        footer, widgets = build_standard_dashboard_footer(self, entries)
+        self.status = widgets["status"]
+        self.cancel_button = widgets["cancel"]
+        self.save_button = widgets["save"]
+        self.cancel_menu = AnimatedActionMenu(self.cancel_button)
+        self.cancel_menu.setObjectName("settingsCancelMenu")
+        self.cancel_confirm_action, = populate_dashboard_action_menu(
+            self.cancel_menu, next(entry["choices"] for entry in entries if entry.get("id") == "cancel"), self._scale
+        )
+        layout.addWidget(footer)
+
+    def _scale_footer(self, scale):
+        self.cancel_button.apply_scale(scale)
+        cancel_size = max(32, round(36 * scale))
+        self.cancel_button.setFixedSize(cancel_size, cancel_size)
+        cancel_icon_size = max(15, round(16 * scale))
+        self.cancel_button.setIconSize(QSize(cancel_icon_size, cancel_icon_size))
+        self.save_button.apply_scale(scale)
+        self.save_button.setMinimumWidth(round(92 * scale))
+        self.save_button.setFixedHeight(round(36 * scale))
+        cancel_font = QFont(self.font())
+        cancel_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        cancel_font.setPixelSize(max(9, round(14 * scale)))
+        self.cancel_menu.setFont(cancel_font)
+        self.cancel_menu.setMinimumWidth(self.cancel_button.width())
+        cancel_icon_size = max(15, round(16 * scale))
+        self.cancel_confirm_action.setIcon(
+            _font_glyph_icon("\uE73E", "#25252a", cancel_icon_size)
+        )
+
+    def _build_display_category(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/display.json", {
+            "display_animation_choices": [
+                (key, entry["label"]) for key, entry in DISPLAY_ANIMATION_REGISTRY.items()
+            ],
+            "edit_animation_parameters": self._edit_animation_parameters,
+        })
+        self._animation_params_link = None
+        return self._render_schema(page, entries)
+
+    def _build_appearance_category(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/appearance.json", {
+            "title_theme_choices": [
+                (key, spec["label"]) for key, spec in TITLE_THEME_REGISTRY.items()
+            ],
+            "edit_title_theme_parameters": self._edit_title_theme_parameters,
+        })
+        theme_params_link = next(
+            item for entry in entries for item in entry.get("children", ())
+            if item.get("id") == "title_theme_parameters"
+        )
+        self._render_schema(page, entries)
+        self._title_theme_params_link_spec = theme_params_link
+        self._title_theme_params_link = theme_params_link["widget"]
+        self._controls["title_theme"].currentIndexChanged.connect(
+            self._update_title_theme_parameters_link
+        )
+        self._update_title_theme_parameters_link()
+        return page
+
+    def _build_preferences_category(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/preferences.json", {
+            "open_actions": self.OPEN_ACTIONS,
+            "tray_actions": self.TRAY_ACTIONS,
+            "edit_tray_menu": self._edit_tray_menu,
+        })
+        self._render_schema(page, entries)
+        return page
+
+    def _build_custom_info_category(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/custom_info.json")
+        self._render_schema(page, entries)
+        return page
+
+    def _build_dashboard_appearance_category(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("settings/dashboard_appearance.json")
+        self._render_schema(page, entries)
+        return page
+
+    def _load_values(self):
+        self._loading = True
+        for key, control in self._controls.items():
+            self._set_control_value(control, self._config.get(key))
+        self._loading = False
+        self._dirty = False
+        self.cancel_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.status.setText("更改会在保存后生效")
+
+    def _mark_dirty(self, _key):
+        if self._loading:
+            return
+        self._dirty = True
+        self.cancel_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self.status.setText("有尚未保存的更改")
+
+    def _show_cancel_menu(self):
+        if not self._dirty:
+            return
+        self.cancel_menu.adjustSize()
+        menu_size = self.cancel_menu.sizeHint()
+        position = self.cancel_button.mapToGlobal(
+            QPoint(
+                self.cancel_button.width() - menu_size.width(),
+                -menu_size.height() - max(2, round(4 * self._scale)),
+            )
+        )
+        self.cancel_menu.popup(position)
+
+    def _cancel_changes(self):
+        if not self._dirty:
+            return
+        self.cancel_menu.close()
+        self._animation_params.clear()
+        self._title_theme_params.clear()
+        self._tray_menu_prefs = None
+        self._load_values()
+        self.status.setText("更改已取消")
+
+    def _edit_animation_parameters(self, _link=None):
+        animation = self._controls["display_animation"].currentData()
+        specification = DISPLAY_ANIMATION_REGISTRY.get(animation)
+        if specification is None:
+            self.dashboard.show_message_popup(
+                "动画参数", "所选动画没有可编辑的参数"
+            )
+            return
+
+        fields = specification["parameters"]
+        if not fields:
+            self.dashboard.show_message_popup(
+                "动画参数", "该动画没有可调整的参数"
+            )
+            return
+
+        try:
+            params = dict(
+                self._animation_params.get(animation)
+                or load_display_animation_params(APPLICATION_DIR, animation)
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("加载动画参数失败", str(error))
+            return
+
+        sliders = {}
+        children = []
+        for key in fields:
+            ui = ANIMATION_PARAMETER_UI.get(key)
+            if ui is None:
+                raise KeyError("动画参数缺少界面配置: {}".format(key))
+            label, minimum, maximum, suffix, note = ui
+            try:
+                current = int(params.get(key, minimum))
+            except (TypeError, ValueError):
+                current = minimum
+            control = NumberSlider(minimum, maximum, suffix, self)
+            control.apply_scale(self._scale)
+            control.setValue(current)
+            sliders[key] = control
+            children.append({
+                "type": "item",
+                "label": label,
+                "note": note,
+                "control": control,
+            })
+
+        def commit():
+            self._animation_params[animation] = {
+                key: control.value() for key, control in sliders.items()
+            }
+            self._mark_dirty("display_animation")
+            self.dashboard.close_popup_page()
+
+        content_entries = _load_dashboard_entries("popup/settings/animation_parameters.json", {
+            "label": specification['label'],
+            "children": children,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup(
+            "动画参数",
+            entries=content_entries,
+        )
+
+    def _update_title_theme_parameters_link(self, *_args):
+        if self._title_theme_params_link is None:
+            return
+        theme = self._controls["title_theme"].currentData()
+        specification = TITLE_THEME_REGISTRY.get(theme, {})
+        enabled = bool(specification.get("parameters"))
+        label = self._title_theme_params_link_spec["label"]
+        color = ACCENT if enabled else "#99969d"
+        self._title_theme_params_link.setEnabled(enabled)
+        self._title_theme_params_link.setText(
+            '<a href="page-action" style="color: {}; text-decoration: underline;">{}</a>'.format(
+                color, html.escape(label)
+            )
+        )
+
+    def _edit_title_theme_parameters(self, _link=None):
+        theme = self._controls["title_theme"].currentData()
+        specification = TITLE_THEME_REGISTRY.get(theme)
+        if specification is None or not specification["parameters"]:
+            return
+
+        try:
+            params = self._title_theme_params.get(theme)
+            if params is None:
+                params = load_title_theme_params(APPLICATION_DIR, theme)
+            params = dict(params)
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("加载标题主题参数失败", str(error))
+            return
+
+        controls = {}
+        children = []
+        for key, label, kind in specification["parameters"]:
+            value = params.get(key, specification["defaults"][key])
+            if kind == "color":
+                control = SettingsColorButton(str(value), self)
+                control.apply_scale(self._scale)
+            else:
+                ui = TITLE_THEME_PARAMETER_UI.get(key)
+                if ui is None:
+                    raise KeyError("标题主题参数缺少界面配置: {}".format(key))
+                minimum, maximum, suffix, note = ui[1:]
+                try:
+                    current = int(value)
+                except (TypeError, ValueError):
+                    current = minimum
+                control = NumberSlider(minimum, maximum, suffix, self)
+                control.apply_scale(self._scale)
+                control.setValue(current)
+            controls[key] = control
+            children.append({
+                "type": "item",
+                "label": label,
+                "note": (
+                    TITLE_THEME_PARAMETER_UI[key][4]
+                    if kind != "color" else "点击色块选择颜色"
+                ),
+                "control": control,
+            })
+
+        def commit():
+            self._title_theme_params[theme] = {
+                key: (
+                    control.color()
+                    if isinstance(control, SettingsColorButton)
+                    else control.value()
+                )
+                for key, control in controls.items()
+            }
+            self._mark_dirty("title_theme")
+            self.dashboard.close_popup_page()
+
+        content_entries = _load_dashboard_entries("popup/settings/title_theme_parameters.json", {
+            "label": specification['label'],
+            "children": children,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup(
+            "标题主题参数",
+            entries=content_entries,
+        )
+
+    def _edit_tray_menu(self, _link=None):
+        if self._tray_menu_prefs is not None:
+            order, visible = self._tray_menu_prefs
+            order = list(order)
+            visible = set(visible)
+        else:
+            order, visible = normalize_tray_menu_preferences(self._config)
+            order = list(order)
+            visible = set(visible)
+        action_labels = dict(TRAY_MENU_ACTIONS)
+
+        def commit():
+            self._tray_menu_prefs = (
+                list(order), [key for key in order if key in visible]
+            )
+            self._mark_dirty("tray_menu")
+            self.dashboard.close_popup_page()
+
+        def set_visibility(key, checked):
+            if checked:
+                visible.add(key)
+            else:
+                visible.discard(key)
+
+        def move(key, offset):
+            position = order.index(key)
+            target = position + offset
+            if target < 0 or target >= len(order):
+                return
+            order[position], order[target] = order[target], order[position]
+            rebuild()
+
+        def build_entries():
+            entries = []
+            for key in order:
+                position = order.index(key)
+                row = QWidget()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(round(4 * self._scale))
+                up_button = DashboardColorButton("\u2191", parent=row)
+                up_button.apply_scale(self._scale)
+                up_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
+                up_button.setEnabled(position > 0)
+                up_button.clicked.connect(
+                    lambda _=False, action_key=key: move(action_key, -1)
+                )
+                row_layout.addWidget(up_button)
+                down_button = DashboardColorButton("\u2193", parent=row)
+                down_button.apply_scale(self._scale)
+                down_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
+                down_button.setEnabled(position < len(order) - 1)
+                down_button.clicked.connect(
+                    lambda _=False, action_key=key: move(action_key, 1)
+                )
+                row_layout.addWidget(down_button)
+                switch = SettingsSwitch(row)
+                switch.apply_scale(self._scale)
+                switch.setChecked(key in visible)
+                switch.toggled.connect(
+                    lambda checked, action_key=key: set_visibility(action_key, checked)
+                )
+                row_layout.addWidget(switch)
+                entries.append({
+                    "type": "item",
+                    "label": action_labels[key],
+                    "control": row,
+                })
+            actions = _load_dashboard_entries("popup/settings/tray_menu.json", {
+                "close": self.dashboard.close_popup_page,
+                "commit": commit,
+                "accent": ACCENT,
+            })
+            return [*entries, *actions]
+
+        def rebuild():
+            popup = self.dashboard._popup_layer
+            if popup is not None:
+                popup.replace_current_page(
+                    "托盘菜单",
+                    build_entries(),
+                    "调整托盘菜单项的顺序和显示状态",
+                )
+
+        self.dashboard.show_top_level_popup(
+            "托盘菜单",
+            entries=build_entries(),
+            description="调整托盘菜单项的顺序和显示状态",
+        )
+
+    def global_search_entries(self):
+        entries = []
+        for index, (title, description, _page) in enumerate(self._categories):
+            entries.append(
+                {
+                    "title": title,
+                    "description": description,
+                    "glyph": self._category_glyphs[index],
+                    "target": ("settings", index, None),
+                }
+            )
+        for item in self._search_items:
+            category_title = self._categories[item["category_index"]][0]
+            entries.append(
+                {
+                    "title": item["title"],
+                    "description": f'{category_title} · {item["description"]}',
+                    "glyph": item["glyph"],
+                    "target": (
+                        "settings",
+                        item["category_index"],
+                        item["row"],
+                    ),
+                }
+            )
+        return entries
+
+    def _save(self):
+        updated = dict(self._config)
+        for key, control in self._controls.items():
+            updated[key] = self._control_value(control)
+
+        if self._tray_menu_prefs is not None:
+            order, visible = self._tray_menu_prefs
+            updated["tray_menu_action_order"] = list(order)
+            updated["tray_menu_visible_actions"] = list(visible)
+
+        if updated["display_range_left_percent"] >= updated["display_range_right_percent"]:
+            self._show_validation_error("显示区域的左侧必须小于右侧")
+            return
+        if updated["display_range_top_percent"] >= updated["display_range_bottom_percent"]:
+            self._show_validation_error("显示区域的顶部必须小于底部")
+            return
+        for key in ("assignment_font_color", "secondary_assignment_font_color"):
+            if not QColor(str(updated[key])).isValid():
+                self._show_validation_error("{}不是有效的颜色值".format(
+                    "作业字体颜色" if key == "assignment_font_color" else "次要作业颜色"
+                ))
+                return
+
+        try:
+            if self._animation_params or self._title_theme_params:
+                create_custom_backup(APPLICATION_DIR)
+                for name, params in self._animation_params.items():
+                    save_display_animation_params(APPLICATION_DIR, name, params)
+                for name, params in self._title_theme_params.items():
+                    save_title_theme_params(APPLICATION_DIR, name, params)
+            if CONFIG_FILE.is_file():
+                ensure_backup_layout(APPLICATION_DIR)
+                backup = next_backup_path(
+                    backup_directory(APPLICATION_DIR, "config"),
+                    ".json.bak",
+                    automatic=True,
+                )
+                shutil.copy2(CONFIG_FILE, backup)
+            save_config(CONFIG_FILE, updated)
+            update_display_startup(updated["auto_start_display"])
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("保存失败", str(error))
+            self.status.setText("保存失败")
+            return
+
+        restart_required = any(
+            self._config.get(key) != updated.get(key)
+            for key in RESTART_REQUIRED_CONFIG_KEYS
+        )
+        self._config = updated
+        self._animation_params.clear()
+        self._title_theme_params.clear()
+        self._tray_menu_prefs = None
+        self._dirty = False
+        self.cancel_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.status.setText("设置已保存")
+        try:
+            update_stats(APPLICATION_DIR, settings_saved=1)
+        except OSError:
+            pass
+        notify_config_saved()
+        if restart_required:
+            show_restart_notification()
+        else:
+            show_windows_notification("已保存 Homework Manager 配置", "保存完成")
+
+    def _show_validation_error(self, message):
+        self.dashboard.show_message_popup("设置无效", message)

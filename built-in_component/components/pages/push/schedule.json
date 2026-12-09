@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "推送计划",
+      "children": [
+        {
+          "type": "text",
+          "text": "每日在指定时间向所选渠道中的已启用订阅发送作业"
+        },
+        {
+          "type": "item",
+          "label": "启用定时推送",
+          "id": "schedule_enabled",
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时邮件",
+          "id": "schedule_email_enabled",
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_email_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时钉钉",
+          "id": "schedule_dingtalk_enabled",
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_dingtalk_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "发送成功后通知",
+          "id": "schedule_notification",
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_notification"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时",
+          "note": "HH:MM:SS，例如 18:30:00",
+          "id": "schedule_time",
+          "control_type": "text",
+          "value": {
+            "$binding": "schedule_time"
+          }
+        }
+      ]
+    }
+  ]
+}

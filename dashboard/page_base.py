@@ -1,0 +1,600 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QSize,
+    QTimer,
+    Qt,
+)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dashboard.constants import (
+    CAPTION_BUTTON_WIDTH,
+    CAPTION_HEIGHT,
+    MAX_UI_SCALE,
+    MIN_UI_SCALE,
+)
+from dashboard.page_layout import (
+    build_page_content,
+    build_standard_dashboard_page,
+    standard_dashboard_page_chrome_style,
+)
+from dashboard.widgets.inputs import (
+    LongTextEdit,
+    NumberSlider,
+    SettingsColorButton,
+    SettingsComboBox,
+    SettingsLineEdit,
+    SettingsSwitch,
+)
+from dashboard.widgets.lists import DashboardSchemaList
+from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.page_renderer import DashboardComponents
+
+
+class DashboardPage(QWidget):
+    """Shared layout and controls for dashboard pages."""
+
+    def __init__(self, dashboard):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self._scale = max(
+            MIN_UI_SCALE,
+            min(MAX_UI_SCALE, getattr(dashboard, "_scale", 1.0)),
+        )
+        self._initialize_page_state()
+        self._controls = {}
+        self._category_buttons = []
+        self._categories = []
+        self._category_glyphs = []
+        self._search_items = []
+        self._nav_icons = []
+        self._row_layouts = []
+        self._row_text_layouts = []
+        self._sidebar_width_animation = None
+        self._sidebar_toggle_animation = None
+        self._sidebar_button_slide_animation = None
+        self._category_components = {}
+        self._additional_footer_buttons = []
+        self._build_ui()
+        self.apply_scale(self._scale)
+
+    def _initialize_page_state(self):
+        """Initialize page-specific state before building controls."""
+
+    def _build_ui(self):
+        layout, right, right_layout = build_standard_dashboard_page(
+            self, self.CATEGORY_DEFINITIONS
+        )
+        self._footer_layout = right_layout
+        self._build_footer(right_layout)
+        layout.addWidget(right, 1)
+        self._select_category(0)
+
+    def _build_footer(self, layout):
+        """Add page-specific footer widgets when needed."""
+
+    def _new_category(self):
+        page = QWidget()
+        page.setObjectName("settingsCategory")
+        content = QVBoxLayout(page)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        return page, content
+
+    @staticmethod
+    def _align_label(label):
+        label.setIndent(0)
+        label.setMargin(0)
+        label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+
+    def _new_form_layout(self):
+        layout = QFormLayout()
+        layout.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+        layout.setHorizontalSpacing(round(18 * self._scale))
+        layout.setVerticalSpacing(round(12 * self._scale))
+        return layout
+
+    def _add_form_row(self, layout, label, control):
+        title = QLabel(label)
+        title.setObjectName("settingsRowLabel")
+        self._align_label(title)
+        layout.addRow(title, control)
+        return title
+
+    @staticmethod
+    def _create_standard_control(spec):
+        kind = spec["control_type"]
+        name = "settingsControl"
+        if kind in ("slider", "number"):
+            control = NumberSlider(spec.get("minimum", 0), spec.get("maximum", 100), spec.get("suffix", ""))
+            signal = control.valueChanged
+            name = "settingsSliderControl"
+        elif kind == "combo":
+            control = SettingsComboBox()
+            choices = spec.get("choices")
+            if not isinstance(choices, (list, tuple)) or not choices:
+                raise ValueError("combo 必须提供非空 choices")
+            for value, label in choices:
+                control.addItem(str(label), value)
+            signal = control.currentIndexChanged
+        elif kind == "text":
+            control = SettingsLineEdit()
+            signal = control.textChanged
+        elif kind == "long_text":
+            control = LongTextEdit()
+            signal = control.textChanged
+        elif kind == "color":
+            control = SettingsColorButton()
+            signal = control.colorChanged
+        elif kind == "switch":
+            component_data = "data_key" in spec
+            control = SettingsSwitch(
+                spec.get("control_label", ""), show_state_text=not component_data
+            )
+            signal = control.toggled if component_data else control.stateChanged
+        else:
+            raise ValueError(f"不支持的 control_type {kind!r}")
+        control.setObjectName(name)
+        return control, signal
+
+    def _create_page_control(self, spec):
+        key = spec.get("key")
+        if not key:
+            if not spec.get("id"):
+                raise ValueError("声明式 item control 必须提供 key 或 id")
+            control, _signal = self._create_standard_control(spec)
+            if "value" in spec:
+                self._set_control_value(control, spec["value"])
+            return control
+        if key in self._controls:
+            raise ValueError(f"重复的声明式控件 key: {key!r}")
+        control, signal = self._create_standard_control(spec)
+        self._controls[key] = control
+        signal.connect(lambda *_args, field=key: self._mark_dirty(field))
+        return control
+
+    def _render_schema(self, page, entries):
+        content = page.layout()
+        components = DashboardComponents()
+        build_page_content(content, entries, self, components=components)
+        self._category_components[page] = components
+        content.addStretch(1)
+        return page
+
+    def refresh_category(self, index):
+        page = self.category_stack.widget(index)
+        components = self._category_components.get(page)
+        if components is not None:
+            components.refresh()
+
+    @staticmethod
+    def _set_control_value(control, value):
+        if isinstance(control, QCheckBox):
+            control.setChecked(bool(value))
+        elif isinstance(control, QComboBox):
+            index = control.findData(value)
+            if index < 0:
+                control.addItem(str(value), value)
+                index = control.count() - 1
+            control.setCurrentIndex(index)
+        elif isinstance(control, NumberSlider):
+            control.setValue(int(value))
+        elif isinstance(control, SettingsColorButton):
+            control.setColor(str(value if value is not None else "#000000"))
+        elif isinstance(control, LongTextEdit):
+            control.setPlainText(value)
+        else:
+            control.setText(str(value if value is not None else ""))
+
+    @staticmethod
+    def _control_value(control):
+        if isinstance(control, QCheckBox):
+            return control.isChecked()
+        if isinstance(control, QComboBox):
+            return control.currentData()
+        if isinstance(control, NumberSlider):
+            return control.value()
+        if isinstance(control, SettingsColorButton):
+            return control.color()
+        if isinstance(control, LongTextEdit):
+            return control.toPlainText()
+        return control.text()
+
+    def _refresh_category_stack_height(self):
+        """按当前分类页面的内容高度锁定 category_stack 的高度"""
+        page_widget = self.category_stack.currentWidget()
+        if page_widget is None:
+            return
+        self.category_stack.layout().activate()
+        page_margins = self.category_stack.contentsMargins()
+        self.category_stack.setFixedHeight(
+            page_widget.sizeHint().height()
+            + page_margins.top()
+            + page_margins.bottom()
+        )
+
+    def _select_category(self, index, record=True):
+        current = self.category_stack.currentIndex()
+        if (
+            record
+            and index != current
+            and self.dashboard._active_page is self
+        ):
+            self.dashboard._remember_view()
+        self.category_stack.setCurrentIndex(index)
+        self.refresh_category(index)
+        self._refresh_category_stack_height()
+        self.category_scroll.verticalScrollBar().setValue(0)
+        title, description, _page = self._categories[index]
+        self.category_title.setText(title)
+        self.category_description.setText(description)
+        for button_index, (button, _title, _description) in enumerate(self._category_buttons):
+            button.setChecked(button_index == index)
+
+    def _toggle_sidebar(self):
+        if self.dashboard._sidebar_transitioning:
+            return
+
+        collapsed = not self.dashboard._sidebar_collapsed
+        self.dashboard._sidebar_collapsed = collapsed
+        self.dashboard._sidebar_transitioning = True
+        self._set_expanded_sidebar_button_widths()
+
+        start_width = self.sidebar.width()
+        if collapsed:
+            target_width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+            slide_out = -start_width
+            easing = QEasingCurve.Type.OutCubic
+        else:
+            target_width = max(
+                210,
+                min(
+                    round(330 * self._scale),
+                    round(self.dashboard._stack.width() * 0.36),
+                ),
+            )
+            slide_out = self.sidebar_toggle_slot.width()
+            easing = QEasingCurve.Type.InCubic
+
+        self._sidebar_width_animation = QPropertyAnimation(
+            self.sidebar, b"animatedWidth", self
+        )
+        self._sidebar_width_animation.setDuration(260)
+        self._sidebar_width_animation.setStartValue(start_width)
+        self._sidebar_width_animation.setEndValue(target_width)
+        self._sidebar_width_animation.setEasingCurve(easing)
+        self._sidebar_width_animation.finished.connect(
+            lambda: self._finish_sidebar_transition(collapsed, easing)
+        )
+
+        self._sidebar_toggle_animation = QPropertyAnimation(
+            self.sidebar_toggle_slot, b"slideOffset", self
+        )
+        self._sidebar_toggle_animation.setDuration(90)
+        self._sidebar_toggle_animation.setStartValue(
+            self.sidebar_toggle_slot.slideOffset
+        )
+        self._sidebar_toggle_animation.setEndValue(slide_out)
+        self._sidebar_toggle_animation.setEasingCurve(easing)
+
+        self._sidebar_width_animation.start()
+        self._sidebar_toggle_animation.start()
+
+    def _finish_sidebar_transition(self, collapsed, easing):
+        self._apply_sidebar_mode(collapsed)
+        self.apply_sidebar_width(
+            self.dashboard._stack.width(), force=True
+        )
+        self.dashboard._sync_settings_titlebar()
+
+        if not collapsed:
+            sidebar_layout = self.sidebar.layout()
+            if sidebar_layout is not None:
+                sidebar_layout.activate()
+            nav_stack_layout = self.sidebar.category_nav_stack.layout()
+            if nav_stack_layout is not None:
+                nav_stack_layout.activate()
+            nav = self.sidebar.category_nav_stack.currentWidget()
+            nav_layout = nav.layout() if nav is not None else None
+            if nav_layout is not None:
+                nav_layout.activate()
+
+            animation = QParallelAnimationGroup(self)
+            for slot in self.sidebar._button_slide_slots:
+                slot.slideOffset = -slot.width()
+                button_animation = QPropertyAnimation(
+                    slot, b"slideOffset", animation
+                )
+                button_animation.setDuration(80)
+                button_animation.setStartValue(-slot.width())
+                button_animation.setEndValue(0)
+                button_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+                animation.addAnimation(button_animation)
+            animation.finished.connect(self._complete_sidebar_transition)
+            self._sidebar_button_slide_animation = animation
+            animation.start()
+            return
+
+        slide_in = (
+            self.sidebar_toggle_slot.width()
+        )
+        self.sidebar_toggle_slot.slideOffset = slide_in
+        self._sidebar_toggle_animation = QPropertyAnimation(
+            self.sidebar_toggle_slot, b"slideOffset", self
+        )
+        self._sidebar_toggle_animation.setDuration(90)
+        self._sidebar_toggle_animation.setStartValue(slide_in)
+        self._sidebar_toggle_animation.setEndValue(0)
+        self._sidebar_toggle_animation.setEasingCurve(easing)
+        self._sidebar_toggle_animation.finished.connect(
+            self._complete_sidebar_transition
+        )
+        self._sidebar_toggle_animation.start()
+
+    def _apply_sidebar_mode(self, collapsed=None):
+        if collapsed is None:
+            collapsed = self.dashboard._sidebar_collapsed
+        style = (
+            Qt.ToolButtonStyle.ToolButtonIconOnly
+            if collapsed
+            else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        for button, _title, _description in self._category_buttons:
+            button.setToolButtonStyle(style)
+        self.home_button.setToolButtonStyle(style)
+        self.sidebar_toggle.setToolButtonStyle(style)
+        for button in [self.sidebar_toggle, self.home_button] + [
+            item[0] for item in self._category_buttons
+        ]:
+            button.setProperty("sidebarCollapsed", collapsed)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+        self.search_container.setVisible(not collapsed)
+        self.group_container.setVisible(not collapsed)
+        self.sidebar_toggle.setToolTip(
+            "展开侧边栏" if collapsed else "折叠侧边栏"
+        )
+
+    def _complete_sidebar_transition(self):
+        self.dashboard._sidebar_transitioning = False
+
+    def _set_expanded_sidebar_button_widths(self):
+        for button, _title, _description in self._category_buttons:
+            button.setMinimumWidth(0)
+            button.setMaximumWidth(16777215)
+            button.setMinimumSize(0, round(48 * self._scale))
+            button.setMaximumHeight(16777215)
+        self.home_button.setMinimumSize(0, round(48 * self._scale))
+        self.home_button.setMinimumWidth(0)
+        self.home_button.setMaximumWidth(16777215)
+        self.home_button.setMaximumHeight(16777215)
+        self.sidebar_toggle.setMinimumWidth(0)
+        self.sidebar_toggle.setMaximumWidth(16777215)
+        self.sidebar_toggle.setMinimumSize(0, round(48 * self._scale))
+        self.sidebar_toggle.setMaximumHeight(16777215)
+
+    def show_search_result(self, index, row=None):
+        self._select_category(index, record=False)
+        if row is not None:
+            self.category_stack.layout().activate()
+            self.category_scroll.ensureWidgetVisible(
+                row, 0, max(40, round(80 * self._scale))
+            )
+
+    def apply_sidebar_width(self, width=None, force=False):
+        if self.dashboard._sidebar_transitioning and not force:
+            return
+        width = self.width() if width is None else width
+        if self.dashboard._sidebar_collapsed:
+            width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+            self.sidebar.setFixedWidth(width)
+            for button, _title, _description in self._category_buttons:
+                button.setFixedSize(width, width)
+            self.home_button.setFixedSize(width, width)
+            self.sidebar_toggle.setFixedSize(width, width)
+            return
+        self.sidebar.setFixedWidth(
+            max(210, min(round(330 * self._scale), round(width * 0.36)))
+        )
+        self._set_expanded_sidebar_button_widths()
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self.apply_sidebar_width(self.dashboard._stack.width())
+        for card_list in self.findChildren(DashboardSchemaList):
+            card_list.apply_scale(scale)
+        combo_width = round(260 * scale)
+        for control in self._controls.values():
+            if isinstance(control, SettingsComboBox):
+                control.setFixedWidth(combo_width)
+                control.apply_scale(scale)
+            elif isinstance(control, SettingsLineEdit):
+                control.setFixedWidth(round(260 * scale))
+                control.set_border_width(control.BORDER_WIDTH * scale)
+            elif isinstance(control, SettingsColorButton):
+                control.apply_scale(scale)
+        self._scale_footer(scale)
+        for button in self._additional_footer_buttons:
+            button.apply_scale(scale)
+            button.setFixedHeight(round(36 * scale))
+        status = getattr(self, "status", None)
+        if status is not None:
+            status.setContentsMargins(round(10 * scale), 0, 0, 0)
+        title_bar = getattr(self.dashboard, "_title_bar", None)
+        caption_height = (
+            title_bar.height()
+            if title_bar is not None
+            else max(24, round(CAPTION_HEIGHT * scale))
+        )
+        self.category_header.layout().setContentsMargins(
+            round(24 * scale),
+            caption_height + round(26 * scale),
+            round(30 * scale),
+            round(14 * scale),
+        )
+        self.category_header.layout().setSpacing(round(8 * scale))
+        self.category_stack.setContentsMargins(
+            round(24 * scale),
+            round(4 * scale),
+            round(30 * scale),
+            round(22 * scale),
+        )
+        icon_size = max(14, round(22 * scale))
+        search_size = max(10, round(16 * scale))
+        card_description_size = max(9, round(14 * scale))
+        search_pad_left = max(6, round(12 * scale))
+        search_pad_right = max(10, round(24 * scale))
+        for button, glyph in self._nav_icons:
+            button.setIcon(_font_glyph_icon(glyph, "#25252a", icon_size))
+            button.setIconSize(QSize(icon_size, icon_size))
+        for text_layout in self._row_text_layouts:
+            text_layout.setSpacing(max(3, round(6 * scale)))
+        row_padding = round(12 * scale)
+        for row_layout in self._row_layouts:
+            row_layout.setContentsMargins(0, row_padding, 0, row_padding)
+        for control in self._controls.values():
+            if isinstance(control, (NumberSlider, SettingsSwitch)):
+                control.apply_scale(scale)
+        self.category_stack.setStyleSheet(
+            f"""
+            QStackedWidget#settingsCategoryStack {{
+                background: #ffffff;
+                border: none;
+            }}
+            QWidget#settingsCategory {{
+                background: #ffffff;
+                color: #242328;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QLabel#settingsSectionTitle {{
+                color: #201d24;
+                font-size: {max(15, round(21 * scale))}px;
+                padding-top: {round(22 * scale)}px;
+                padding-bottom: {round(8 * scale)}px;
+            }}
+            QLabel#settingsPageDescription {{
+                color: #38363d;
+                font-size: {max(11, round(15 * scale))}px;
+            }}
+            QLabel#settingsRowDescription {{
+                color: #5c5962;
+                font-size: {max(10, round(14 * scale))}px;
+            }}
+            QLabel#settingsRowLabel {{
+                color: #28262b;
+                font-size: {max(10, round(15 * scale))}px;
+            }}
+            QLineEdit#settingsControl, QDoubleSpinBox#settingsControl {{
+                min-width: {round(200 * scale)}px;
+                background: #ffffff;
+                border: none;
+                padding: 0px {round(8 * scale)}px;
+                color: #242328;
+            }}
+            QCheckBox#settingsControl {{
+                background: transparent;
+                border: none;
+                color: #242328;
+            }}
+            QWidget#settingsSliderControl {{
+                min-height: {round(34 * scale)}px;
+                background: transparent;
+                border: none;
+                padding: 0px;
+            }}
+            QLabel#settingsValue {{
+                color: #242328;
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QLineEdit#settingsValueEditor {{
+                background: #ffffff;
+                border: none;
+                color: #242328;
+                font-size: {max(9, round(14 * scale))}px;
+                padding: 0px {round(4 * scale)}px;
+            }}
+            """
+        )
+        self.setStyleSheet(
+            standard_dashboard_page_chrome_style(
+                scale, search_pad_left, search_pad_right
+            )
+            + f"""
+            QWidget#settingsFooter {{
+                background: #ffffff;
+                border-top: 1px solid #e8e8e8;
+                padding: {round(10 * scale)}px {round(30 * scale)}px;
+            }}
+            QLabel#settingsStatus {{
+                color: #77747b;
+                font-size: {max(9, round(12 * scale))}px;
+            }}
+            QLabel#settingsLink {{
+                font-size: {card_description_size}px;
+            }}
+            QMenu#settingsCancelMenu {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                padding: {max(2, round(3 * scale))}px 0px;
+            }}
+            QMenu#settingsCancelMenu::item {{
+                background: transparent;
+                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::icon {{
+                left: {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            """
+        )
+        # scale 改变后 margins / 字号都变了，等事件循环空闲后 layout 重算完
+        # 再按新的 sizeHint 锁定 category_stack 高度
+        QTimer.singleShot(0, self._refresh_category_stack_height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._scale:
+            self.apply_sidebar_width(self.dashboard._stack.width())
+            self.dashboard._sync_settings_titlebar()
+
+    def _mark_dirty(self, _key):
+        """Handle edits to registered controls when the page tracks changes."""
+
+    def _scale_footer(self, scale):
+        """Scale controls owned by the page footer."""

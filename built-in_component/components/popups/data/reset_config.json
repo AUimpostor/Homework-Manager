@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "text": "这会覆盖当前所有设置并重新保存配置，但会保留学校与班级，你确定吗？"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "恢复",
+          "callback": {
+            "$binding": "confirm"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

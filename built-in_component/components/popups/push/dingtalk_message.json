@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "label": "消息内容",
+      "control": {
+        "$binding": "message"
+      },
+      "full_width": true
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "发送",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "标题",
+      "children": [
+        {
+          "type": "item",
+          "key": "title_theme",
+          "control_type": "combo",
+          "label": "标题主题",
+          "note": "选择科目标题的显示样式",
+          "choices": {
+            "$binding": "title_theme_choices"
+          }
+        },
+        {
+          "type": "link",
+          "label": "编辑标题主题参数",
+          "mode": "goto",
+          "action": {
+            "$binding": "edit_title_theme_parameters"
+          },
+          "id": "title_theme_parameters"
+        },
+        {
+          "type": "item",
+          "key": "title_width_permill",
+          "control_type": "slider",
+          "label": "标题宽度",
+          "note": "标题区域宽度",
+          "minimum": 1,
+          "maximum": 300,
+          "suffix": " ‰"
+        },
+        {
+          "type": "item",
+          "key": "title_length_permill",
+          "control_type": "slider",
+          "label": "标题高度",
+          "note": "标题区域高度",
+          "minimum": 1,
+          "maximum": 300,
+          "suffix": " ‰"
+        },
+        {
+          "type": "item",
+          "key": "title_font_size",
+          "control_type": "slider",
+          "label": "标题字号",
+          "note": "标题文字大小",
+          "minimum": 1,
+          "maximum": 200,
+          "suffix": " px"
+        },
+        {
+          "type": "item",
+          "key": "title_alignment",
+          "control_type": "combo",
+          "label": "标题排版",
+          "note": "设置标题文字对齐方式",
+          "choices": [
+            [
+              "靠左",
+              "靠左"
+            ],
+            [
+              "靠右",
+              "靠右"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "作业文字",
+      "children": [
+        {
+          "type": "item",
+          "key": "assignment_font_size",
+          "control_type": "slider",
+          "label": "作业字号",
+          "note": "主要作业文字大小",
+          "minimum": 1,
+          "maximum": 200,
+          "suffix": " px"
+        },
+        {
+          "type": "item",
+          "key": "assignment_alignment",
+          "control_type": "combo",
+          "label": "作业排版",
+          "note": "设置作业文字对齐方式",
+          "choices": [
+            [
+              "靠左",
+              "靠左"
+            ],
+            [
+              "靠右",
+              "靠右"
+            ]
+          ]
+        },
+        {
+          "type": "item",
+          "key": "assignment_font_color",
+          "control_type": "color",
+          "label": "作业字体颜色",
+          "note": "点击色块选择颜色"
+        },
+        {
+          "type": "item",
+          "key": "secondary_assignment_font_size",
+          "control_type": "slider",
+          "label": "次要作业字号",
+          "note": "次要作业文字大小",
+          "minimum": 1,
+          "maximum": 200,
+          "suffix": " px"
+        },
+        {
+          "type": "item",
+          "key": "secondary_assignment_font_color",
+          "control_type": "color",
+          "label": "次要作业颜色",
+          "note": "点击色块选择颜色"
+        },
+        {
+          "type": "item",
+          "key": "assignment_prefix",
+          "control_type": "text",
+          "label": "作业前缀",
+          "note": "显示在每项作业前"
+        },
+        {
+          "type": "item",
+          "key": "assignment_suffix",
+          "control_type": "text",
+          "label": "作业后缀",
+          "note": "显示在每项作业后"
+        }
+      ]
+    }
+  ]
+}

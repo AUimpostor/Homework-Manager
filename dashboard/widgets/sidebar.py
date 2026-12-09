@@ -1,0 +1,276 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import random
+
+from PySide6.QtCore import Property, QSize, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QSpacerItem,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dashboard.search import SearchLineEdit
+from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.window_effects import PressScaleController
+
+
+class SidebarButton(QToolButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press_scale = PressScaleController(self)
+
+
+class AnimatedSidebar(QWidget):
+    _acrylic_noise_tile = None
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        if AnimatedSidebar._acrylic_noise_tile is None:
+            tile = QPixmap(128, 128)
+            tile.fill(QColor(0, 0, 0, 0))
+            painter = QPainter(tile)
+            noise = random.Random(0xAC71C)
+            for _ in range(1200):
+                x = noise.randrange(tile.width())
+                y = noise.randrange(tile.height())
+                color = (
+                    QColor(255, 255, 255, 24)
+                    if noise.randrange(3)
+                    else QColor(45, 70, 88, 16)
+                )
+                painter.setPen(color)
+                painter.drawPoint(x, y)
+            painter.end()
+            AnimatedSidebar._acrylic_noise_tile = tile
+
+    @Property(int)
+    def animatedWidth(self):
+        return self.width()
+
+    @animatedWidth.setter
+    def animatedWidth(self, width):
+        self.setFixedWidth(max(1, width))
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().activate()
+
+    @Property(float)
+    def dragFallbackProgress(self):
+        return getattr(self, "_drag_fallback_progress", 0.0)
+
+    @dragFallbackProgress.setter
+    def dragFallbackProgress(self, value):
+        self._drag_fallback_progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        rect = self.rect()
+        if rect.isEmpty():
+            return
+        painter = QPainter(self)
+        dashboard = self.window()
+        acrylic_requested = bool(
+            getattr(dashboard, "_acrylic_enabled", False)
+        )
+        acrylic_enabled = acrylic_requested
+        fallback_progress = self.dragFallbackProgress
+
+        def blended_color(acrylic_color, normal_color):
+            if not acrylic_enabled:
+                return QColor(*normal_color)
+            return QColor(
+                *(
+                    round(start + (end - start) * fallback_progress)
+                    for start, end in zip(
+                        acrylic_color,
+                        (197, 199, 201, 255),
+                    )
+                )
+            )
+
+        gradient = QLinearGradient(0, 0, rect.width(), rect.height())
+        gradient.setColorAt(
+            0.0,
+            blended_color((248, 251, 253, 76), (248, 251, 253, 210)),
+        )
+        gradient.setColorAt(
+            0.52,
+            blended_color((232, 240, 246, 68), (232, 240, 246, 198)),
+        )
+        gradient.setColorAt(
+            1.0,
+            blended_color((216, 231, 240, 76), (216, 231, 240, 208)),
+        )
+        painter.fillRect(rect, gradient)
+        painter.setOpacity(0.4)
+        painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
+        painter.setOpacity(1.0)
+
+        # 静态顶部柔光增强材质层次，不引入模糊或逐帧效果
+        ui_scale = getattr(self.window(), "_scale", 1.0)
+        highlight_height = min(rect.height(), max(1, round(168 * ui_scale)))
+        highlight = QLinearGradient(0, 0, 0, highlight_height)
+        highlight.setColorAt(0.0, QColor(255, 255, 255, 18))
+        highlight.setColorAt(0.45, QColor(255, 255, 255, 7))
+        highlight.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(0, 0, rect.width(), highlight_height, highlight)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 88), 1))
+        painter.drawLine(rect.width() - 1, 0, rect.width() - 1, rect.height())
+        painter.end()
+
+
+class SidebarButtonSlideSlot(QWidget):
+    def __init__(self, button, parent=None):
+        super().__init__(parent)
+        self._button = button
+        self._slide_offset = 0
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.setParent(self)
+        button.setGeometry(self.rect())
+
+    @Property(int)
+    def slideOffset(self):
+        return self._slide_offset
+
+    @slideOffset.setter
+    def slideOffset(self, offset):
+        self._slide_offset = offset
+        self._position_button()
+
+    def sizeHint(self):
+        return self._button.sizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_button()
+
+    def _position_button(self):
+        self._button.setGeometry(
+            self._slide_offset, 0, self.width(), self.height()
+        )
+
+
+def build_shared_dashboard_sidebar(dashboard):
+    sidebar = AnimatedSidebar()
+    sidebar.setObjectName("settingsSidebar")
+    sidebar_layout = QVBoxLayout(sidebar)
+    sidebar_layout.setContentsMargins(0, 0, 0, 0)
+    sidebar_layout.setSpacing(0)
+    sidebar._sidebar_top_gap = QSpacerItem(
+        0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+    )
+    sidebar_layout.addItem(sidebar._sidebar_top_gap)
+
+    sidebar.sidebar_toggle = SidebarButton()
+    sidebar.sidebar_toggle.setObjectName("settingsNav")
+    sidebar.sidebar_toggle.setIcon(_font_glyph_icon("\uE700", "#25252a", 22))
+    sidebar.sidebar_toggle.setIconSize(QSize(22, 22))
+    sidebar.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
+    sidebar.sidebar_toggle.setToolTip("折叠侧边栏")
+    sidebar.sidebar_toggle.setToolButtonStyle(
+        Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+    )
+    sidebar.sidebar_toggle.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.sidebar_toggle.clicked.connect(dashboard._toggle_sidebar)
+    sidebar.sidebar_toggle_slot = SidebarButtonSlideSlot(sidebar.sidebar_toggle)
+    sidebar._button_slide_slots = [sidebar.sidebar_toggle_slot]
+
+    sidebar.home_button = SidebarButton()
+    sidebar.home_button.setObjectName("settingsNav")
+    sidebar.home_button.setText("\u00a0\u00a0主页")
+    sidebar.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
+    sidebar.home_button.setIconSize(QSize(22, 22))
+    sidebar.home_button.setAccessibleName("主页")
+    sidebar.home_button.setToolButtonStyle(
+        Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+    )
+    sidebar.home_button.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.home_button.clicked.connect(dashboard._show_home)
+    sidebar.home_button_slot = SidebarButtonSlideSlot(sidebar.home_button)
+    sidebar._button_slide_slots.append(sidebar.home_button_slot)
+
+    sidebar.search = SearchLineEdit()
+    sidebar.search.setObjectName("settingsSearch")
+    sidebar.search.setPlaceholderText("查找项目和功能")
+    sidebar.search.setClearButtonEnabled(True)
+    sidebar.search.configure_responsive()
+    sidebar.search.setSizePolicy(
+        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+    )
+    sidebar.search_container = QWidget()
+    search_layout = QHBoxLayout(sidebar.search_container)
+    search_layout.setContentsMargins(0, 0, 0, 0)
+    search_layout.addWidget(sidebar.search)
+
+    sidebar.group_container = QWidget()
+    group_layout = QHBoxLayout(sidebar.group_container)
+    group_layout.setContentsMargins(0, 0, 0, 0)
+    sidebar.group_label = QLabel("设置")
+    sidebar.group_label.setObjectName("settingsGroupLabel")
+    group_layout.addWidget(sidebar.group_label)
+
+    sidebar.category_nav_stack = QStackedWidget()
+    sidebar.category_nav_stack.setObjectName("settingsSidebarNavStack")
+    skeleton_nav = QWidget()
+    skeleton_nav.setObjectName("settingsSidebarScrollContent")
+    skeleton_layout = QVBoxLayout(skeleton_nav)
+    skeleton_layout.setContentsMargins(0, 0, 0, 0)
+    skeleton_layout.setSpacing(0)
+    sidebar._skeleton_rows = []
+    for _ in range(5):
+        row = QFrame()
+        row.setObjectName("dashboardSidebarSkeletonRow")
+        row.setFixedHeight(40)
+        skeleton_layout.addWidget(row)
+        sidebar._skeleton_rows.append(row)
+    skeleton_layout.addStretch(1)
+    sidebar._skeleton_nav = skeleton_nav
+    sidebar.category_nav_stack.addWidget(skeleton_nav)
+
+    sidebar_schema = (
+        ("fixed", sidebar.sidebar_toggle_slot),
+        ("fixed", sidebar.home_button_slot),
+        ("fixed", sidebar.search_container),
+        ("group", sidebar.group_container),
+        ("categories", sidebar.category_nav_stack),
+    )
+    for kind, widget in sidebar_schema:
+        if kind == "categories":
+            sidebar_layout.addWidget(widget, 1)
+        else:
+            sidebar_layout.addWidget(widget)
+    return sidebar

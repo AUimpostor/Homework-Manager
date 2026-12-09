@@ -1,0 +1,352 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dashboard.constants import ACCENT
+from dashboard.widgets.inputs import DashboardColorButton
+from dashboard.widgets.lists import DashboardSchemaList
+from dashboard.widgets.painting import _font_glyph_icon, _standard_button_color
+from dashboard.widgets.scrolling import (
+    _ContentWidthScrollArea,
+    enable_auto_hide_scrollbars,
+    enable_touch_scrolling,
+)
+from dashboard.widgets.sidebar import SidebarButton, SidebarButtonSlideSlot
+from dashboard.page_renderer import (
+    DashboardComponents,
+    build_page_content as _build_page_content,
+)
+
+
+def build_standard_dashboard_page(page, categories):
+    """构建共享侧边栏与页面专属内容区域"""
+    page.setObjectName("settingsPage")
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+
+    shared_sidebar = page.dashboard._shared_sidebar
+    page.sidebar = shared_sidebar
+    page._sidebar_top_gap = shared_sidebar._sidebar_top_gap
+    page.sidebar_toggle = shared_sidebar.sidebar_toggle
+    page.sidebar_toggle_slot = shared_sidebar.sidebar_toggle_slot
+    page.home_button = shared_sidebar.home_button
+    page.search = shared_sidebar.search
+    page.search_container = shared_sidebar.search_container
+    page.group_container = shared_sidebar.group_container
+    page.group_label = shared_sidebar.group_label
+    page.group_label.setText(page.SIDEBAR_GROUP_LABEL)
+    page._nav_icons.extend([
+        (page.sidebar_toggle, "\uE700"),
+        (page.home_button, "\uE80F"),
+    ])
+
+    page.category_header = QWidget()
+    page.category_header.setObjectName("settingsContentHeader")
+    header_layout = QVBoxLayout(page.category_header)
+    header_layout.setContentsMargins(0, 0, 0, 0)
+    header_layout.setSpacing(0)
+    page.category_title = QLabel()
+    page.category_title.setObjectName("settingsPageTitle")
+    page._align_label(page.category_title)
+    header_layout.addWidget(page.category_title)
+    page.category_description = QLabel()
+    page.category_description.setObjectName("settingsPageDescription")
+    page._align_label(page.category_description)
+    page.category_description.setWordWrap(True)
+    header_layout.addWidget(page.category_description)
+
+    page.category_stack = QStackedWidget()
+    page.category_stack.setObjectName("settingsCategoryStack")
+    # 垂直方向不强制扩张，让高度跟随当前分类页面的 sizeHint，
+    # 避免短页面被撑到视口高度从而滚动到空白区域
+    page.category_stack.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+
+    # Create category controls/pages once, then place schema slots.
+    category_widgets = []
+    for category in categories:
+        display_name = category["display_name"]
+        content = category["content"]
+        glyph = category.get("glyph", "")
+        page._current_category_glyph = glyph
+        page._current_category_index = len(page._categories)
+        button = SidebarButton()
+        button.setObjectName("settingsNav")
+        button.setText("\u00a0\u00a0" + display_name)
+        button.setIcon(_font_glyph_icon(glyph, "#25252a", 22))
+        button.setIconSize(QSize(22, 22))
+        button.setAccessibleName(display_name)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setCheckable(True)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.clicked.connect(
+            lambda _checked=False, index=len(page._categories): page._select_category(index)
+        )
+        page._nav_icons.append((button, glyph))
+        page._category_buttons.append((button, display_name, content))
+        category_widgets.append(button)
+        category_page = getattr(page, category["builder"])()
+        page.category_stack.addWidget(category_page)
+        page._categories.append((display_name, content, category_page))
+        page._category_glyphs.append(glyph)
+
+    page.category_nav_scroll = QScrollArea()
+    page.category_nav_scroll.setObjectName("settingsSidebarScroll")
+    page.category_nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    page.category_nav_scroll.setWidgetResizable(True)
+    page.category_nav_scroll.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    page.category_nav_scroll.setVerticalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    )
+    page.category_nav_scroll.viewport().setObjectName(
+        "settingsSidebarScrollViewport"
+    )
+    page.category_nav_scroll.viewport().setAutoFillBackground(False)
+    page.category_nav_content = QWidget()
+    page.category_nav_content.setObjectName("settingsSidebarScrollContent")
+    page.category_nav_content.setAutoFillBackground(False)
+    category_nav_layout = QVBoxLayout(page.category_nav_content)
+    category_nav_layout.setContentsMargins(0, 0, 0, 0)
+    category_nav_layout.setSpacing(0)
+    for widget in category_widgets:
+        button_slot = SidebarButtonSlideSlot(widget)
+        shared_sidebar._button_slide_slots.append(button_slot)
+        category_nav_layout.addWidget(button_slot)
+    category_nav_layout.addStretch(1)
+    page.category_nav_scroll.setWidget(page.category_nav_content)
+    enable_auto_hide_scrollbars(page.category_nav_scroll)
+    enable_touch_scrolling(page.category_nav_scroll)
+
+    shared_sidebar.category_nav_stack.addWidget(page.category_nav_scroll)
+
+    right = QWidget()
+    right.setObjectName("settingsRight")
+    right_layout = QVBoxLayout(right)
+    right_layout.setContentsMargins(0, 0, 0, 0)
+    right_layout.setSpacing(0)
+    right_layout.addWidget(page.category_header)
+    page.category_scroll = _ContentWidthScrollArea()
+    page.category_scroll.setObjectName("settingsScroll")
+    page.category_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    enable_touch_scrolling(page.category_scroll)
+    page.category_scroll.setWidget(page.category_stack)
+    enable_auto_hide_scrollbars(page.category_scroll)
+    # 视口宽度变化时需要按当前分类页面重新锁定高度
+    page.category_scroll.setHeightRefreshCallback(
+        page._refresh_category_stack_height
+    )
+    right_layout.addWidget(page.category_scroll, 1)
+    return layout, right, right_layout
+
+
+def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_right):
+    """返回双栏标准中侧边栏和页面标题的统一外观"""
+    return f"""
+        QWidget#dashboardSchemaListCard {{
+            background: transparent;
+            border: 1px solid transparent;
+            border-bottom: 1px solid #e5e5e5;
+            color: #25252a;
+            font-family: "Segoe UI", "Microsoft YaHei UI";
+            font-size: {max(10, round(14 * scale))}px;
+        }}
+        QWidget#dashboardSchemaListCard:hover {{
+            background: rgba(255, 255, 255, 100);
+        }}
+        QWidget#dashboardSchemaListCard[selected="true"] {{
+            background: rgba(255, 255, 255, 180);
+            color: #25252a;
+            border: 1px solid #315E7D;
+        }}
+        QLabel#dashboardSchemaListEmpty {{
+            color: #8a8f98;
+            padding: {max(12, round(16 * scale))}px 0px;
+        }}
+        QWidget#settingsPage {{
+            background: #315E7D;
+            font-family: "Segoe UI", "Microsoft YaHei UI";
+        }}
+        QWidget#settingsSidebar {{
+            background-color: transparent;
+        }}
+        QWidget#settingsRight, QScrollArea#settingsScroll,
+        QWidget#settingsContentHeader {{
+            background: #ffffff;
+        }}
+        QLabel#settingsPageTitle {{
+            color: #201d24;
+            font-size: {max(24, round(36 * scale))}px;
+        }}
+        QLabel#settingsPageDescription {{
+            color: #4b4950;
+            font-size: {max(11, round(15 * scale))}px;
+        }}
+        QToolButton#settingsNav {{
+            text-align: left;
+            color: #25252a;
+            background: transparent;
+            border: none;
+            border-left: {round(3 * scale)}px solid transparent;
+            min-height: {round(48 * scale)}px;
+            padding-left: {round(14 * scale)}px;
+            font-size: {max(10, round(16 * scale))}px;
+        }}
+        QToolButton#settingsNav:hover {{
+            background: rgba(255, 255, 255, 48);
+        }}
+        QToolButton#settingsNav[sidebarCollapsed="true"] {{
+            text-align: center;
+            padding-left: 0px;
+        }}
+        QFrame#dashboardSidebarSkeletonRow {{
+            background: rgba(255, 255, 255, 48);
+            border: none;
+            border-left: {round(3 * scale)}px solid transparent;
+            margin: {round(6 * scale)}px {round(14 * scale)}px;
+            min-height: {round(28 * scale)}px;
+        }}
+        QScrollArea#settingsSidebarScroll {{
+            background: transparent;
+            border: none;
+        }}
+        QWidget#settingsSidebarScrollViewport,
+        QWidget#settingsSidebarScrollContent {{
+            background: transparent;
+        }}
+        QToolButton#settingsNav:checked {{
+            background: rgba(255, 255, 255, 64);
+            border-left-color: #315E7D;
+        }}
+        QLabel#settingsGroupLabel {{
+            color: #34343a;
+            font-size: {max(10, round(14 * scale))}px;
+            font-weight: 600;
+            padding-top: {round(12 * scale)}px;
+            padding-bottom: {round(4 * scale)}px;
+        }}
+        QLineEdit#settingsSearch {{
+            background: #ffffff;
+            border: none;
+            border-radius: 0px;
+            color: #25252a;
+            padding: 0px {search_pad_right}px 0px {search_pad_left}px;
+            font-size: {max(10, round(16 * scale))}px;
+        }}
+    """
+
+
+def populate_dashboard_action_menu(menu, choices, scale):
+    actions = []
+    for choice in choices:
+        action = menu.addAction(str(choice["label"]))
+        if choice.get("icon"):
+            action.setIcon(_font_glyph_icon(
+                choice["icon"], "#25252a", max(15, round(16 * scale))
+            ))
+        callback = choice["callback"]
+        action.triggered.connect(lambda _checked=False, run=callback: run())
+        actions.append(action)
+    return actions
+
+
+def connect_dashboard_action(button, spec, page):
+    callback = spec.get("callback")
+    choices = spec.get("menu")
+    if choices is None and callable(callback):
+        button.clicked.connect(lambda _checked=False: callback())
+        return
+    if callback is not None or not isinstance(choices, list) or not choices:
+        raise ValueError("按钮必须提供 callback 或非空 menu")
+
+    def open_menu():
+        dashboard = getattr(page, "dashboard", page)
+        menu = dashboard._new_action_menu()
+        populate_dashboard_action_menu(menu, choices, dashboard._scale)
+        menu.aboutToHide.connect(menu.deleteLater)
+        dashboard._popup_action_menu(menu, button)
+
+    button.clicked.connect(open_menu)
+
+
+def build_standard_dashboard_footer(page, entries):
+    footer = QWidget(page)
+    footer.setObjectName("settingsFooter")
+    row = QHBoxLayout(footer)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    components = DashboardComponents()
+    for spec in entries:
+        kind = spec["type"]
+        if kind == "text":
+            widget = QLabel(str(spec.get("text", "")), footer)
+            widget.setObjectName("settingsStatus")
+            components.bind_text(spec, widget)
+            row.addWidget(widget, 1)
+        elif kind in ("secondary", "primary"):
+            color = spec.get("color")
+            if color is None:
+                color = ACCENT if kind == "primary" else _standard_button_color()
+            widget = DashboardColorButton(
+                str(spec["label"]), color, footer,
+                disabled_color=spec.get("disabled_color"),
+                disabled_text_color=spec.get("disabled_text_color"),
+            )
+            if spec.get("object_name"):
+                widget.setObjectName(spec["object_name"])
+            if spec.get("accessible_name"):
+                widget.setAccessibleName(spec["accessible_name"])
+                widget.setToolTip(spec["accessible_name"])
+            widget.setEnabled(spec.get("enabled", True))
+            connect_dashboard_action(widget, spec, page)
+            components.buttons.append(widget)
+            row.addWidget(widget)
+        else:
+            raise ValueError(f"未知页底栏项目类型: {kind!r}")
+        components.register(spec, widget)
+    if not any(spec["type"] == "text" for spec in entries):
+        row.insertStretch(0, 1)
+    components.refresh()
+    return footer, components
+
+
+def build_page_content(content, entries, page=None, *, components=None):
+    return _build_page_content(
+        content,
+        entries,
+        page,
+        components=components,
+        color_button_class=DashboardColorButton,
+        schema_list_class=DashboardSchemaList,
+        action_connector=connect_dashboard_action,
+        accent=ACCENT,
+    )

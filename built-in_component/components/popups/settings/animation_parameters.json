@@ -1,0 +1,33 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": {
+        "$binding": "label"
+      },
+      "children": {
+        "$binding": "children"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "确定",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

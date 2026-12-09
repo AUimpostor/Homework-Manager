@@ -1,0 +1,310 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QScrollArea, QScroller
+
+
+def enable_touch_scrolling(scroll_area):
+    """启用 QScrollArea 的触屏拖动及惯性滚动"""
+    QScroller.grabGesture(
+        scroll_area.viewport(),
+        QScroller.ScrollerGestureType.TouchGesture,
+    )
+
+
+class _AutoHideScrollBars(QObject):
+    IDLE_TIMEOUT_MS = 900
+    COLLAPSED_EXTENT = 2
+    # 折叠后仅剩 2px 宽，原生浅灰滑块在白底上几乎不可见，
+    # 折叠态需换用更深的颜色保证可辨识度
+    COLLAPSED_HANDLE_COLOR = "#4B4B4B"
+    HIT_TOLERANCE = 3
+
+    def __init__(self, scroll_area):
+        super().__init__(scroll_area)
+        self._scroll_area = scroll_area
+        self._base_stylesheet = scroll_area.styleSheet()
+        self._viewport = scroll_area.viewport()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.IDLE_TIMEOUT_MS)
+        self._timer.timeout.connect(self._hide)
+        self._scrollbars = []
+        self._collapsed = True
+
+        self._viewport.setMouseTracking(True)
+        self._viewport.installEventFilter(self)
+        scroll_area.setMouseTracking(True)
+        scroll_area.installEventFilter(self)
+        watched_parents = [self._viewport, scroll_area]
+        for scrollbar, policy, orientation in (
+            (
+                scroll_area.verticalScrollBar(),
+                scroll_area.verticalScrollBarPolicy(),
+                Qt.Orientation.Vertical,
+            ),
+            (
+                scroll_area.horizontalScrollBar(),
+                scroll_area.horizontalScrollBarPolicy(),
+                Qt.Orientation.Horizontal,
+            ),
+        ):
+            scrollbar.setMouseTracking(True)
+            scrollbar.installEventFilter(self)
+            scrollbar.sliderPressed.connect(self._show)
+            scrollbar.sliderReleased.connect(self._schedule_hide)
+            scrollbar_parent = scrollbar.parentWidget()
+            if (
+                scrollbar_parent is not None
+                and scrollbar_parent not in watched_parents
+            ):
+                scrollbar_parent.setMouseTracking(True)
+                scrollbar_parent.installEventFilter(self)
+                watched_parents.append(scrollbar_parent)
+            if policy != Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+                object_name = "autoHideScrollBar{}".format(id(scrollbar))
+                scrollbar.setObjectName(object_name)
+                extent = (
+                    scrollbar.sizeHint().width()
+                    if orientation == Qt.Orientation.Vertical
+                    else scrollbar.sizeHint().height()
+                )
+                self._scrollbars.append(
+                    (scrollbar, orientation, max(1, extent), object_name)
+                )
+        self._apply_extents()
+
+    def _apply_extents(self):
+        rules = []
+        extents = []
+        for scrollbar, orientation, expanded_extent, object_name in self._scrollbars:
+            extent = (
+                expanded_extent
+                if not self._collapsed
+                else self.COLLAPSED_EXTENT
+            )
+            extents.append((scrollbar, orientation, extent, object_name))
+            if orientation == Qt.Orientation.Vertical:
+                direction = "vertical"
+                size_rule = "width: {}px;".format(extent)
+            else:
+                direction = "horizontal"
+                size_rule = "height: {}px;".format(extent)
+            selector = "QScrollBar#{}".format(object_name)
+            if self._collapsed:
+                # 仅给 handle 设颜色时，Qt 仍会用原生样式绘制整条滚动条，
+                # 因此必须同时清掉槽道与翻页区域背景，才会走自绘路径
+                rules.append(
+                    "{0}:{1} {{ {2} background: transparent; }}".format(
+                        selector,
+                        direction,
+                        size_rule,
+                    )
+                )
+                rules.append(
+                    "{0}::handle:{1} {{ background: {2}; border: none; border-radius: 0px; }}".format(
+                        selector,
+                        direction,
+                        self.COLLAPSED_HANDLE_COLOR,
+                    )
+                )
+                rules.append(
+                    "{0}::add-line:{1}, {0}::sub-line:{1} {{ {2}: 0px; background: transparent; }}".format(
+                        selector,
+                        direction,
+                        "height" if direction == "vertical" else "width",
+                    )
+                )
+                rules.append(
+                    "{0}::add-page:{1}, {0}::sub-page:{1} {{ background: transparent; }}".format(
+                        selector,
+                        direction
+                    )
+                )
+            else:
+                rules.append(
+                    "{}:{} {{ {} }}".format(selector, direction, size_rule)
+                )
+        if rules:
+            stylesheet = "\n".join(
+                item for item in (self._base_stylesheet, "\n".join(rules)) if item
+            )
+            self._scroll_area.setStyleSheet(stylesheet)
+            for scrollbar, orientation, extent, _object_name in extents:
+                container = scrollbar.parentWidget()
+                if orientation == Qt.Orientation.Vertical:
+                    container.setFixedWidth(extent)
+                else:
+                    container.setFixedHeight(extent)
+
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.Wheel:
+            if self._is_over_scrollbar(QCursor.pos()):
+                self._show()
+        elif event_type in (
+            QEvent.Type.Enter,
+            QEvent.Type.MouseMove,
+            QEvent.Type.MouseButtonPress,
+        ):
+            global_position = (
+                QCursor.pos()
+                if event_type == QEvent.Type.Enter
+                else event.globalPosition().toPoint()
+            )
+            if self._is_over_scrollbar(global_position):
+                self._show()
+        elif event_type == QEvent.Type.Leave:
+            self._schedule_hide()
+        return super().eventFilter(watched, event)
+
+    def _is_over_scrollbar(self, global_position):
+        position = self._scroll_area.mapFromGlobal(global_position)
+        for scrollbar, orientation, _extent, _object_name in self._scrollbars:
+            scrollbar_position = scrollbar.mapFrom(self._scroll_area, position)
+            hit_area = scrollbar.rect()
+            if orientation == Qt.Orientation.Vertical:
+                hit_area.adjust(-self.HIT_TOLERANCE, 0, self.HIT_TOLERANCE, 0)
+            else:
+                hit_area.adjust(0, -self.HIT_TOLERANCE, 0, self.HIT_TOLERANCE)
+            if hit_area.contains(scrollbar_position):
+                return True
+        return False
+
+    def _show(self, *_args):
+        self._timer.start()
+        if self._collapsed:
+            self._collapsed = False
+            self._apply_extents()
+
+    def _schedule_hide(self, *_args):
+        self._timer.start()
+
+    def _hide(self):
+        if not self._collapsed:
+            self._collapsed = True
+            self._apply_extents()
+
+
+def enable_auto_hide_scrollbars(scroll_area):
+    scroll_area._auto_hide_scrollbars = _AutoHideScrollBars(scroll_area)
+
+
+class _ContentWidthScrollArea(QScrollArea):
+    """QScrollArea 让内部 widget 仅水平跟随视口宽度，高度由 widget 自身决定
+
+    Qt 默认的 ``setWidgetResizable(True)`` 会在视口缩放时把内部 widget 强制
+    resize 到与视口同高，当内部是 QStackedWidget 且各页内容多少不同步时，
+    会把短页面也撑到视口高度，滚动条拖到底出现大片空白
+    该子类只对内部 widget 设置宽度，让其高度保持自己的 sizeHint，
+    这样滚动条总高度才会与实际内容高度一致
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._height_refresh = None
+
+    def setHeightRefreshCallback(self, callback):
+        """设置视口宽度变化后需要同步刷新内容高度的回调"""
+        self._height_refresh = callback
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        widget = self.widget()
+        if widget is not None:
+            # 仅同步宽度，高度交给 widget 自身的 sizePolicy / fixedSize
+            widget.setFixedWidth(self.viewport().width())
+            widget.updateGeometry()
+            # 等事件循环空闲时 layout 已根据新宽度重新算过，再刷新高度
+            if self._height_refresh is not None:
+                QTimer.singleShot(0, self._height_refresh)
+
+
+RESTART_REQUIRED_CONFIG_KEYS = (
+    "open_action",
+    "tray_click_action",
+    "tray_menu_action_order",
+    "tray_menu_visible_actions",
+    "dashboard_full_acrylic",
+)
+
+
+# 动画参数的界面元数据：标签、滑块范围、单位后缀、行说明
+ANIMATION_PARAMETER_UI = {
+    "scroll_start_delay": (
+        "首次滚动前停顿", 1, 5000, " ms",
+        "开始滚动前的等待时长，数值越大启动越慢",
+    ),
+    "scroll_step_interval": (
+        "滚动间隔", 1, 200, " ms",
+        "两步滚动之间的时间间隔，数值越小滚动越流畅",
+    ),
+    "scroll_step_size": (
+        "每次滚动幅度", 1, 30, " px",
+        "每一步滚动的距离，数值越大滚动越快",
+    ),
+    "scroll_end_pause": (
+        "滚动到末尾停留", 1, 5000, " ms",
+        "滚动到末尾后停留的时长",
+    ),
+    "restart_pause": (
+        "回到顶部后停留", 1, 5000, " ms",
+        "回到顶部后重新开始前的等待时长",
+    ),
+    "fade_interval": (
+        "淡入淡出间隔", 1, 200, " ms",
+        "淡入、淡出每一步之间的时间间隔",
+    ),
+    "fade_step": (
+        "淡入淡出步长", 1, 100, " %",
+        "每一步变化的不透明度，数值越大过渡越快",
+    ),
+    "seamless_start_delay": (
+        "首次滚动前停顿", 1, 5000, " ms",
+        "开始滚动前的等待时长，数值越大启动越慢",
+    ),
+    "seamless_step_interval": (
+        "滚动间隔", 1, 200, " ms",
+        "两步滚动之间的时间间隔，数值越小滚动越流畅",
+    ),
+    "seamless_step_size": (
+        "每次滚动幅度", 1, 30, " px",
+        "每一步滚动的距离，数值越大滚动越快",
+    ),
+    "seamless_loop_pause": (
+        "循环重置停顿", 0, 5000, " ms",
+        "一轮内容滚完后重置前的停顿",
+    ),
+    "seamless_loop_gap_permill": (
+        "循环间留空", 1, 300, " ‰",
+        "两轮内容之间的空白间距，数值越大间隔越明显",
+    ),
+}
+
+
+TITLE_THEME_PARAMETER_UI = {
+    "title_outline_opacity": (
+        "描边透明度", 0, 100, " %",
+        "数值越高，色块描边越接近主题颜色",
+    ),
+    "title_guide_line_width_permill": (
+        "标题引导线宽度", 1, 1000, " ‰",
+        "相对于显示器宽度设置标题右侧色块宽度",
+    ),
+}

@@ -1,0 +1,344 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QSizePolicy,
+    QWidget,
+)
+
+from dashboard.constants import ACCENT
+from dashboard.widgets.painting import _font_glyph_icon, _paint_pixel_border
+
+
+class SearchLineEdit(QLineEdit):
+    BORDER_WIDTH = 2
+    MAX_WIDTH = 520
+
+    def configure_responsive(self, scale=1.0):
+        self.setMinimumWidth(0)
+        limit = round(self.MAX_WIDTH * scale)
+        self.setMaximumWidth(limit)
+        self.setFixedHeight(self.fontMetrics().height() + round(12 * scale))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.set_border_width(self.BORDER_WIDTH * scale)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._border_width = self.BORDER_WIDTH
+
+    def set_border_width(self, width):
+        width = max(1, round(width))
+        if width != self._border_width:
+            self._border_width = width
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Paint the outline as one surface. The left extension is only used
+        # for the animated reveal; the editor always owns its right edge.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        border = _paint_pixel_border(self, painter, QColor(ACCENT), self._border_width)
+        if border is None:
+            painter.end()
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._draw_magnifier(painter, border)
+        painter.end()
+
+    def _draw_magnifier(self, painter, border):
+        height = self.height()
+        diameter = max(7.0, height * 0.24)
+        handle = diameter * 0.9
+        margin = max(4.0, height * 0.19)
+        center_x = self.width() - border - margin - handle * 0.4 - diameter / 2
+        center_y = height / 2 - handle * 0.3
+        pen = QPen(QColor("#6e6a72"))
+        pen.setWidthF(max(0.8, height * 0.035))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(
+            QRectF(
+                center_x - diameter / 2,
+                center_y - diameter / 2,
+                diameter,
+                diameter,
+            )
+        )
+        diagonal = 0.70710678
+        offset = diameter / 2 * diagonal
+        start = QPointF(center_x - offset, center_y + offset)
+        end = QPointF(start.x() - handle * diagonal, start.y() + handle * diagonal)
+        painter.drawLine(start, end)
+
+
+class GlobalSearchPopup(QListWidget):
+    activated = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setObjectName("globalSearchResults")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setMouseTracking(True)
+        self.itemClicked.connect(self._activate_item)
+        self.itemActivated.connect(self._activate_item)
+        self._source = None
+        self._row_height = 40
+        self._icon_size = 20
+
+    def show_for(self, source, entries, scale):
+        self._source = source
+        self._row_height = max(32, round(42 * scale))
+        self._icon_size = max(16, round(20 * scale))
+        self.setIconSize(QSize(self._icon_size, self._icon_size))
+        self.setStyleSheet(
+            f"""
+            QListWidget#globalSearchResults {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                border-radius: 0px;
+                padding: 0px;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(10, round(14 * scale))}px;
+            }}
+            QListWidget#globalSearchResults::item {{
+                padding: 0px {max(6, round(10 * scale))}px;
+                border: none;
+            }}
+            QListWidget#globalSearchResults::item:hover {{
+                background: #e4e4e4;
+            }}
+            QListWidget#globalSearchResults::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            QListWidget#globalSearchResults::item:disabled {{
+                color: #777777;
+            }}
+            """
+        )
+        self.clear()
+        for entry in entries:
+            if entry is None:
+                separator = QListWidgetItem()
+                separator.setFlags(Qt.ItemFlag.NoItemFlags)
+                separator.setSizeHint(
+                    QSize(source.width(), max(7, round(9 * scale)))
+                )
+                self.addItem(separator)
+                line_host = QWidget(self)
+                line_host.setAttribute(
+                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+                )
+                line_layout = QHBoxLayout(line_host)
+                margin_x = max(6, round(10 * scale))
+                margin_y = max(3, round(4 * scale))
+                line_layout.setContentsMargins(
+                    margin_x, margin_y, margin_x, margin_y
+                )
+                line_layout.setSpacing(0)
+                line = QFrame(line_host)
+                line.setFixedHeight(max(1, round(scale)))
+                line.setStyleSheet("background: #cdcdcd; border: none;")
+                line_layout.addWidget(line)
+                self.setItemWidget(separator, line_host)
+                continue
+            item = QListWidgetItem(
+                _font_glyph_icon(entry["glyph"], "#25252a", self._icon_size),
+                entry["title"],
+            )
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            item.setToolTip(entry["description"])
+            item.setSizeHint(QSize(source.width(), self._row_height))
+            self.addItem(item)
+        if not entries:
+            item = QListWidgetItem("未找到匹配的结果")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            item.setSizeHint(QSize(source.width(), self._row_height))
+            self.addItem(item)
+
+        visible_rows = max(1, min(7, self.count()))
+        width = max(160, source.width())
+        height = sum(
+            self.item(row).sizeHint().height() for row in range(visible_rows)
+        ) + 2
+        self.setFixedSize(width, height)
+        position = source.mapToGlobal(QPoint(0, source.height()))
+        screen = QApplication.screenAt(position) or source.window().screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            source_top = source.mapToGlobal(QPoint(0, 0)).y()
+            if position.y() + height > available.bottom() + 1:
+                above = source_top - height
+                if above >= available.top():
+                    position.setY(above)
+            position.setX(
+                max(
+                    available.left(),
+                    min(position.x(), available.right() - width + 1),
+                )
+            )
+        self.move(position)
+        self.show()
+        self.raise_()
+
+    def _activate_item(self, item):
+        if item is None:
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if entry is not None:
+            self.activated.emit(entry)
+
+
+class GlobalSearchController(QObject):
+    def __init__(self, dashboard, sources):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self.sources = tuple(sources)
+        self.popup = GlobalSearchPopup(dashboard)
+        self.popup.activated.connect(self._activate)
+        self._active_source = None
+        self._ime_composing = False
+        for source in self.sources:
+            source.installEventFilter(self)
+            source.textChanged.connect(self._text_changed)
+
+    def register_source(self, source):
+        if source in self.sources:
+            return
+        self.sources = self.sources + (source,)
+        source.installEventFilter(self)
+        source.textChanged.connect(self._text_changed)
+
+    def _text_changed(self, _text):
+        self._update(self.sender())
+
+    def _update(self, source):
+        if source not in self.sources:
+            return
+        self._active_source = source
+        for other in self.sources:
+            if other is source:
+                continue
+            blocked = other.blockSignals(True)
+            other.setText(source.text())
+            other.blockSignals(blocked)
+
+        query = source.text().strip().casefold()
+        if not query:
+            self.popup.hide()
+            return
+        terms = query.split()
+        ranked = []
+        for order, entry in enumerate(self.dashboard._global_search_entries()):
+            title = entry["title"].casefold()
+            haystack = " ".join(
+                (entry["title"], entry["description"])
+            ).casefold()
+            if not all(term in haystack for term in terms):
+                continue
+            target = entry["target"]
+            if target[0] in ("home", "component"):
+                group = 0
+            elif target[2] is None:
+                group = 1
+            else:
+                group = 2
+            if title == query:
+                rank = 0
+            elif title.startswith(query):
+                rank = 1
+            elif query in title:
+                rank = 2
+            else:
+                rank = 3
+            ranked.append((group, rank, order, entry))
+        ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+        results = []
+        previous_group = None
+        for group, _rank, _order, entry in ranked:
+            if previous_group is not None and group != previous_group:
+                results.append(None)
+            results.append(entry)
+            previous_group = group
+        self.popup.show_for(source, results, self.dashboard._scale)
+
+    def refresh(self):
+        if self.popup.isVisible() and self._active_source is not None:
+            self._update(self._active_source)
+
+    def eventFilter(self, watched, event):
+        if watched in self.sources:
+            if event.type() == QEvent.Type.InputMethod:
+                self._ime_composing = bool(event.preeditString())
+        if self.popup.isVisible():
+            if event.type() == QEvent.Type.ApplicationDeactivate:
+                self.popup.hide()
+            elif event.type() == QEvent.Type.WindowActivate and isinstance(
+                watched, QWidget
+            ):
+                if watched.window() not in (self.dashboard, self.popup):
+                    self.popup.hide()
+            elif (
+                watched is self.dashboard
+                and event.type() == QEvent.Type.WindowDeactivate
+            ):
+                active_window = QApplication.activeWindow()
+                if active_window is not None and active_window is not self.popup:
+                    self.popup.hide()
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                widget = watched if isinstance(watched, QWidget) else None
+                inside_popup = (
+                    widget is not None
+                    and (widget is self.popup or self.popup.isAncestorOf(widget))
+                ) or self.popup.frameGeometry().contains(QCursor.pos())
+                if not inside_popup:
+                    self.popup.hide()
+            elif watched is self.dashboard and event.type() in (
+                QEvent.Type.Move,
+                QEvent.Type.Resize,
+                QEvent.Type.Hide,
+            ):
+                self.popup.hide()
+        if watched in self.sources:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                if watched.text().strip() and not self.popup.isVisible():
+                    self._update(watched)
+        return super().eventFilter(watched, event)
+
+    def _activate(self, entry):
+        self.popup.hide()
+        self.dashboard._activate_search_entry(entry)

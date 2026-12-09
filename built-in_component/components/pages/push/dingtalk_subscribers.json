@@ -1,0 +1,78 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "接收群组",
+      "note": "通过哪些 Webhook 推送到群组"
+    },
+    {
+      "type": "list",
+      "schema": {
+        "selection": "single",
+        "key": "webhook",
+        "add_entry": true,
+        "add_title": "添加接收群组",
+        "add_icon": "",
+        "add_callback": {
+          "$binding": "add_subscriber"
+        },
+        "icon": {
+          "field": "enabled",
+          "enabled": "",
+          "disabled": ""
+        },
+        "reorder_callback": {
+          "$binding": "reorder_dingtalk_cards"
+        },
+        "expandable": {
+          "actions": [
+            {
+              "label": "更改",
+              "callback": {
+                "$binding": "edit_dingtalk_subscriber"
+              }
+            },
+            {
+              "label": "移除",
+              "callback": {
+                "$binding": "remove_dingtalk_subscriber"
+              },
+              "pass_button": true
+            },
+            {
+              "label": {
+                "$binding": "toggle_label"
+              },
+              "callback": {
+                "$binding": "toggle_dingtalk_subscriber"
+              }
+            },
+            {
+              "label": "上移",
+              "callback": {
+                "$binding": "move_up"
+              },
+              "menu_only": true
+            },
+            {
+              "label": "下移",
+              "callback": {
+                "$binding": "move_down"
+              },
+              "menu_only": true
+            }
+          ]
+        },
+        "empty_text": "暂无接收群组",
+        "item": {
+          "title": "name"
+        }
+      },
+      "data": {
+        "$binding": "subscribers"
+      },
+      "object_name": "dingtalkSubscriberList",
+      "id": "subscribers"
+    }
+  ]
+}

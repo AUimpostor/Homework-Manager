@@ -1,0 +1,429 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import ctypes
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QWidget
+
+from dashboard.constants import (
+    ACCENT,
+    CAPTION_BUTTON_WIDTH,
+    CAPTION_HEIGHT,
+    RESIZE_HIT_WIDTH,
+)
+from dashboard.widgets.painting import _paint_pixel_border
+
+
+class CaptionButton(QPushButton):
+    def __init__(self, glyph, object_name, parent=None):
+        super().__init__(glyph, parent)
+        self.setObjectName(object_name)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def apply_scale(self, scale, height):
+        self.setFixedSize(max(1, round(CAPTION_BUTTON_WIDTH * scale)), height)
+        font = QFont("Segoe MDL2 Assets")
+        font.setPixelSize(max(8, round(10 * scale)))
+        self.setFont(font)
+
+    def set_glyph(self, glyph):
+        self.setText(glyph)
+
+
+class TitleBar(QWidget):
+    """自绘标题栏：承载标题和最小化/最大化/关闭按钮"""
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent or window)
+        self.setObjectName("titleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._window = window
+        self._settings_mode = False
+
+        self._title = QLabel("仪表盘")
+        self._title.setObjectName("captionTitle")
+        self._title.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self._leading_area = QWidget()
+        self._leading_area.setObjectName("titleBarLeading")
+        self._leading_layout = QHBoxLayout(self._leading_area)
+        self._leading_layout.setContentsMargins(0, 0, 0, 0)
+        self._leading_layout.setSpacing(0)
+        self._back = CaptionButton("\uE72B", "settingsBackCaption")
+        self._back.clicked.connect(self._window._navigate_back)
+        self._back.hide()
+        self._leading_layout.addWidget(self._back)
+        self._leading_layout.addWidget(self._title, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._caption_title_spacer = QWidget(self)
+        self._caption_title_spacer.setFixedWidth(0)
+
+        self._minimize = CaptionButton("\uE921", "captionButton")
+        self._maximize = CaptionButton("\uE922", "captionButton")
+        self._close = CaptionButton("\uE8BB", "captionClose")
+        self._minimize.setToolTip("最小化")
+        self._maximize.setToolTip("最大化")
+        self._close.setToolTip("关闭")
+        self._minimize.clicked.connect(self._window.showMinimized)
+        self._maximize.clicked.connect(self._toggle_maximize)
+        self._close.clicked.connect(self._window.close)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._leading_area, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
+        layout.addWidget(self._minimize)
+        layout.addWidget(self._maximize)
+        layout.addWidget(self._close)
+        self._layout = layout
+
+        self.apply_scale(1.0)
+
+    def _toggle_maximize(self):
+        if self._window.isMaximized():
+            self._window.showNormal()
+        else:
+            self._window.showMaximized()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_offset = (
+                event.globalPosition().toPoint()
+                - self._window.frameGeometry().topLeft()
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            getattr(self, "_drag_offset", None) is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self._window.move(
+                event.globalPosition().toPoint() - self._drag_offset
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def apply_scale(self, scale):
+        height = max(24, round(CAPTION_HEIGHT * scale))
+        margin_x = max(4, round(12 * scale))
+
+        self.setFixedHeight(height)
+        self._layout.setContentsMargins(0 if self._settings_mode else margin_x, 0, 0, 0)
+        self._leading_layout.setSpacing(round(12 * scale))
+
+        title_font = QFont()
+        title_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        title_font.setPixelSize(max(9, round(12 * scale)))
+        self._title.setFont(title_font)
+
+        for button in (self._back, self._minimize, self._maximize, self._close):
+            button.apply_scale(scale, height)
+
+    def set_settings_mode(self, enabled, sidebar_width=None):
+        self._back.setVisible(enabled)
+        if enabled:
+            self._layout.setContentsMargins(0, 0, 0, 0)
+            if sidebar_width is not None:
+                self._leading_area.setFixedWidth(max(1, sidebar_width))
+            current_page = self._window._active_page
+            collapsed = self._window._sidebar_collapsed
+            if collapsed:
+                self._leading_layout.removeWidget(self._title)
+                self._layout.removeWidget(self._caption_title_spacer)
+                self._caption_title_spacer.setFixedWidth(
+                    round(24 * self._window._scale)
+                )
+                self._layout.insertWidget(
+                    self._layout.indexOf(self._leading_area) + 1,
+                    self._caption_title_spacer,
+                )
+                self._layout.insertWidget(
+                    self._layout.indexOf(self._caption_title_spacer) + 1,
+                    self._title,
+                    0,
+                    Qt.AlignmentFlag.AlignVCenter,
+                )
+            else:
+                self._layout.removeWidget(self._title)
+                self._layout.removeWidget(self._caption_title_spacer)
+                self._title.setParent(self._leading_area)
+                self._leading_layout.addWidget(
+                    self._title, 0, Qt.AlignmentFlag.AlignVCenter
+                )
+        else:
+            self._layout.removeWidget(self._title)
+            self._layout.removeWidget(self._caption_title_spacer)
+            self._title.setParent(self._leading_area)
+            self._leading_layout.addWidget(
+                self._title, 0, Qt.AlignmentFlag.AlignVCenter
+            )
+            self._leading_area.setMinimumWidth(0)
+            self._leading_area.setMaximumWidth(16777215)
+            self._layout.setContentsMargins(max(4, round(12 * self._window._scale)), 0, 0, 0)
+        self._settings_mode = enabled
+        self._position_overlay()
+
+    def _position_overlay(self):
+        self.setGeometry(
+            0, 0, self.parentWidget().width(), self.height()
+        )
+        self.raise_()
+
+    def set_maximized(self, maximized):
+        self._maximize.set_glyph("\uE923" if maximized else "\uE922")
+        self._maximize.setToolTip("还原" if maximized else "最大化")
+
+
+class WindowResizeHandler(QObject):
+    def __init__(self, window, shell):
+        super().__init__(window)
+        self._window = window
+        self._shell = shell
+        self._resize_start = None
+        self._cursor_override = False
+        QApplication.instance().installEventFilter(self)
+
+    def _resize_edges(self, position):
+        edges = Qt.Edges()
+        if position.x() < RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.LeftEdge
+        if position.x() >= self._shell.width() - RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.RightEdge
+        if position.y() < RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.TopEdge
+        if position.y() >= self._shell.height() - RESIZE_HIT_WIDTH:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _is_caption_button(self, widget):
+        return any(
+            widget is button or button.isAncestorOf(widget)
+            for button in (
+                self._window._title_bar._back,
+                self._window._title_bar._minimize,
+                self._window._title_bar._maximize,
+                self._window._title_bar._close,
+            )
+        )
+
+    def _update_resize_cursor(self, edges):
+        if edges in (
+            Qt.Edge.LeftEdge | Qt.Edge.TopEdge,
+            Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
+        ):
+            cursor = Qt.CursorShape.SizeFDiagCursor
+        elif edges in (
+            Qt.Edge.RightEdge | Qt.Edge.TopEdge,
+            Qt.Edge.LeftEdge | Qt.Edge.BottomEdge,
+        ):
+            cursor = Qt.CursorShape.SizeBDiagCursor
+        elif edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge):
+            cursor = Qt.CursorShape.SizeHorCursor
+        elif edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge):
+            cursor = Qt.CursorShape.SizeVerCursor
+        else:
+            if self._cursor_override:
+                QApplication.restoreOverrideCursor()
+                self._cursor_override = False
+            return
+        if self._cursor_override:
+            QApplication.changeOverrideCursor(QCursor(cursor))
+        else:
+            QApplication.setOverrideCursor(QCursor(cursor))
+            self._cursor_override = True
+
+    def _resize_manually(self, position):
+        edges, start_position, start_geometry = self._resize_start
+        delta = position - start_position
+        left, top = start_geometry.left(), start_geometry.top()
+        right, bottom = start_geometry.right(), start_geometry.bottom()
+        minimum_width = self._window.minimumWidth()
+        minimum_height = self._window.minimumHeight()
+
+        if edges & Qt.Edge.LeftEdge:
+            left = min(left + delta.x(), right - minimum_width + 1)
+        elif edges & Qt.Edge.RightEdge:
+            right = max(right + delta.x(), left + minimum_width - 1)
+        if edges & Qt.Edge.TopEdge:
+            top = min(top + delta.y(), bottom - minimum_height + 1)
+        elif edges & Qt.Edge.BottomEdge:
+            bottom = max(bottom + delta.y(), top + minimum_height - 1)
+
+        self._window.setGeometry(QRect(QPoint(left, top), QPoint(right, bottom)))
+
+    def eventFilter(self, watched, event):
+        if not isinstance(watched, QWidget) or watched.window() is not self._window:
+            return super().eventFilter(watched, event)
+
+        if (
+            watched is self._window._stack
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._window._position_title_bar()
+
+        home_exit_button = getattr(self._window, "home_exit_button", None)
+        if (
+            home_exit_button is not None
+            and watched is home_exit_button.parentWidget()
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._window._position_home_exit()
+
+        if event.type() == QEvent.Type.Leave:
+            if not self._shell.rect().contains(
+                self._shell.mapFromGlobal(QCursor.pos())
+            ):
+                self._update_resize_cursor(Qt.Edges())
+            return super().eventFilter(watched, event)
+
+        if event.type() not in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseMove,
+        ):
+            return super().eventFilter(watched, event)
+
+        position = self._shell.mapFromGlobal(event.globalPosition().toPoint())
+        edges = self._resize_edges(position)
+        if self._is_caption_button(watched):
+            edges = Qt.Edges()
+        if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and edges
+            and not (self._window.isMaximized() or self._window.isFullScreen())
+        ):
+            self._resize_start = (
+                edges,
+                event.globalPosition().toPoint(),
+                self._window.frameGeometry(),
+            )
+            event.accept()
+            return True
+
+        if (
+            event.type() == QEvent.Type.MouseMove
+            and self._resize_start is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            self._resize_manually(event.globalPosition().toPoint())
+            event.accept()
+            return True
+
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._resize_start is not None
+        ):
+            self._resize_start = None
+            event.accept()
+            return True
+
+        if event.type() == QEvent.Type.MouseMove and self._resize_start is None:
+            if self._window.isMaximized() or self._window.isFullScreen():
+                self._update_resize_cursor(Qt.Edges())
+            else:
+                self._update_resize_cursor(edges)
+        return super().eventFilter(watched, event)
+
+
+class _WindowBorderOverlay(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(
+            self, painter, QColor(ACCENT), 1, force_single_pixel=True
+        )
+        painter.end()
+
+
+class _WindowShell(QWidget):
+    """窗口外壳：自绘主题色描边，避免用底色填充而影响半透明侧边栏"""
+
+    def __init__(self):
+        super().__init__()
+        self._border_overlay = _WindowBorderOverlay(self)
+
+    def raise_border(self):
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.raise_border()
+
+
+def _set_acrylic_backdrop(hwnd, enabled=True, gradient_color=0x66F8FBFD):
+    class AccentPolicy(ctypes.Structure):
+        _fields_ = [
+            ("accent_state", ctypes.c_int),
+            ("accent_flags", ctypes.c_int),
+            ("gradient_color", ctypes.c_uint),
+            ("animation_id", ctypes.c_int),
+        ]
+
+    class WindowCompositionAttributeData(ctypes.Structure):
+        _fields_ = [
+            ("attribute", ctypes.c_int),
+            ("data", ctypes.POINTER(AccentPolicy)),
+            ("size", ctypes.c_size_t),
+        ]
+
+    policy = AccentPolicy(4 if enabled else 0, 0, gradient_color, 0)
+    data = WindowCompositionAttributeData(
+        19, ctypes.pointer(policy), ctypes.sizeof(policy)
+    )
+    set_attribute = ctypes.WinDLL("user32").SetWindowCompositionAttribute
+    set_attribute.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(WindowCompositionAttributeData),
+    ]
+    set_attribute.restype = ctypes.c_int
+    return bool(
+        set_attribute(ctypes.c_void_p(int(hwnd)), ctypes.byref(data))
+    )

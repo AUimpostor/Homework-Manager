@@ -1,0 +1,98 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "收件",
+      "note": "哪些邮箱会收到推送"
+    },
+    {
+      "type": "list",
+      "id": "subscribers",
+      "data": {
+        "$binding": "subscribers"
+      },
+      "object_name": "pushSubscriberList",
+      "schema": {
+        "selection": "single",
+        "key": "email",
+        "add_entry": true,
+        "add_title": "添加账户",
+        "add_icon": "\ue710",
+        "add_callback": {
+          "$binding": "add_subscriber"
+        },
+        "icon": {
+          "field": "enabled",
+          "enabled": "\ue715",
+          "disabled": "\uea39"
+        },
+        "reorder_callback": {
+          "$binding": "reorder_subscribers"
+        },
+        "expandable": {
+          "actions": [
+            {
+              "label": "更改",
+              "callback": {
+                "$binding": "edit_subscriber"
+              }
+            },
+            {
+              "label": "移除",
+              "callback": {
+                "$binding": "remove_subscriber"
+              },
+              "pass_button": true
+            },
+            {
+              "label": {
+                "$binding": "subscriber_toggle_label"
+              },
+              "callback": {
+                "$binding": "toggle_subscriber"
+              }
+            },
+            {
+              "label": "上移",
+              "callback": {
+                "$binding": "move_subscriber_up"
+              },
+              "menu_only": true
+            },
+            {
+              "label": "下移",
+              "callback": {
+                "$binding": "move_subscriber_down"
+              },
+              "menu_only": true
+            }
+          ]
+        },
+        "empty_text": "暂无邮件订阅",
+        "item": {
+          "title": "nickname",
+          "subtitle": [
+            "salutation",
+            "email"
+          ]
+        }
+      }
+    },
+    {
+      "type": "title",
+      "label": "发件",
+      "note": "配置 SMTP 发件服务"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "配置 SMTP 发件服务",
+          "callback": {
+            "$binding": "open_smtp_settings"
+          }
+        }
+      ]
+    }
+  ]
+}

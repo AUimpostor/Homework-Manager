@@ -1,0 +1,524 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QTimer,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dashboard.constants import ACCENT
+from dashboard.page_layout import build_page_content
+from dashboard.widgets.scrolling import (
+    enable_auto_hide_scrollbars,
+    enable_touch_scrolling,
+)
+from dashboard.window_chrome import CaptionButton
+
+
+class PopupPageTransition(QWidget):
+    """短暂覆盖顶层浮窗页面切换的快照层"""
+
+    def __init__(self, outgoing, incoming, direction, parent=None):
+        super().__init__(parent)
+        self._outgoing = outgoing
+        self._incoming = incoming
+        self._direction = direction
+        self._progress = 0.0
+        popup = parent.parent() if parent is not None else None
+        self._scale = max(0.9, getattr(popup, "_scale", 1.0))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    @Property(float)
+    def progress(self):
+        return self._progress
+
+    @progress.setter
+    def progress(self, value):
+        self._progress = value
+        self.update()
+
+    def paintEvent(self, event):
+        if self._outgoing.isNull() or self._incoming.isNull():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        distance = max(round(18 * self._scale),
+                       round(self.width() * 0.035))
+        shift = round(distance * self._progress)
+        sign = -1 if self._direction == "next" else 1
+        painter.setOpacity(1.0 - 0.28 * self._progress)
+        painter.drawPixmap(sign * shift, 0, self._outgoing)
+        painter.setOpacity(0.72 + 0.28 * self._progress)
+        painter.drawPixmap(-sign * (distance - shift), 0, self._incoming)
+        painter.end()
+
+
+class PopupBackButton(CaptionButton):
+    """绘制可循环平移的返回箭头"""
+
+    def __init__(self, object_name, parent=None):
+        super().__init__("", object_name, parent)
+        self._arrow_offset = 0.0
+        self._arrow_font = QFont("Segoe MDL2 Assets")
+        self._arrow_left_padding = 18
+
+    def apply_scale(self, scale, height):
+        super().apply_scale(scale, height)
+        self._arrow_font.setPixelSize(max(8, round(10 * scale)))
+        self._arrow_left_padding = round(18 * scale)
+
+    @Property(float)
+    def arrowOffset(self):
+        return self._arrow_offset
+
+    @arrowOffset.setter
+    def arrowOffset(self, value):
+        self._arrow_offset = value
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setFont(self._arrow_font)
+        color = QColor("#ffffff" if self.underMouse() or
+                       self.property("popupClosing") else "#242328")
+        painter.setPen(color)
+        center_x = self._arrow_left_padding + QFontMetrics(
+            self._arrow_font
+        ).horizontalAdvance("\uE72B") / 2
+        advance = self.width()
+        x = center_x - self._arrow_offset
+        for arrow_x in (x - advance, x, x + advance):
+            painter.drawText(
+                QRectF(arrow_x - 4, 0, advance, self.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                "\uE72B",
+            )
+        painter.end()
+
+
+class AnimatedActionMenu(QMenu):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._popup_animation = QPropertyAnimation(self, b"geometry", self)
+        self._popup_animation.setDuration(105)
+        self._popup_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def popup(self, position, action=None):
+        self._popup_animation.stop()
+        super().popup(position, action)
+        final_geometry = self.geometry()
+        if final_geometry.height() <= 1:
+            return
+        start_geometry = QRect(final_geometry)
+        start_geometry.setHeight(1)
+        start_geometry.moveTop(final_geometry.bottom())
+        self._popup_animation.setStartValue(start_geometry)
+        self._popup_animation.setEndValue(final_geometry)
+        self._popup_animation.start()
+
+
+class DashboardPopupLayer(QWidget):
+    """In-window modal host for a primary popup and centered detail pages."""
+
+    closed = Signal()
+
+    def __init__(
+        self, dashboard, title, entries=None, description="", custom_content=None
+    ):
+        super().__init__(dashboard)
+        self.dashboard = dashboard
+        self._pages = []
+        self._shade_opacity = 0.0
+        self._closing_popup = False
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._scale = max(0.9, getattr(dashboard, "_scale", 1.0))
+
+        self.panel = QWidget(self)
+        self.panel.setObjectName("dashboardPopupPanel")
+        self.panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        panel_layout = QVBoxLayout(self.panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(0)
+
+        header = QWidget(self.panel)
+        header.setObjectName("dashboardPopupHeader")
+        header_layout = QHBoxLayout(header)
+        scale = self._scale
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(0)
+        header.setFixedHeight(max(40, round(46 * scale)))
+        self.back_button = PopupBackButton("dashboardPopupBack", header)
+        self.back_button.apply_scale(scale, header.height())
+        self.back_button.setMinimumWidth(0)
+        self.back_button.setMaximumWidth(16777215)
+        self.back_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.setAccessibleName("返回")
+        self.back_button.setToolTip("返回")
+        self.back_button.clicked.connect(self._handle_back_clicked)
+        header_layout.addWidget(self.back_button)
+        panel_layout.addWidget(header)
+
+        self.stack = QStackedWidget(self.panel)
+        self.stack.setObjectName("dashboardPopupStack")
+        panel_layout.addWidget(self.stack, 1)
+        self.setStyleSheet(
+            f"""
+            QWidget#dashboardPopupPanel {{
+                background: #ffffff;
+                border: 1px solid #a0a0a0;
+            }}
+            QWidget#dashboardPopupHeader {{
+                background: #ffffff;
+            }}
+            QPushButton#dashboardPopupBack {{
+                background: #ffffff;
+                color: #242328;
+                border: none;
+                text-align: left;
+                padding-left: {round(18 * scale)}px;
+                min-height: {round(46 * scale)}px;
+            }}
+            QPushButton#dashboardPopupBack:hover {{
+                background: {ACCENT};
+                color: #ffffff;
+            }}
+            QPushButton#dashboardPopupBack[popupClosing="true"] {{
+                background: {ACCENT};
+                color: #ffffff;
+            }}
+            QStackedWidget#dashboardPopupStack {{
+                background: #ffffff;
+            }}
+            QWidget#dashboardPopupPage {{
+                background: #ffffff;
+                color: #242328;
+                font-family: "Segoe UI", "Microsoft YaHei UI";
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QWidget#dashboardPopupPageHeader {{
+                background: #ffffff;
+            }}
+            QLabel#dashboardPopupPageTitle {{
+                color: #201d24;
+                font-size: {max(20, round(28 * scale))}px;
+            }}
+            QLabel#dashboardPopupPageDescription {{
+                color: #4b4950;
+                font-size: {max(11, round(15 * scale))}px;
+            }}
+            QLabel#settingsSectionTitle {{
+                font-size: {max(15, round(21 * scale))}px;
+            }}
+            QLabel#settingsRowLabel {{
+                font-size: {max(10, round(15 * scale))}px;
+            }}
+            QLabel#settingsPageDescription {{
+                color: #38363d;
+                font-size: {max(11, round(15 * scale))}px;
+            }}
+            QLabel#settingsRowDescription {{
+                color: #5c5962;
+                font-size: {max(10, round(14 * scale))}px;
+            }}
+            QLabel#settingsValue, QLineEdit#settingsValueEditor {{
+                font-size: {max(9, round(14 * scale))}px;
+            }}
+            QScrollArea#dashboardPopupScroll {{
+                background: #ffffff;
+                border: none;
+            }}
+            """
+        )
+        self._push_page(title, entries, description, custom_content)
+        self._page_transition = None
+        self._page_transition_animation = None
+        self._back_arrow_animation = QPropertyAnimation(
+            self.back_button, b"arrowOffset", self
+        )
+        self._back_arrow_animation.setDuration(360)
+        self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
+        self._shade_animation.setDuration(170)
+        self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._close_animation = QPropertyAnimation(self.panel, b"pos", self)
+        self._close_animation.setDuration(200)
+        self._close_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._close_animation.finished.connect(self._finish_close)
+        self._position_contents()
+
+    def _handle_back_clicked(self):
+        if len(self._pages) > 1:
+            self.go_back()
+            return
+        self.close_popup()
+
+    @Property(float)
+    def shadeOpacity(self):
+        return self._shade_opacity
+
+    @shadeOpacity.setter
+    def shadeOpacity(self, value):
+        self._shade_opacity = value
+        self.update()
+
+    def start(self):
+        self.show()
+        self.raise_()
+        self.panel.raise_()
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+        self.shadeOpacity = 0.0
+        QTimer.singleShot(40, self._start_shade)
+
+    def _start_shade(self):
+        if not self.isVisible():
+            return
+        self._shade_animation.setStartValue(0.0)
+        self._shade_animation.setEndValue(1.0)
+        self._shade_animation.start()
+
+    def _build_standard_page(self, title, entries, description, custom_content):
+        wrapper = QWidget(self.stack)
+        wrapper.setObjectName("dashboardPopupPage")
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(wrapper)
+        header.setObjectName("dashboardPopupPageHeader")
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(
+            round(24 * self._scale),
+            round(14 * self._scale),
+            round(30 * self._scale),
+            round(8 * self._scale),
+        )
+        header_layout.setSpacing(round(6 * self._scale))
+        title_label = QLabel(title, header)
+        title_label.setObjectName("dashboardPopupPageTitle")
+        title_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        header_layout.addWidget(title_label)
+        description_label = QLabel(description, header)
+        description_label.setObjectName("dashboardPopupPageDescription")
+        description_label.setWordWrap(True)
+        description_label.setVisible(bool(description))
+        if description:
+            header_layout.addWidget(description_label)
+        layout.addWidget(header)
+
+        scroll = QScrollArea(wrapper)
+        scroll.setObjectName("dashboardPopupScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(
+            round(24 * self._scale),
+            round(4 * self._scale),
+            round(30 * self._scale),
+            round(24 * self._scale),
+        )
+        content_layout.setSpacing(round(8 * self._scale))
+        if custom_content is not None:
+            custom_content.setParent(content)
+            content_layout.addWidget(custom_content)
+        else:
+            build_page_content(content_layout, entries or (), self)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        enable_auto_hide_scrollbars(scroll)
+        enable_touch_scrolling(scroll)
+        layout.addWidget(scroll, 1)
+        return wrapper
+
+    def _push_page(self, title, entries=None, description="", custom_content=None):
+        if entries is not None and custom_content is not None:
+            raise ValueError("声明式 entries 与 custom_content 不能同时提供")
+        if entries is None:
+            entries = ()
+        if not isinstance(entries, (list, tuple)):
+            raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
+        if custom_content is not None and not isinstance(custom_content, QWidget):
+            raise TypeError("顶层浮窗 custom_content 必须是 QWidget")
+        stack_page = self._build_standard_page(
+            title, entries, description, custom_content
+        )
+        self.stack.addWidget(stack_page)
+        self.stack.setCurrentWidget(stack_page)
+        self._pages.append((title, stack_page))
+        self._position_contents()
+
+    def push_page(
+        self, title, entries=None, description="", custom_content=None
+    ):
+        outgoing = self.stack.currentWidget().grab()
+        self._push_page(title, entries, description, custom_content)
+        self._animate_page_transition(
+            outgoing, self.stack.currentWidget().grab(), "next"
+        )
+
+    def replace_current_page(self, title, entries, description=""):
+        if not self._pages:
+            raise RuntimeError("顶层浮窗没有可替换的当前页面")
+        if not isinstance(entries, (list, tuple)):
+            raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
+        _old_title, old_page = self._pages[-1]
+        page = self._build_standard_page(title, entries, description, None)
+        self.stack.addWidget(page)
+        self.stack.setCurrentWidget(page)
+        self.stack.removeWidget(old_page)
+        old_page.deleteLater()
+        self._pages[-1] = (title, page)
+        self._position_contents()
+
+    def go_back(self):
+        if len(self._pages) > 1:
+            outgoing = self.stack.currentWidget().grab()
+            _title, page = self._pages.pop()
+            self.stack.removeWidget(page)
+            page.deleteLater()
+            _previous_title, previous_page = self._pages[-1]
+            self.stack.setCurrentWidget(previous_page)
+            self._position_contents()
+            self._animate_back_arrow()
+            self._animate_page_transition(
+                outgoing, self.stack.currentWidget().grab(), "back"
+            )
+            return
+        self.close_popup()
+
+    def _animate_back_arrow(self):
+        self._back_arrow_animation.stop()
+        self.back_button.arrowOffset = 0.0
+        self._back_arrow_animation.setStartValue(0.0)
+        self._back_arrow_animation.setEndValue(float(self.back_button.width()))
+        self._back_arrow_animation.start()
+
+    def _animate_page_transition(self, outgoing, incoming, direction):
+        self._clear_page_transition()
+        layer = PopupPageTransition(
+            outgoing, incoming, direction, self.stack
+        )
+        layer.setGeometry(self.stack.rect())
+        layer.progress = 0.0
+        layer.show()
+        layer.raise_()
+        animation = QPropertyAnimation(layer, b"progress", self)
+        animation.setDuration(220)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.finished.connect(
+            lambda current=layer: self._finish_page_transition(current)
+        )
+        self._page_transition = layer
+        self._page_transition_animation = animation
+        animation.start()
+
+    def _finish_page_transition(self, layer):
+        if self._page_transition is not layer:
+            return
+        self._clear_page_transition()
+
+    def _clear_page_transition(self):
+        animation = self._page_transition_animation
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+            self._page_transition_animation = None
+        layer = self._page_transition
+        if layer is not None:
+            layer.hide()
+            layer.deleteLater()
+            self._page_transition = None
+
+    def close_popup(self):
+        if self._closing_popup:
+            return
+        self._closing_popup = True
+        # 关闭动画期间仍需屏蔽点击：面板滑出时按钮尚未消失，点击会造成重复操作
+        self.dashboard._lock_input()
+        self.back_button.setProperty("popupClosing", True)
+        self.back_button.style().unpolish(self.back_button)
+        self.back_button.style().polish(self.back_button)
+        self.back_button.update()
+        start = self.panel.pos()
+        self._close_animation.setStartValue(start)
+        self._close_animation.setEndValue(
+            QPoint(-self.panel.width(), start.y())
+        )
+        self._close_animation.start()
+
+    def _finish_close(self):
+        self._shade_animation.stop()
+        self.hide()
+        self.closed.emit()
+        self.deleteLater()
+
+    def closeEvent(self, event):
+        event.ignore()
+        self.close_popup()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_contents()
+
+    def _position_contents(self):
+        if not hasattr(self, "panel"):
+            return
+        self.setGeometry(self.dashboard.rect())
+        if self._closing_popup:
+            return
+        width = min(max(360, round(self.width() * 0.86)), max(360, self.width() - 48))
+        height = min(max(280, round(self.height() * 0.84)), max(280, self.height() - 48))
+        self.panel.setGeometry(
+            (self.width() - width) // 2,
+            (self.height() - height) // 2,
+            width,
+            height,
+        )
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        shade = QColor(95, 95, 95, round(150 * self._shade_opacity))
+        painter.fillRect(self.rect(), shade)
+        painter.end()

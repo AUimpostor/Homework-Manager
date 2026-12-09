@@ -1,0 +1,9 @@
+{
+  "id": "hwm",
+  "name": "Homework Manager",
+  "description": "Homework Manager 内置组件",
+  "permissions": [
+    "open_web",
+    "open_file"
+  ]
+}

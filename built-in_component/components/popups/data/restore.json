@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "text": {
+        "$binding": "message"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "恢复",
+          "callback": {
+            "$binding": "confirm"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

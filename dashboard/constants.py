@@ -1,0 +1,56 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+ACCENT = "#315E7D"
+
+WINDOW_TITLE = "Homework Manager 现代仪表盘"
+
+CAPTION_HEIGHT = 32
+
+CAPTION_BUTTON_WIDTH = 46
+
+RESIZE_HIT_WIDTH = 8
+
+REFERENCE_WIDTH = 1920
+
+REFERENCE_HEIGHT = 1080
+
+MIN_UI_SCALE = 0.9
+
+MAX_UI_SCALE = 1.8
+
+# 页面切换或浮窗呼出后短暂屏蔽鼠标输入的时长入口与页面内部按钮可能位置重叠，
+# 若不屏蔽，切换瞬间的后续点击会落到新页面按钮上造成误触
+INPUT_LOCK_MS = 240
+
+# 同一按钮在该时长内的重复点击会被忽略，避免双击或按钮将消失时的重复操作
+CLICK_DEBOUNCE_MS = 150
+
+ASSIGNMENT_SUBJECT_NAMES = {
+    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
+    "politics": "政治", "physics": "物理", "chemistry": "化学",
+    "biology": "生物", "geography": "地理", "it": "信息", "pe": "体育",
+    "music": "音乐", "art": "美术", "other": "其他",
+}
+
+ASSIGNMENT_SUBJECT_GLYPHS = {
+    "chinese": "\uE982", "maths": "\uE8EF", "english": "\uE774",
+    "history": "\uE81C", "politics": "\uE825", "physics": "\uE781",
+    "chemistry": "\uE71C", "biology": "\uE8BE", "geography": "\uE909",
+    "it": "\uE99A", "pe": "\uE805", "music": "\uE8D6",
+    "art": "\uE771", "other": "\uECA5",
+}

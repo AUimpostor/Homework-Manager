@@ -1,0 +1,20 @@
+{
+  "title": "示例浮窗",
+  "description": "在顶层浮窗中编辑组件数据",
+  "entries": [
+    {
+      "type": "item",
+      "control_type": "text",
+      "data_key": "note",
+      "label": "示例备注",
+      "max_length": 200
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {"label": "保存", "style": "primary", "action": "save_data"},
+        {"label": "关闭", "style": "secondary", "action": "close_popup"}
+      ]
+    }
+  ]
+}

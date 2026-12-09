@@ -1,0 +1,872 @@
+# Homework Manager
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import time
+
+from PySide6.QtCore import QEasingCurve, QEvent, QSize, QTimer, QVariantAnimation, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dashboard.widgets.inputs import DashboardColorButton
+from dashboard.widgets.layouts import _ActionFlowHost
+
+
+class _TapOnlyActivation:
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tap_only = False
+        self._tap_origin = None
+        self._tap_started_at = 0.0
+
+    def _set_tap_only(self, enabled):
+        self._tap_only = bool(enabled)
+        self._touch_active = False
+        self._touch_valid = False
+        self._touch_origin = None
+        self._touch_started_at = 0.0
+        if self._tap_only:
+            self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+
+    def _record_tap_press(self, event):
+        if self._tap_only and event.button() == Qt.MouseButton.LeftButton:
+            self._tap_origin = event.position().toPoint()
+            self._tap_started_at = time.monotonic()
+
+    def _is_valid_tap(self, event):
+        if not self._tap_only:
+            return True
+        origin = self._tap_origin
+        self._tap_origin = None
+        if origin is None:
+            return False
+        moved = (event.position().toPoint() - origin).manhattanLength()
+        held_ms = (time.monotonic() - self._tap_started_at) * 1000
+        return (
+            moved < QApplication.startDragDistance()
+            and held_ms < QApplication.startDragTime()
+        )
+
+    def _handle_tap_touch(self, event):
+        if not self._tap_only:
+            return False
+        event_type = event.type()
+        if event_type == QEvent.Type.TouchBegin:
+            points = event.points()
+            if points:
+                self._touch_active = True
+                self._touch_valid = True
+                self._touch_origin = points[0].position().toPoint()
+                self._touch_started_at = time.monotonic()
+            event.accept()
+            return True
+        if event_type in (QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd):
+            points = event.points()
+            if self._touch_active and points and self._touch_origin is not None:
+                moved = (points[0].position().toPoint() - self._touch_origin).manhattanLength()
+                held_ms = (time.monotonic() - self._touch_started_at) * 1000
+                self._touch_valid = self._touch_valid and (
+                    moved < QApplication.startDragDistance()
+                    and held_ms < QApplication.startDragTime()
+                )
+                if event_type == QEvent.Type.TouchEnd:
+                    valid = self._touch_valid
+                    self._touch_active = False
+                    self._touch_origin = None
+                    if valid:
+                        self.clicked.emit()
+            elif event_type == QEvent.Type.TouchEnd:
+                self._touch_active = False
+                self._touch_origin = None
+            event.accept()
+            return True
+        if event_type == QEvent.Type.TouchCancel:
+            self._touch_active = False
+            self._touch_valid = False
+            self._touch_origin = None
+            event.accept()
+            return True
+        return False
+
+
+class DashboardListTitle(_TapOnlyActivation, QLabel):
+    clicked = Signal()
+
+    def __init__(self, text="", parent=None, *, tap_only=False):
+        super().__init__(text, parent)
+        self._set_tap_only(tap_only)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
+        self._record_tap_press(event)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._is_valid_tap(event):
+                self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if self._handle_tap_touch(event):
+            return True
+        return super().event(event)
+
+
+class DashboardListCard(_TapOnlyActivation, QWidget):
+    """整张名片可点击；内部按钮会自行接收鼠标事件，不会触发名片点击"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None, *, tap_only=False):
+        super().__init__(parent)
+        self._set_tap_only(tap_only)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._record_tap_press(event)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._touch_active:
+            event.accept()
+            return
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+            and self._is_valid_tap(event)
+        ):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if self._handle_tap_touch(event):
+            return True
+        return super().event(event)
+
+
+class DashboardSchemaList(QWidget):
+    """声明式卡片列表：卡片直接平铺在自身垂直布局中，不自带滚动区
+
+    高度随内容自然增长，由外层页面滚动区统一滚动，避免出现嵌套滚动
+    和被人为截断的列表长度
+    """
+
+    selectionChanged = Signal(object)
+
+    def __init__(self, schema, data=(), parent=None):
+        super().__init__(parent)
+        self.schema = schema
+        self._data = list(data or [])
+        self._selected_key = None
+        self._selected_index = None
+        self._expanded_index = None
+        self._row_widgets = {}
+        self._add_widget = None
+        self._placeholder = None
+        self._refreshing_height = False
+        self._height_notify_pending = False
+        self._last_flow_width = -1
+        self._expand_animation = QVariantAnimation(self)
+        self._expand_animation.setDuration(200)
+        self._expand_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._expand_animation.valueChanged.connect(self._advance_expansion)
+        self._expand_animation.finished.connect(self._finish_expansion)
+        self._expansion_starts = {}
+        self._drag_source = None
+        self._drag_target = None
+        self._drag_start_position = None
+        self._drag_global_position = None
+        self._drag_active = False
+        self._drop_indicator = QFrame(self)
+        self._drop_indicator.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._drop_indicator.setStyleSheet(
+            "background-color: #315E7D; border: none;"
+        )
+        self._drop_indicator.hide()
+        self._drag_scroll_timer = QTimer(self)
+        self._drag_scroll_timer.setInterval(45)
+        self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
+        self._action_refresh_timer = QTimer(self)
+        self._action_refresh_timer.setSingleShot(True)
+        self._action_refresh_timer.setInterval(0)
+        self._action_refresh_timer.timeout.connect(self._refresh_action_heights)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        self.apply_scale(getattr(self.window(), "_scale", 1.0))
+        self.set_data(self._data)
+
+    def apply_scale(self, scale):
+        self.setMaximumWidth(max(1, round(500 * scale)))
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(self.maximumWidth(), hint.height())
+
+    def _key(self, data, index):
+        field = self.schema.get("key")
+        return data.get(field, index) if field else index
+
+    def _value(self, data, field):
+        if not field:
+            return ""
+        if isinstance(field, (list, tuple)):
+            return " · ".join(str(data.get(f, "") or "") for f in field if data.get(f))
+        return str(data.get(field, "") or "")
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.LeftButton:
+                index = self._row_index_for_widget(watched)
+                if index is not None:
+                    self._drag_source = index
+                    self._drag_target = index
+                    self._drag_start_position = event.globalPosition().toPoint()
+                    self._drag_global_position = self._drag_start_position
+                    self._drag_active = False
+            return super().eventFilter(watched, event)
+
+        if event.type() == QEvent.Type.MouseMove and self._drag_source is not None:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._drag_global_position = event.globalPosition().toPoint()
+                if (
+                    not self._drag_active
+                    and self._drag_start_position is not None
+                    and (
+                        self._drag_global_position
+                        - self._drag_start_position
+                    ).manhattanLength() >= QApplication.startDragDistance()
+                ):
+                    self._drag_active = True
+                    self.select(self._drag_source)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self._drag_scroll_timer.start()
+                if self._drag_active:
+                    self._update_drop_target(self._drag_global_position)
+                    return True
+
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            if (
+                self._drag_source is not None
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                dragging = self._drag_active
+                if dragging:
+                    self._drag_global_position = event.globalPosition().toPoint()
+                    self._update_drop_target(self._drag_global_position)
+                source = self._drag_source
+                target = self._drag_target
+                self._clear_drag_state()
+                if dragging and target is not None:
+                    self._reorder_data(source, target)
+                    return True
+                return super().eventFilter(watched, event)
+        return super().eventFilter(watched, event)
+
+    def _row_index_for_widget(self, widget):
+        for index, (card, _action_host) in self._row_widgets.items():
+            if widget is card or card.isAncestorOf(widget):
+                return index
+        return None
+
+    def _find_scroll_area(self):
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _update_drop_target(self, global_position):
+        if not self._data:
+            self._drop_indicator.hide()
+            self._drag_target = None
+            return
+        position = self.mapFromGlobal(global_position)
+        target = len(self._data)
+        indicator_y = self.height()
+        for index in range(len(self._data)):
+            info = self._row_widgets.get(index)
+            if info is None:
+                continue
+            card = info[0]
+            top = card.y()
+            bottom = top + card.height()
+            if position.y() < top:
+                target = index
+                indicator_y = top
+                break
+            if position.y() < bottom:
+                if position.y() < top + card.height() / 2.0:
+                    target = index
+                    indicator_y = top
+                else:
+                    target = index + 1
+                    indicator_y = bottom + 1
+                break
+        target = max(0, min(target, len(self._data)))
+        self._drag_target = target
+        height = max(2, round(2 * getattr(self.window(), "_scale", 1.0)))
+        indicator_y = max(
+            0, min(indicator_y - height // 2, max(0, self.height() - height))
+        )
+        self._drop_indicator.setGeometry(0, indicator_y, self.width(), height)
+        self._drop_indicator.raise_()
+        self._drop_indicator.show()
+
+    def _auto_scroll_drag(self):
+        if self._drag_global_position is None:
+            return
+        scale = getattr(self.window(), "_scale", 1.0)
+        step = max(1, round(8 * scale))
+        margin = max(18, round(24 * scale))
+        area = self._find_scroll_area()
+        if area is not None:
+            viewport = area.viewport()
+            y = viewport.mapFromGlobal(self._drag_global_position).y()
+            bar = area.verticalScrollBar()
+            if y < margin:
+                bar.setValue(bar.value() - step)
+            elif y > viewport.height() - margin:
+                bar.setValue(bar.value() + step)
+        self._update_drop_target(self._drag_global_position)
+
+    def _clear_drag_state(self):
+        self._drag_scroll_timer.stop()
+        self._drop_indicator.hide()
+        self.unsetCursor()
+        self._drag_source = None
+        self._drag_target = None
+        self._drag_start_position = None
+        self._drag_global_position = None
+        self._drag_active = False
+
+    def _reorder_data(self, source, target):
+        count = len(self._data)
+        if not (0 <= source < count):
+            return
+        order = list(range(count))
+        moved_index = order.pop(source)
+        if target > source:
+            target -= 1
+        target = max(0, min(target, len(order)))
+        order.insert(target, moved_index)
+        if order == list(range(count)):
+            return
+
+        old_data = list(self._data)
+        expanded_index = self._expanded_index
+        self._expanded_index = (
+            order.index(expanded_index)
+            if expanded_index is not None and expanded_index in order
+            else None
+        )
+        reordered = [old_data[index] for index in order]
+        self.set_data(reordered)
+
+        callback = self.schema.get("reorder_callback")
+        if callable(callback):
+            callback(reordered, order)
+
+    def _show_options(self, index, global_position):
+        if not (0 <= index < len(self._data)):
+            return
+        expandable = self.schema.get("expandable") or {}
+        actions = expandable.get("actions", [])
+        if not actions:
+            return
+        record = self._data[index]
+        # 与首页“退出”选单共用同一形式的菜单（Fluent 样式与弹出动画）
+        dashboard = self.window()
+        build_menu = getattr(dashboard, "_new_action_menu", None)
+        menu = build_menu() if callable(build_menu) else QMenu(self)
+        previous = getattr(self, "_options_menu", None)
+        if previous is not None:
+            previous.close()
+        self._options_menu = menu
+        menu.aboutToHide.connect(
+            lambda current=menu:
+            setattr(self, "_options_menu", None)
+            if getattr(self, "_options_menu", None) is current else None
+        )
+        for action in actions:
+            label = action.get("label", "操作")
+            if callable(label):
+                label = label(record)
+            menu_action = menu.addAction(str(label))
+            callback = action.get("callback")
+            enabled = action.get("enabled")
+            if callable(enabled):
+                enabled = enabled(record)
+            if enabled is not None:
+                menu_action.setEnabled(bool(enabled))
+            tool_tip = action.get("tool_tip", "")
+            if callable(tool_tip):
+                tool_tip = tool_tip(record)
+            if tool_tip:
+                menu_action.setToolTip(str(tool_tip))
+            menu_action.triggered.connect(
+                lambda _checked=False, cb=callback, rec=record, idx=index:
+                cb(rec, idx) if callable(cb) else None
+            )
+        menu.popup(global_position)
+
+    def _title_clicked(self, index):
+        self.select(index)
+        self.toggle_expanded(index)
+
+    def selected_data(self):
+        index = self._selected_index
+        return self._data[index] if index is not None and 0 <= index < len(self._data) else None
+
+    def selected_index(self):
+        return self._selected_index if self._selected_index is not None else -1
+
+    def select(self, index):
+        if not (0 <= index < len(self._data)):
+            self.clear_selection()
+            return
+        changed = index != self._selected_index
+        self._selected_index = index
+        self._selected_key = self._key(self._data[index], index)
+        self._refresh_selection_styles()
+        if changed:
+            self.selectionChanged.emit(self.selected_data())
+
+    def clear_selection(self):
+        if self._selected_index is None and self._selected_key is None:
+            return
+        self._selected_index = None
+        self._selected_key = None
+        self._refresh_selection_styles()
+        self.selectionChanged.emit(None)
+
+    def _refresh_selection_styles(self):
+        for index, (card, _action_host) in self._row_widgets.items():
+            selected = index == self._selected_index
+            if card.property("selected") == selected:
+                continue
+            card.setProperty("selected", selected)
+            style = card.style()
+            style.unpolish(card)
+            style.polish(card)
+            card.update()
+
+    def _make_icon(self, icon_spec, record, size):
+        if isinstance(icon_spec, dict):
+            field = icon_spec.get("field", "enabled")
+            icon_spec = icon_spec.get("enabled" if (record or {}).get(field, True) is not False else "disabled", "")
+        if not icon_spec:
+            return None
+        # Icons are glyphs from Segoe MDL2 Assets, not ordinary text symbols.
+        if isinstance(icon_spec, dict):
+            glyph = icon_spec.get("glyph", "")
+        else:
+            glyph = str(icon_spec)
+        if not glyph:
+            return None
+        size = max(1, round(size))
+        icon_host = QWidget()
+        icon_host.setObjectName("dashboardSchemaListIconHost")
+        icon_host.setFixedSize(size, size)
+        if isinstance(icon_spec, dict) and icon_spec.get("overlay"):
+            base = QLabel(glyph, icon_host)
+            base.setObjectName("dashboardSchemaListIcon")
+            base.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            base.setGeometry(0, 0, size, size)
+            base_font = QFont("Segoe MDL2 Assets")
+            base_font.setPixelSize(max(1, round(size * 0.55)))
+            base.setFont(base_font)
+            overlay = QLabel(str(icon_spec["overlay"]), icon_host)
+            overlay.setObjectName("dashboardSchemaListIconOverlay")
+            overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            overlay_offset = size // 2
+            overlay_size = size - overlay_offset
+            overlay.setGeometry(overlay_offset, overlay_offset, overlay_size, overlay_size)
+            overlay_font = QFont("Segoe MDL2 Assets")
+            overlay_font.setPixelSize(max(1, round(size * 0.32)))
+            overlay.setFont(overlay_font)
+        else:
+            label = QLabel(glyph, icon_host)
+            label.setObjectName("dashboardSchemaListIcon")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setGeometry(0, 0, size, size)
+            font = QFont("Segoe MDL2 Assets")
+            font.setPixelSize(max(1, round(size * 0.55)))
+            label.setFont(font)
+        return icon_host
+
+    def _make_row(self, record, index, add_entry=False):
+        spec = self.schema
+        item_spec = spec.get("item", {})
+        host = DashboardListCard(tap_only=add_entry)
+        host.setObjectName("dashboardSchemaListCard")
+        host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        host.setProperty("selected", False)
+        host_layout = QVBoxLayout(host)
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        icon_spec = spec.get("add_icon") if add_entry else spec.get("icon")
+        text_host = QWidget()
+        text_layout = QVBoxLayout(text_host)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        title = DashboardListTitle(
+            str(spec.get("add_title", "添加账户") if add_entry else self._value(record, item_spec.get("title"))),
+            tap_only=add_entry,
+        )
+        title.setObjectName("settingsRowLabel")
+        if add_entry:
+            text_layout.addStretch(1)
+        text_layout.addWidget(title)
+        if add_entry:
+            text_layout.addStretch(1)
+        if not add_entry:
+            # The standardized list permits exactly one subtitle line; cards
+            # without a subtitle keep an empty line so all cards share a height.
+            val = self._value(record, item_spec.get("subtitle"))
+            lbl = QLabel(val or " ")
+            lbl.setObjectName("settingsRowDescription")
+            text_layout.addWidget(lbl)
+
+        # 所有名片内部尺寸均由最终字体的行高推导，不用固定像素限制文字
+        line_height = title.fontMetrics().height()
+        text_gap = max(1, round(line_height * 0.2))
+        card_margin = max(1, round(line_height * 0.5))
+        text_layout.setSpacing(text_gap)
+        host_layout.setContentsMargins(card_margin, card_margin, card_margin, card_margin)
+        # 头部与动作区之间不留布局间距，间隔完全由动作区的上边距承担，这样
+        # 动作区显隐时整张名片的高度只由可动画的 maximumHeight 决定，不会瞬跳
+        host_layout.setSpacing(0)
+        header_layout.setSpacing(max(1, round(line_height * 0.6)))
+        if add_entry:
+            text_host.setMinimumHeight(line_height * 2 + text_gap)
+
+        # 右侧文字区域的总高度同时决定正方形图标区域和名片的自然高度
+        text_height = text_host.sizeHint().height()
+        icon = self._make_icon(icon_spec, record, text_height)
+        if icon:
+            header_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(text_host, 1, Qt.AlignmentFlag.AlignVCenter)
+        host_layout.addLayout(header_layout)
+
+        action_host = None
+        expandable = spec.get("expandable") or {}
+        if not add_entry and expandable.get("actions"):
+            action_host = _ActionFlowHost(host, header_layout.spacing())
+            action_layout = action_host.flow
+            text_offset = (icon.width() if icon else 0) + header_layout.spacing()
+            action_layout.setContentsMargins(text_offset, text_gap * 3, 0, 0)
+            action_layout.setSpacing(header_layout.spacing())
+            for action in expandable["actions"]:
+                if action.get("menu_only"):
+                    continue
+                action_label = action.get("label", "操作")
+                if callable(action_label):
+                    action_label = action_label(record)
+                btn = DashboardColorButton(str(action_label), parent=action_host)
+                if action.get("color"):
+                    btn.setColor(action["color"])
+                btn.setObjectName("dashboardActionButton")
+                btn.apply_scale(getattr(self.window(), "_scale", 1.0))
+                callback = action.get("callback")
+                enabled = action.get("enabled")
+                if callable(enabled):
+                    enabled = enabled(record)
+                if enabled is not None:
+                    btn.setEnabled(bool(enabled))
+                tool_tip = action.get("tool_tip", "")
+                if callable(tool_tip):
+                    tool_tip = tool_tip(record)
+                if tool_tip:
+                    btn.setToolTip(str(tool_tip))
+                if action.get("pass_button"):
+                    btn.clicked.connect(
+                        lambda checked=False, cb=callback, rec=record,
+                        idx=index, button=btn:
+                        cb(rec, idx, button) if callable(cb) else None
+                    )
+                else:
+                    btn.clicked.connect(
+                        lambda checked=False, cb=callback, rec=record, idx=index:
+                        cb(rec, idx) if callable(cb) else None
+                    )
+                action_layout.addWidget(btn)
+            host_layout.addWidget(action_host)
+            # 展开/收起动画：动作区高度在 0（收起）与自然高度（展开）之间过渡
+            action_host.setMinimumHeight(0)
+            # 必须按列表当前可用宽度测量换行后的真实高度；宽度未知时
+            # 先按自然 sizeHint 记录，随后由尺寸变化重新测量
+            action_host._expanded_height = self._measure_action_height(
+                host, action_host
+            )
+            action_host.setFixedHeight(
+                action_host._expanded_height if self._expanded_index == index else 0
+            )
+            action_host.setVisible(self._expanded_index == index)
+        if add_entry:
+            callback = self.schema.get("add_callback")
+            if callable(callback):
+                title.clicked.connect(callback)
+                host.clicked.connect(callback)
+        else:
+            title.clicked.connect(lambda row=index: self._title_clicked(row))
+            host.clicked.connect(lambda row=index: self._title_clicked(row))
+            for watched in (host, *host.findChildren(QWidget)):
+                if isinstance(watched, DashboardColorButton):
+                    continue
+                watched.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                watched.customContextMenuRequested.connect(
+                    lambda position, widget=watched, row=index:
+                    self._show_options(row, widget.mapToGlobal(position))
+                )
+                if (
+                    action_host is None
+                    or watched is not action_host
+                    and not action_host.isAncestorOf(watched)
+                ):
+                    watched.installEventFilter(self)
+
+        self._layout.addWidget(host)
+        if add_entry:
+            self._add_widget = host
+        else:
+            self._row_widgets[index] = (host, action_host)
+            if action_host is not None:
+                action_host.setHeightRefreshCallback(
+                    lambda row=index: self._refresh_action_height(row)
+                )
+        return host
+
+    def set_data(self, data):
+        previous_key = self._selected_key
+        previous_expanded = self._expanded_index
+        self._data = list(data or [])
+        self._expanded_index = previous_expanded if previous_expanded is not None and previous_expanded < len(self._data) else None
+        self._clear_rows()
+        if self.schema.get("add_entry"):
+            self._make_row({}, -1, add_entry=True)
+        self._selected_index = None
+        if not self._data:
+            self._make_placeholder()
+            self._selected_key = None
+        else:
+            for index, record in enumerate(self._data):
+                self._make_row(record, index)
+            if previous_key is not None:
+                for index, record in enumerate(self._data):
+                    if self._key(record, index) == previous_key:
+                        self._selected_index = index
+                        break
+            if self._selected_index is None and self.schema.get("selection") == "first":
+                self._selected_index = 0
+            if self._selected_index is not None:
+                self._selected_key = self._key(
+                    self._data[self._selected_index], self._selected_index
+                )
+            else:
+                self._selected_key = None
+            self._refresh_selection_styles()
+        self._layout.activate()
+        self.updateGeometry()
+        self._notify_height_changed()
+        # 列表构建时宽度可能还未知，等布局落定后再按真实宽度校正一次
+        self._action_refresh_timer.start()
+
+    def _clear_rows(self):
+        self._expand_animation.stop()
+        self._expansion_starts.clear()
+        self._row_widgets = {}
+        self._add_widget = None
+        self._placeholder = None
+        while self._layout.count():
+            entry = self._layout.takeAt(0)
+            widget = entry.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _make_placeholder(self):
+        placeholder = QLabel(str(self.schema.get("empty_text", "暂无项目")))
+        placeholder.setObjectName("dashboardSchemaListEmpty")
+        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._layout.addWidget(placeholder)
+        self._placeholder = placeholder
+
+    def refresh(self):
+        self.set_data(self._data)
+
+    def toggle_expanded(self, index):
+        if not (0 <= index < len(self._data)):
+            return
+        if self._row_widgets.get(index, (None, None))[1] is None:
+            return
+        self._expand_animation.stop()
+        self._expanded_index = None if self._expanded_index == index else index
+        self._expansion_starts = {}
+        for row, (card, action_host) in self._row_widgets.items():
+            if action_host is None:
+                continue
+            action_host._expanded_height = self._measure_action_height(card, action_host)
+            target = action_host._expanded_height if row == self._expanded_index else 0
+            current = action_host.maximumHeight() if not action_host.isHidden() else 0
+            if current != target:
+                self._expansion_starts[row] = current
+                action_host.show()
+        if not self._expansion_starts:
+            return
+        self._expand_animation.setStartValue(0.0)
+        self._expand_animation.setEndValue(1.0)
+        self._expand_animation.start()
+
+    def _advance_expansion(self, value):
+        for row, start in self._expansion_starts.items():
+            info = self._row_widgets.get(row)
+            if info is None:
+                continue
+            action_host = info[1]
+            target = action_host._expanded_height if row == self._expanded_index else 0
+            action_host.setFixedHeight(max(0, round(start + (target - start) * value)))
+        self._layout.invalidate()
+        self.updateGeometry()
+        self._notify_height_changed()
+
+    def _finish_expansion(self):
+        for row in self._expansion_starts:
+            info = self._row_widgets.get(row)
+            if info is None:
+                continue
+            action_host = info[1]
+            target = action_host._expanded_height if row == self._expanded_index else 0
+            action_host.setFixedHeight(target)
+            action_host.setVisible(target > 0)
+        self._expansion_starts.clear()
+        self._notify_height_changed()
+
+    def _action_layout_width(self, card):
+        """名片内动作区可用的宽度"""
+        width = self.width()
+        layout = card.layout() if card is not None else None
+        if layout is not None:
+            margins = layout.contentsMargins()
+            width -= margins.left() + margins.right()
+        return width
+
+    def _measure_action_height(self, card, action_host):
+        """按当前可用宽度测量动作区换行后的高度；宽度未知时退回自然高度"""
+        width = self._action_layout_width(card)
+        if width <= 0:
+            return action_host.sizeHint().height()
+        return action_host.flow.heightForWidth(width)
+
+    def _refresh_action_height(self, index, activate=True):
+        """按列表可视宽度重算换行后的展开高度与卡片高度"""
+        if self._refreshing_height:
+            return
+        row_info = self._row_widgets.get(index)
+        if row_info is None:
+            return
+        card, action_host = row_info
+        if action_host is None:
+            return
+        width = self._action_layout_width(card)
+        if width <= 0:
+            return
+        self._refreshing_height = True
+        try:
+            action_host._expanded_height = action_host.flow.heightForWidth(width)
+            if self._expanded_index == index and index not in self._expansion_starts:
+                action_host.setFixedHeight(action_host._expanded_height)
+        finally:
+            self._refreshing_height = False
+        if activate:
+            layout = card.layout()
+            if layout is not None:
+                layout.activate()
+            card.updateGeometry()
+            self._layout.activate()
+            self.updateGeometry()
+
+    def _refresh_action_heights(self):
+        """统一重算全部行的高度，最后只做一次布局激活"""
+        for index in list(self._row_widgets):
+            self._refresh_action_height(index, activate=False)
+        self._layout.activate()
+        self.updateGeometry()
+        self._notify_height_changed()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = event.size().width()
+        if width == self._last_flow_width:
+            return
+        self._last_flow_width = width
+        self._refresh_action_heights()
+
+    def _height_host(self):
+        """向上查找持有 category_stack 的分类页面"""
+        widget = self.parentWidget()
+        while widget is not None:
+            if callable(getattr(widget, "_refresh_category_stack_height", None)):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _notify_height_changed(self):
+        """内容高度变化后，通知外层页面重新锁定分类容器高度"""
+        if self._height_notify_pending:
+            return
+        self._height_notify_pending = True
+        QTimer.singleShot(0, self._apply_height_notify)
+
+    def _apply_height_notify(self):
+        self._height_notify_pending = False
+        self.updateGeometry()
+        host = self._height_host()
+        if host is not None:
+            host._refresh_category_stack_height()
+

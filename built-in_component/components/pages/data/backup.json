@@ -1,0 +1,76 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "label": "档案类型",
+      "note": "选择要查看或管理的档案类别",
+      "id": "backup_type",
+      "control_type": "combo",
+      "choices": {
+        "$binding": "backup_types"
+      },
+      "value": {
+        "$binding": "backup_type"
+      }
+    },
+    {
+      "type": "list",
+      "id": "backups",
+      "schema": {
+        "key": "path",
+        "item": {
+          "title": "title",
+          "subtitle": "subtitle"
+        },
+        "empty_text": "暂无档案",
+        "icon": "",
+        "add_entry": true,
+        "add_title": "创建档案",
+        "add_icon": "",
+        "add_callback": {
+          "$binding": "create_backup"
+        },
+        "reorder_callback": {
+          "$binding": "refresh_backups"
+        },
+        "expandable": {
+          "actions": [
+            {
+              "label": "导出",
+              "callback": {
+                "$binding": "export_backup"
+              }
+            },
+            {
+              "label": "应用",
+              "callback": {
+                "$binding": "restore_backup"
+              }
+            },
+            {
+              "label": "删除",
+              "callback": {
+                "$binding": "delete_backup"
+              }
+            }
+          ]
+        }
+      },
+      "object_name": ""
+    },
+    {
+      "type": "title",
+      "label": "维护",
+      "children": [
+        {
+          "type": "link",
+          "label": "恢复默认配置",
+          "mode": "goto",
+          "action": {
+            "$binding": "reset_config"
+          }
+        }
+      ]
+    }
+  ]
+}
