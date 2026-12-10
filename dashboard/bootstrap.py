@@ -28,14 +28,15 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QWidget
 
 from config import load_config
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, MIN_DASHBOARD_WIDTH
 from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.scaling import _target_screen, compute_ui_scale
+from dashboard.theme import ACCENT, DARK_MODE
 from dashboard.widgets.painting import _paint_pixel_border
 from dashboard.window import FluentDashboard
 from runtime import (
@@ -184,7 +185,7 @@ def _dashboard_geometry(screen=None):
     scale = compute_ui_scale(screen)
 
     edge = round(24 * scale)
-    minimum_width = max(1, min(round(520 * scale), bounds.width() - edge))
+    minimum_width = max(1, min(round(MIN_DASHBOARD_WIDTH * scale), bounds.width() - edge))
     minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
     max_width = max(minimum_width, bounds.width() - edge)
     max_height = max(minimum_height, bounds.height() - edge)
@@ -281,6 +282,24 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Homework Manager")
     app.setStyle("windowsvista")
+    if DARK_MODE:
+        palette = app.palette()
+        for role, color in (
+            (QPalette.ColorRole.Window, "#1f1f1f"),
+            (QPalette.ColorRole.WindowText, "#e0e0e0"),
+            (QPalette.ColorRole.Base, "#292929"),
+            (QPalette.ColorRole.AlternateBase, "#353535"),
+            (QPalette.ColorRole.Text, "#e0e0e0"),
+            (QPalette.ColorRole.Button, "#383838"),
+            (QPalette.ColorRole.ButtonText, "#e0e0e0"),
+            (QPalette.ColorRole.Highlight, ACCENT),
+            (QPalette.ColorRole.HighlightedText, "#17272a"),
+            (QPalette.ColorRole.PlaceholderText, "#a6a6a6"),
+            (QPalette.ColorRole.ToolTipBase, "#353535"),
+            (QPalette.ColorRole.ToolTipText, "#e0e0e0"),
+        ):
+            palette.setColor(role, QColor(color))
+        app.setPalette(palette)
     asset_dir = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT))
     icon_path = asset_dir / "icon.ico"
     splash_background = _splash_image_from_args()

@@ -180,7 +180,15 @@ class DashboardAssignmentPage(DashboardPage):
                 return
             self.assignments[subject] = [entries[index] for index in order]
             if self._persist_assignments():
-                self._refresh_assignment_views()
+                for index, record in enumerate(_records):
+                    record["_dashboard_key"] = index
+                assignment_list._selected_key = (
+                    assignment_list._key(_records[assignment_list._selected_index], assignment_list._selected_index)
+                    if assignment_list._selected_index is not None else None
+                )
+                for (_category, item_subject), other_list in self._assignment_lists.items():
+                    if item_subject == subject and other_list is not assignment_list:
+                        other_list.set_data(self._assignment_card_data(subject))
 
         entries = _load_dashboard_entries("assignment/subject_list.json", {
             "reorder_assignments": reorder_assignments,

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.theme import theme_stylesheet
 from dashboard.constants import (
     CAPTION_BUTTON_WIDTH,
     CAPTION_HEIGHT,
@@ -195,6 +196,28 @@ class DashboardPage(QWidget):
         components = self._category_components.get(page)
         if components is not None:
             components.refresh()
+
+    def global_search_entries(self):
+        entries = [
+            {
+                "title": title,
+                "description": description,
+                "glyph": self._category_glyphs[index],
+                "target": (None, index, None),
+            }
+            for index, (title, description, _page) in enumerate(self._categories)
+        ]
+        for item in self._search_items:
+            category_title = self._categories[item["category_index"]][0]
+            entries.append(
+                {
+                    "title": item["title"],
+                    "description": f'{category_title} · {item["description"]}',
+                    "glyph": item["glyph"],
+                    "target": (None, item["category_index"], item["row"]),
+                }
+            )
+        return entries
 
     @staticmethod
     def _set_control_value(control, value):
@@ -419,11 +442,16 @@ class DashboardPage(QWidget):
         if self.dashboard._sidebar_collapsed:
             width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
             self.sidebar.setFixedWidth(width)
+            for slot in self.sidebar._button_slide_slots:
+                slot.setFixedHeight(width)
             for button, _title, _description in self._category_buttons:
                 button.setFixedSize(width, width)
             self.home_button.setFixedSize(width, width)
             self.sidebar_toggle.setFixedSize(width, width)
             return
+        for slot in self.sidebar._button_slide_slots:
+            slot.setMinimumHeight(0)
+            slot.setMaximumHeight(16777215)
         self.sidebar.setFixedWidth(
             max(210, min(round(330 * self._scale), round(width * 0.36)))
         )
@@ -486,7 +514,7 @@ class DashboardPage(QWidget):
         for control in self._controls.values():
             if isinstance(control, (NumberSlider, SettingsSwitch)):
                 control.apply_scale(scale)
-        self.category_stack.setStyleSheet(
+        self.category_stack.setStyleSheet(theme_stylesheet(
             f"""
             QStackedWidget#settingsCategoryStack {{
                 background: #ffffff;
@@ -546,8 +574,8 @@ class DashboardPage(QWidget):
                 padding: 0px {round(4 * scale)}px;
             }}
             """
-        )
-        self.setStyleSheet(
+        ))
+        self.setStyleSheet(theme_stylesheet(
             standard_dashboard_page_chrome_style(
                 scale, search_pad_left, search_pad_right
             )
@@ -582,7 +610,7 @@ class DashboardPage(QWidget):
                 color: #242328;
             }}
             """
-        )
+        ))
         # scale 改变后 margins / 字号都变了，等事件循环空闲后 layout 重算完
         # 再按新的 sizeHint 锁定 category_stack 高度
         QTimer.singleShot(0, self._refresh_category_stack_height)

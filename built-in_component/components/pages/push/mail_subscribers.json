@@ -51,20 +51,6 @@
               "callback": {
                 "$binding": "toggle_subscriber"
               }
-            },
-            {
-              "label": "上移",
-              "callback": {
-                "$binding": "move_subscriber_up"
-              },
-              "menu_only": true
-            },
-            {
-              "label": "下移",
-              "callback": {
-                "$binding": "move_subscriber_down"
-              },
-              "menu_only": true
             }
           ]
         },

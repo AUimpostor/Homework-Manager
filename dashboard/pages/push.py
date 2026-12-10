@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QLabel, QLineEdit, QSizePolicy, QSpacerItem
 from config import data_directory, update_stats
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
+from dashboard.theme import theme_color
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_standard_dashboard_footer
 from dashboard.resources import APPLICATION_DIR
@@ -471,9 +472,7 @@ class DashboardPushPage(DashboardPage):
         original = list(subscribers)
         reordered = [original[index] for index in order]
         self.push_settings["subscribers"] = reordered
-        if self._save_push_settings():
-            self.subscriber_list.set_data(reordered)
-        else:
+        if not self._save_push_settings():
             self.push_settings["subscribers"] = original
             self.subscriber_list.set_data(original)
 
@@ -648,9 +647,7 @@ class DashboardPushPage(DashboardPage):
         original = list(subscribers)
         reordered = [original[index] for index in order]
         self.push_settings["dingtalk_subscribers"] = reordered
-        if self._save_push_settings():
-            self.dingtalk_list.set_data(reordered)
-        else:
+        if not self._save_push_settings():
             self.push_settings["dingtalk_subscribers"] = original
             self.dingtalk_list.set_data(original)
 
@@ -864,7 +861,7 @@ class DashboardPushPage(DashboardPage):
             source["port"] = ""
             source["security"] = self.security.currentText()
         self.smtp_status_label.setText("正在检测 SMTP 连接…")
-        self.smtp_status_label.setStyleSheet("color: #77747b")
+        self.smtp_status_label.setStyleSheet("color: {}".format(theme_color("#77747b")))
 
         def worker():
             started = time.monotonic()

@@ -72,6 +72,7 @@ from runtime import (
     wait_for_main_action,
     wait_for_splash_event,
     show_windows_notification,
+    handle_export_location_notification,
 )
 from subscriptionService import load_settings, maybe_send_scheduled
 from appIdentity import APP_ID, register_app, register_uninstall_entry
@@ -893,6 +894,13 @@ def main():
 
 
 def run_entry_point():
+    if len(sys.argv) == 4 and sys.argv[1] == "--component-elevated":
+        from dashboard.components.elevated import run_elevated
+        raise SystemExit(run_elevated(sys.argv[2], sys.argv[3]))
+
+    if len(sys.argv) == 2 and handle_export_location_notification(sys.argv[1]):
+        return
+
     restart_action = APP_ID.lower() + ":restart"
     if any(argument.lower().rstrip("/") == restart_action for argument in sys.argv[1:]):
         request_main_action("restart")

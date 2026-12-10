@@ -15,13 +15,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-ACCENT = "#315E7D"
+from dashboard.theme import ACCENT
 
 WINDOW_TITLE = "Homework Manager 现代仪表盘"
 
 CAPTION_HEIGHT = 32
 
 CAPTION_BUTTON_WIDTH = 46
+
+MIN_DASHBOARD_WIDTH = 400
 
 RESIZE_HIT_WIDTH = 8
 

@@ -1,0 +1,95 @@
+# 第三方组件包
+
+组件可以是 ZIP 文件，也可以是展开的文件夹，两者都放在应用目录下的 `components` 文件夹。组件包根目录使用 `pack.json`，定义内容放在 `components/` 下，脚本和附加文件放在根目录的 `scripts/` 或 `assets/` 下。文件夹组件不能包含符号链接。旧格式不再受支持。
+
+`pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions` 和 `website`。`details` 会显示在组件详细信息中。
+
+`components/data.json` 是数据键与默认值组成的对象，`components/pages/` 下的 JSON 页面包含 `title`、可选的 `description` 和 `entries`，不包含 `version`。`components/home_cards/` 下每个 JSON 文件定义一个首页卡片，使用 `page` 指定目标，可选 `title` 和 `description`。页面地址为 `组件ID:页面位置`，例如 `demo:settings/general` 对应 `components/pages/settings/general.json`，也可以使用 `hwm:app/about` 打开内置关于页面。
+
+`components/popups/` 放置顶层浮窗定义，格式与页面相同。按钮使用 `{"label":"打开","open_popup":"demo:settings/general"}` 打开本组件的 `components/popups/settings/general.json`。浮窗可以使用组件数据输入控件及 `save_data` 动作，`{"label":"关闭","action":"close_popup"}` 返回上一级浮窗或关闭当前浮窗。页面跳转使用 `open_page`，目标组件未启用时会显示提示。
+
+## 权限
+
+清单通过 `permissions` 声明能力。每项权限都可在组件详细信息的“管理权限”中单独开关。ZIP 授权绑定 SHA-256 指纹，修改 ZIP 后须重新授权。文件夹授权绑定其在组件目录中的位置，编辑文件后仍保留授权，移动到其他位置则须重新授权。
+
+| 权限 | 能力 |
+| --- | --- |
+| `open_web` | 打开 HTTP 或 HTTPS 网页 |
+| `open_location` | 在文件资源管理器打开目录或选中文件 |
+| `open_file` | 使用默认应用打开文件，或运行应用程序并传递参数 |
+| `cmd` | 运行包内 `scripts/*.cmd` 脚本 |
+| `powershell` | 运行包内 `scripts/*.ps1` 脚本 |
+| `admin` | 允许使用管理员权限运行应用程序或包内脚本 |
+| `worker` | 启动组件常驻进程，并通过 JSON 行消息交互 |
+
+管理员动作还需要分别声明并授权其对应的 `open_file`、`cmd` 或 `powershell` 权限，并通过 Windows 管理员确认。权限确认是用户知情机制，不是操作系统沙箱。不要安装来源不明的组件包。
+
+未授权外部权限时，组件仍可启用并显示其界面与数据；只有使用对应外部能力的按钮动作会被拦截。权限可在组件详细信息中的“管理权限”单独授予或撤销。
+
+## 按钮动作
+
+页面的 `actions.buttons` 每个按钮只能声明一种动作
+
+按钮可使用 `"style": "primary"` 声明主题深蓝色的主要按钮，使用 `"style": "secondary"` 声明灰色的次要按钮；省略 `style` 时默认为次要按钮。页面和顶层浮窗均适用，例如：
+
+```json
+{"label":"保存","style":"primary","action":"save_data"}
+```
+
+```json
+{"label":"打开项目网站","run":{"type":"open_web","target":"https://example.com"}}
+```
+
+```json
+{"label":"启动程序","run":{"type":"open_file","target":"C:/Windows/System32/notepad.exe","args":[{"data":"note"}]}}
+```
+
+```json
+{"label":"打开目录","run":{"type":"open_location","target":"C:/Example"}}
+{"label":"选中文件","run":{"type":"open_location","target":"C:/Example/report.txt","select":true}}
+{"label":"以管理员身份运行","run":{"type":"open_file","target":"C:/Example/tool.exe","admin":true}}
+```
+
+`admin` 默认为 `false`，可用于应用程序、CMD 和 PowerShell 脚本动作。仅应用程序支持传入参数；CMD 和 PowerShell 必须使用各自的脚本动作，不能通过文件动作打开脚本或快捷方式。
+
+CMD 和 PowerShell 动作可选填 `success_message`，脚本以退出代码 0 正常结束后，仪表盘会用顶层浮窗显示该提示；脚本失败时不会显示完成提示。
+
+参数数组中的字符串按原样传入，`{"data":"键名"}` 会读取组件数据中的标量并作为一个独立参数传入。参数不会拼接成 shell 命令。
+
+CMD 和 PowerShell 只从组件 ZIP 的 `scripts/` 目录提取脚本运行。PowerShell 脚本参数按独立参数传入。CMD 的参数以 UTF-8 JSON 文件形式传递，脚本通过环境变量 `HWM_COMPONENT_ARGS_FILE` 读取该文件。两种脚本都能读取 `HWM_COMPONENT_ID` 与 `HWM_COMPONENT_DATA_DIR` 环境变量。
+
+运行 PowerShell 脚本时仅对当前进程使用 `-ExecutionPolicy Bypass`，不修改系统执行策略；由组策略强制的限制仍可能阻止运行。
+
+```json
+{"label":"运行脚本","run":{"type":"powershell","script":"scripts/report.ps1","args":[{"data":"note"}]}}
+```
+
+## 常驻 worker
+
+`components/runtime.json` 指定 worker 程序；程序可使用系统解释器，脚本资源通过参数引用，权限在 `pack.json` 中声明
+
+```json
+{
+  "program":"python.exe",
+  "args":[{"resource":"scripts/worker.py"}]
+}
+```
+
+按钮调用 worker 时使用 `run.type = "worker"` 和 `run.action` 指定的动作名称。HWM 通过标准输入发送一行 JSON
+
+```json
+{"type":"invoke","action":"refresh","args":[],"data":{"note":"示例"}}
+```
+
+Worker 逐行向标准输出返回 JSON 对象，可用的消息类型如下
+
+```json
+{"type":"message","title":"完成","text":"任务已完成"}
+{"type":"save_data","values":{"note":"更新后的内容"}}
+{"type":"open_web","target":"https://example.com"}
+{"type":"page","id":"demo:home"}
+```
+
+`save_data` 只写入该组件清单声明的数据键，`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。每行必须是 UTF-8 JSON，单行上限 64 KiB。
+
+组件停用或删除、现代仪表盘关闭时，HWM 会向 worker 发送 `{"type":"shutdown"}`，关闭标准输入并等待最多 1.2 秒，然后结束仍在运行的进程。普通外部程序和脚本进程也由 HWM 跟踪和清理。修改文件夹组件后，重新打开现代仪表盘以重新读取页面定义；运行时脚本和资源按调用时从磁盘读取。

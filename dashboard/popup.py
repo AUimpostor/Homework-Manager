@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.constants import ACCENT
+from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import build_page_content
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
@@ -113,8 +114,8 @@ class PopupBackButton(CaptionButton):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setFont(self._arrow_font)
-        color = QColor("#ffffff" if self.underMouse() or
-                       self.property("popupClosing") else "#242328")
+        color = QColor(("#17272a" if DARK_MODE else "#ffffff") if self.underMouse() or
+                       self.property("popupClosing") else theme_color("#242328"))
         painter.setPen(color)
         center_x = self._arrow_left_padding + QFontMetrics(
             self._arrow_font
@@ -199,7 +200,7 @@ class DashboardPopupLayer(QWidget):
         self.stack = QStackedWidget(self.panel)
         self.stack.setObjectName("dashboardPopupStack")
         panel_layout.addWidget(self.stack, 1)
-        self.setStyleSheet(
+        self.setStyleSheet(theme_stylesheet(
             f"""
             QWidget#dashboardPopupPanel {{
                 background: #ffffff;
@@ -217,11 +218,11 @@ class DashboardPopupLayer(QWidget):
                 min-height: {round(46 * scale)}px;
             }}
             QPushButton#dashboardPopupBack:hover {{
-                background: {ACCENT};
+                background: #315E7D;
                 color: #ffffff;
             }}
             QPushButton#dashboardPopupBack[popupClosing="true"] {{
-                background: {ACCENT};
+                background: #315E7D;
                 color: #ffffff;
             }}
             QStackedWidget#dashboardPopupStack {{
@@ -266,7 +267,7 @@ class DashboardPopupLayer(QWidget):
                 border: none;
             }}
             """
-        )
+        ))
         self._push_page(title, entries, description, custom_content)
         self._page_transition = None
         self._page_transition_animation = None

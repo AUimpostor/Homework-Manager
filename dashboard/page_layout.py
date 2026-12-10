@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.constants import ACCENT
+from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.painting import _font_glyph_icon, _standard_button_color
@@ -181,10 +182,10 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             font-size: {max(10, round(14 * scale))}px;
         }}
         QWidget#dashboardSchemaListCard:hover {{
-            background: rgba(255, 255, 255, 100);
+            background: rgba(255, 255, 255, {20 if DARK_MODE else 100});
         }}
         QWidget#dashboardSchemaListCard[selected="true"] {{
-            background: rgba(255, 255, 255, 180);
+            background: {"rgba(255, 255, 255, 36)" if DARK_MODE else "rgba(0, 0, 0, 8)"};
             color: #25252a;
             border: 1px solid #315E7D;
         }}
@@ -227,6 +228,7 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
         QToolButton#settingsNav[sidebarCollapsed="true"] {{
             text-align: center;
             padding-left: 0px;
+            min-height: 0px;
         }}
         QFrame#dashboardSidebarSkeletonRow {{
             background: rgba(255, 255, 255, 48);
@@ -316,6 +318,8 @@ def build_standard_dashboard_footer(page, entries):
             color = spec.get("color")
             if color is None:
                 color = ACCENT if kind == "primary" else _standard_button_color()
+            elif str(color).lower() != ACCENT.lower():
+                color = theme_color(color)
             widget = DashboardColorButton(
                 str(spec["label"]), color, footer,
                 disabled_color=spec.get("disabled_color"),

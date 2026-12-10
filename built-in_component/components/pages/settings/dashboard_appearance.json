@@ -6,10 +6,17 @@
       "children": [
         {
           "type": "item",
+          "key": "dashboard_dark_mode",
+          "control_type": "switch",
+          "label": "黑暗模式",
+          "note": "保存后重新打开现代仪表盘生效"
+        },
+        {
+          "type": "item",
           "key": "dashboard_full_acrylic",
           "control_type": "switch",
-          "label": "实时亚克力模糊",
-          "note": "启用 Windows 实时背景模糊"
+          "label": "完整亚力克材质",
+          "note": "由于此在 Python 上的绘制性能较差，在移动窗口、更改窗口尺寸时可能会较卡"
         }
       ]
     }

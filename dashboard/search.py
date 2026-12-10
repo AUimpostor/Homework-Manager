@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.constants import ACCENT
+from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.widgets.painting import _font_glyph_icon, _paint_pixel_border
 
 
@@ -75,7 +76,7 @@ class SearchLineEdit(QLineEdit):
         margin = max(4.0, height * 0.19)
         center_x = self.width() - border - margin - handle * 0.4 - diameter / 2
         center_y = height / 2 - handle * 0.3
-        pen = QPen(QColor("#6e6a72"))
+        pen = QPen(QColor(theme_color("#6e6a72")))
         pen.setWidthF(max(0.8, height * 0.035))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -123,7 +124,7 @@ class GlobalSearchPopup(QListWidget):
         self._row_height = max(32, round(42 * scale))
         self._icon_size = max(16, round(20 * scale))
         self.setIconSize(QSize(self._icon_size, self._icon_size))
-        self.setStyleSheet(
+        self.setStyleSheet(theme_stylesheet(
             f"""
             QListWidget#globalSearchResults {{
                 background: #f2f2f2;
@@ -149,7 +150,7 @@ class GlobalSearchPopup(QListWidget):
                 color: #777777;
             }}
             """
-        )
+        ))
         self.clear()
         for entry in entries:
             if entry is None:
@@ -172,7 +173,7 @@ class GlobalSearchPopup(QListWidget):
                 line_layout.setSpacing(0)
                 line = QFrame(line_host)
                 line.setFixedHeight(max(1, round(scale)))
-                line.setStyleSheet("background: #cdcdcd; border: none;")
+                line.setStyleSheet("background: {}; border: none;".format(theme_color("#cdcdcd")))
                 line_layout.addWidget(line)
                 self.setItemWidget(separator, line_host)
                 continue

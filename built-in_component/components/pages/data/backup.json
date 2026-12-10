@@ -23,10 +23,10 @@
           "subtitle": "subtitle"
         },
         "empty_text": "暂无档案",
-        "icon": "",
+        "icon": "\uE777",
         "add_entry": true,
         "add_title": "创建档案",
-        "add_icon": "",
+        "add_icon": "\uE710",
         "add_callback": {
           "$binding": "create_backup"
         },

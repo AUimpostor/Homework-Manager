@@ -11,7 +11,7 @@
         },
         "add_entry": true,
         "add_title": "添加作业",
-        "add_icon": "",
+        "add_icon": "\uE710",
         "add_callback": {
           "$binding": "add_assignment"
         },

@@ -66,7 +66,7 @@ def run_pyinstaller(arguments: list[str], log_path: Path, append: bool) -> None:
 def embed_builtin_components(module_directory: Path) -> None:
     """Generate the Python module that PyInstaller puts in its code archive."""
     root = PROJECT_DIR / "built-in_component"
-    paths = [root / "manifest.json", *sorted((root / "pages").rglob("*.json"))]
+    paths = [root / "pack.json", *sorted((root / "components").rglob("*.json"))]
     documents = {}
     for path in paths:
         source = path.read_text(encoding="utf-8-sig")
@@ -249,11 +249,9 @@ def build_project(options: argparse.Namespace, build_number: int) -> None:
         "--hidden-import", "display",
         "--hidden-import", "editor",
         "--hidden-import", "fluentDashboard",
-        "--hidden-import", "dashboardComponentPackages",
-        "--hidden-import", "dashboardComponentData",
-        "--hidden-import", "dashboardComponentPage",
-        "--hidden-import", "dashboardComponentRuntime",
-        "--hidden-import", "dashboardPageRenderer",
+        "--collect-submodules", "dashboard",
+        "--hidden-import", "dashboard.components.elevated",
+        "--hidden-import", "dashboard.theme",
         "--hidden-import", "_hwm_builtin_components",
         "--hidden-import", "PySide6.QtSvg",
         "--hidden-import", "pymupdf",

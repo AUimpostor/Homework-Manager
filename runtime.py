@@ -15,16 +15,20 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+import base64
 import ctypes
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 import tkinter as tk
 import winreg
 from ctypes import wintypes
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 
 CONFIG_RELOAD_EVENTS = {
@@ -513,6 +517,104 @@ def show_windows_notification(message, title="提醒"):
         Notification(app_id=APP_ID, title=title, msg=message).show()
     except Exception:
         pass
+
+
+_EXPORT_LOCATION_ACTION = "open-export-location/"
+_EXPORT_LOCATION_MAX_AGE = 7 * 24 * 60 * 60
+
+
+def _export_location_directory():
+    return Path(tempfile.gettempdir()) / "HomeworkManager" / "export-notifications"
+
+
+def _is_export_location_token(value):
+    return len(value) == 32 and all(char in "0123456789abcdef" for char in value)
+
+
+def show_export_completed_notification(path):
+    """Keep a per-toast file location for activation after the dashboard exits."""
+    if sys.platform != "win32":
+        return
+    try:
+        from appIdentity import APP_ID, notification_action_url
+
+        directory = _export_location_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - _EXPORT_LOCATION_MAX_AGE
+        for old in directory.glob("*.json"):
+            if _is_export_location_token(old.stem):
+                try:
+                    if old.stat().st_mtime < cutoff:
+                        old.unlink()
+                except OSError:
+                    pass
+
+        token = uuid.uuid4().hex
+        with (directory / f"{token}.json").open("x", encoding="utf-8") as handoff:
+            json.dump(str(path.absolute()), handoff)
+
+        toast = ET.Element("toast")
+        binding = ET.SubElement(ET.SubElement(toast, "visual"), "binding", template="ToastGeneric")
+        ET.SubElement(binding, "text").text = "导出完成"
+        ET.SubElement(binding, "text").text = "档案已导出"
+        actions = ET.SubElement(toast, "actions")
+        ET.SubElement(
+            actions, "action", activationType="protocol", content="打开所在位置",
+            arguments=notification_action_url(_EXPORT_LOCATION_ACTION + token),
+        )
+        ET.SubElement(actions, "action", activationType="system", content="确定", arguments="dismiss")
+        ET.SubElement(toast, "audio", silent="true")
+        xml_data = base64.b64encode(ET.tostring(toast, encoding="utf-8")).decode("ascii")
+        # PowerShell receives only encoded XML and an internally generated tag, never a file path
+        script = (
+            "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null\n"
+            "[Windows.UI.Notifications.ToastNotification,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null\n"
+            "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime] > $null\n"
+            "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
+            f"$xml.LoadXml([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{xml_data}')))\n"
+            "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)\n"
+            f"$toast.Tag = '{token[:16]}'\n"
+            f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)\n"
+        )
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except Exception:
+        show_windows_notification("档案已导出", "导出完成")
+
+
+def handle_export_location_notification(argument):
+    """Consume only location tokens generated locally; never run a URI-supplied path."""
+    from appInfo import APP_ID
+
+    prefix = f"{APP_ID}:{_EXPORT_LOCATION_ACTION}"
+    if not argument.lower().startswith(prefix.lower()):
+        return False
+    token = argument[len(prefix):].rstrip("/")
+    if not _is_export_location_token(token):
+        return True
+    try:
+        handoff = _export_location_directory() / f"{token}.json"
+        if handoff.stat().st_mtime < time.time() - _EXPORT_LOCATION_MAX_AGE:
+            return True
+        value = json.loads(handoff.read_text(encoding="utf-8"))
+        if not isinstance(value, str):
+            return True
+        target = Path(value)
+        if not target.is_absolute():
+            return True
+        if target.is_file():
+            subprocess.Popen(["explorer.exe", "/select,", str(target)])
+        elif target.parent.is_dir():
+            os.startfile(str(target.parent))
+        else:
+            return True
+        handoff.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+    return True
 
 
 def show_restart_notification():

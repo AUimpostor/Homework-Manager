@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from appInfo import APP_BUILD, APP_VERSION
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
+from dashboard.theme import theme_stylesheet
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content, build_standard_dashboard_footer
 from dashboard.releases import (
@@ -711,7 +712,7 @@ class DashboardAppPage(DashboardPage):
             )
             card_layout.addWidget(link)
 
-        card.setStyleSheet(
+        card.setStyleSheet(theme_stylesheet(
             f"""
             QWidget#appReleaseCard {{
                 background: #f7f9fb;
@@ -732,7 +733,7 @@ class DashboardAppPage(DashboardPage):
                 font-size: {max(9, round(13 * scale))}px;
             }}
             """
-        )
+        ))
         layout.addWidget(card)
 
     @staticmethod
