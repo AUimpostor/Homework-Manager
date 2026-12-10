@@ -132,6 +132,15 @@ class DashboardNavigation:
                 entries.append({**entry, "target": (registration.id, category, row)})
         return entries
 
+    def invalidate_assignment_page(self):
+        page = self._page_instances.pop("assignment", None)
+        if page is None:
+            return
+        self._assignment_page = None
+        self._global_search.unregister_source(page.search)
+        self._page_stack.removeWidget(page)
+        page.deleteLater()
+
     def _activate_search_entry(self, entry):
         if self._lazy_build_pending:
             return

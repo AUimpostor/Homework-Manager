@@ -20,12 +20,13 @@ from datetime import datetime
 import io
 import json
 import re
+import unicodedata
 
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter
 
 from assignment_schedule import normalize_schedule
-from config import DEFAULT_CONFIG
+from config import DEFAULT_CONFIG, DEFAULT_SUBJECTS
 from dashboard.constants import ASSIGNMENT_SUBJECT_NAMES
 
 
@@ -97,10 +98,11 @@ def _parse_uaf_payload(payload):
     return records
 
 
-def _read_uaf_archive(path):
+def _read_uaf_archive(path, *, existing_subjects=()):
     try:
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
+        from pypdf.generic import NullObject, TextStringObject
         import pymupdf
     except ImportError as error:
         raise ValueError("导入 UAF PDF 需要 pypdf 和 PyMuPDF") from error
@@ -114,28 +116,38 @@ def _read_uaf_archive(path):
                 file for file in pdf.attachment_list
                 if _UAF_PAYLOAD_NAME in (file.name, file.alternative_name)
             ]
-            if len(payloads) != 1 or payloads[0].pdf_object.get("/UF") != _UAF_PAYLOAD_NAME:
+            if len(payloads) != 1:
                 raise ValueError(f"PDF 必须包含唯一且文件名正确的 {_UAF_PAYLOAD_NAME} 附件")
+            filename = payloads[0].pdf_object.get("/UF", NullObject()).get_object()
+            if not isinstance(filename, TextStringObject) or filename != _UAF_PAYLOAD_NAME:
+                raise ValueError(f"PDF 附件的 Unicode 文件名必须为 {_UAF_PAYLOAD_NAME}")
             records = _parse_uaf_payload(payloads[0].content)
-            source.seek(0)
-            with pymupdf.open(stream=source.read(), filetype="pdf") as document:
-                for index, page in enumerate(document, 1):
-                    if _UAF_WATERMARK not in re.sub(r"\s+", "", page.get_text()):
-                        raise ValueError(f"PDF 第 {index} 页无法识别 UAF 水印文字")
-    except (PyPdfError, KeyError, AttributeError, TypeError, RuntimeError, csv.Error) as error:
+            # A visible watermark can be drawn without extractable text.
+            try:
+                source.seek(0)
+                with pymupdf.open(stream=source.read(), filetype="pdf") as document:
+                    watermark_found = len(document) == len(pdf.pages) and all(
+                        _UAF_WATERMARK in re.sub(
+                            r"\s+", "", unicodedata.normalize("NFKC", page.get_text())
+                        )
+                        for page in document
+                    )
+            except (RuntimeError, ValueError):
+                watermark_found = False
+    except (PyPdfError, KeyError, IndexError, AttributeError, TypeError, RuntimeError, csv.Error) as error:
         raise ValueError(f"无法读取 UAF PDF：{error}") from error
 
     archive = {}
     subject_keys = {name: key for key, name in ASSIGNMENT_SUBJECT_NAMES.items()}
-    for index, (subject, date, content, tags) in enumerate(records):
-        archive.setdefault(subject_keys.get(subject, subject), []).append({
+    known_subjects = set(DEFAULT_SUBJECTS).union(existing_subjects)
+    for subject, date, content, tags in records:
+        key = subject if subject in known_subjects else subject_keys.get(subject, "other")
+        archive.setdefault(key, []).append({
             "assignment": content,
             "date_modified": date,
             "tags": tags,
-            "uaf_subject": subject,
-            "uaf_order": index,
         })
-    return _validate_assignment_archive(archive)
+    return archive, watermark_found
 
 
 def _validate_assignment_archive(raw):
@@ -145,7 +157,7 @@ def _validate_assignment_archive(raw):
     archive = {}
     for group in groups:
         for subject, items in group.items():
-            if not subject.strip() or not isinstance(items, list):
+            if not isinstance(subject, str) or not subject or not isinstance(items, list):
                 raise ValueError("科目名称不能为空，且每科作业须为列表")
             if subject in archive:
                 raise ValueError(f"档案包含重复的科目“{subject}”")
@@ -166,7 +178,7 @@ def _validate_assignment_archive(raw):
                         raise ValueError(f"{location}：{error}") from error
                 else:
                     content = item
-                if not isinstance(content, str) or not content.strip():
+                if not isinstance(content, str) or not content:
                     raise ValueError(f"{location}的正文须为非空文本")
             archive[subject] = items
     return archive
@@ -225,7 +237,6 @@ def _uaf_assignments(raw, backup_date):
         raise ValueError("作业档案必须按科目分组")
 
     assignments = []
-    original_order = []
     for group in groups:
         if not isinstance(group, dict):
             raise ValueError("科目分组必须是 JSON 对象")
@@ -242,42 +253,39 @@ def _uaf_assignments(raw, backup_date):
                     raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
                 if isinstance(item, dict):
                     content, tags = item.get("assignment"), item.get("tags", [])
-                    modified = item.get("date_modified")
-                    uaf_subject = item.get("uaf_subject", name)
-                    uaf_order = item.get("uaf_order")
+                    assignment_date = item.get("date_modified")
                 else:
                     content, tags = item, []
-                    modified = None
-                    uaf_subject, uaf_order = name, None
-                if not isinstance(uaf_subject, str) or not 1 <= len(uaf_subject) <= 200:
-                    raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
+                    assignment_date = None
                 if not isinstance(content, str) or not 1 <= len(content) <= 2000:
                     raise ValueError(f"{location}的正文须为 1 至 2000 个字符")
                 try:
                     _validate_uaf_tags(tags)
                 except ValueError as error:
                     raise ValueError(f"{location}：{error}") from error
-                if modified is None or modified == "":
+                if assignment_date in (None, ""):
                     assignment_date = backup_date.isoformat()
                 else:
                     try:
-                        _validate_uaf_date(modified)
+                        _validate_uaf_date(assignment_date)
                     except ValueError as error:
-                        raise ValueError(f"{location}的修改时间不符合 UAF 日期格式") from error
-                    assignment_date = modified
-                assignments.append((uaf_subject, assignment_date, content, ";".join(tags)))
-                original_order.append(uaf_order)
+                        raise ValueError(f"{location}的日期不符合 UAF 日期格式") from error
+                assignments.append((name, assignment_date, content, ";".join(tags)))
     if not assignments:
         raise ValueError("没有可导出的作业")
-    # Filtering hidden rows can leave gaps in saved UAF order.
-    if all(type(index) is int and index >= 0 for index in original_order) and len(set(original_order)) == len(assignments):
-        return [record for _, record in sorted(zip(original_order, assignments))]
     return assignments
 
 
 def export_uaf_pdf(raw, output_path, backup_date):
     from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSaveFile, QSizeF
-    from PySide6.QtGui import QPageSize, QPdfWriter, QTextDocument, QTextOption
+    from PySide6.QtGui import (
+        QAbstractTextDocumentLayout,
+        QPageSize,
+        QPalette,
+        QPdfWriter,
+        QTextDocument,
+        QTextOption,
+    )
 
     if output_path.suffix.lower() != ".pdf":
         raise ValueError("UAF 文件名须以 .pdf 结尾")
@@ -320,6 +328,10 @@ def export_uaf_pdf(raw, output_path, backup_date):
     header_height = 26
     body_height = page.height() - header_height
     document.setPageSize(QSizeF(page.width(), body_height))
+    paint_context = QAbstractTextDocumentLayout.PaintContext()
+    # PDF pages are white even when the application uses a dark palette.
+    paint_context.palette.setColor(QPalette.ColorRole.Text, QColor("#202020"))
+    layout = document.documentLayout()
     painter = QPainter()
     if not painter.begin(pdf_writer):
         raise OSError("无法创建 PDF 页面")
@@ -335,7 +347,8 @@ def export_uaf_pdf(raw, output_path, backup_date):
             painter.save()
             painter.translate(0, header_height - page_top)
             painter.setClipRect(body)
-            document.drawContents(painter, body)
+            paint_context.clip = body
+            layout.draw(painter, paint_context)
             painter.restore()
     finally:
         painter.end()

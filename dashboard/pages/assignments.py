@@ -113,7 +113,7 @@ class DashboardAssignmentPage(DashboardPage):
             if not isinstance(subject_work, dict):
                 raise ValueError("每个科目必须是 JSON 对象")
             for subject, entries in subject_work.items():
-                if not isinstance(subject, str) or not subject.strip():
+                if not isinstance(subject, str) or not subject:
                     raise ValueError("科目名称必须是非空字符串")
                 if not isinstance(entries, list):
                     raise ValueError("科目作业必须是 JSON 数组")
@@ -123,10 +123,9 @@ class DashboardAssignmentPage(DashboardPage):
                         normalized.append({"assignment": entry.strip(), "hide": False})
                     elif isinstance(entry, dict):
                         text = entry.get("assignment")
-                        if not isinstance(text, str) or not text.strip():
+                        if not isinstance(text, str) or not text:
                             raise ValueError("作业项必须是非空字符串")
                         item = dict(entry)
-                        item["assignment"] = text.strip()
                         item["hide"] = item.get("hide", False)
                         if not isinstance(item["hide"], bool):
                             raise ValueError("作业隐藏状态无效")
@@ -275,6 +274,7 @@ class DashboardAssignmentPage(DashboardPage):
         if entry.get("schedule") is not None:
             return
         entry["hide"] = not entry.get("hide", False)
+        entry["date_modified"] = datetime.now().isoformat(timespec="seconds")
         if self._persist_assignments():
             self._refresh_assignment_views()
 
@@ -369,6 +369,7 @@ class DashboardAssignmentPage(DashboardPage):
         clipboard_scroll.setWidget(clipboard_host)
 
         text_editor = LongTextEdit(original.get("assignment", ""))
+        initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
         form.addWidget(text_editor, 1)
         form.addWidget(clipboard_scroll)
@@ -410,7 +411,6 @@ class DashboardAssignmentPage(DashboardPage):
             page_layout.addWidget(content_label)
             content_input = LongTextEdit(initial.get("content", ""))
             content_input.apply_scale(self._scale)
-            content_input.setMinimumHeight(round(120 * self._scale))
             page_layout.addWidget(content_input, 1)
             page_buttons = QHBoxLayout()
             cancel_button = DashboardColorButton("取消")
@@ -699,7 +699,11 @@ class DashboardAssignmentPage(DashboardPage):
         form.addLayout(buttons)
 
         def commit():
-            text = text_editor.toPlainText().strip()
+            text = text_editor.toPlainText()
+            if editing and text == initial_text:
+                text = original["assignment"]
+            else:
+                text = text.strip()
             if not text:
                 self.dashboard.show_message_popup(
                     "输入无效", "作业内容不能为空"
@@ -737,6 +741,7 @@ class DashboardAssignmentPage(DashboardPage):
                 self.dashboard.show_message_popup("计划无效", str(error))
                 return
             changed = dict(original)
+            now = datetime.now().isoformat(timespec="seconds")
             changed.update({
                 "assignment": text,
                 "hide": (
@@ -746,7 +751,7 @@ class DashboardAssignmentPage(DashboardPage):
                 "ignore_prefix": ignore_prefix.isChecked(),
                 "ignore_suffix": ignore_suffix.isChecked(),
                 "secondary": secondary.isChecked(),
-                "date_modified": datetime.now().isoformat(timespec="seconds"),
+                "date_modified": now,
             })
             if schedule is None:
                 changed.pop("schedule", None)

@@ -17,6 +17,7 @@
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSize,
@@ -82,6 +83,7 @@ class DashboardPage(QWidget):
         self._category_components = {}
         self._additional_footer_buttons = []
         self._build_ui()
+        self.category_stack.installEventFilter(self)
         self.apply_scale(self._scale)
 
     def _initialize_page_state(self):
@@ -252,6 +254,15 @@ class DashboardPage(QWidget):
             return control.toPlainText()
         return control.text()
 
+    def eventFilter(self, watched, event):
+        if (
+            watched is self.category_stack
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            # 长文本框在首轮布局后可能调整高度，滚动范围也需要跟进
+            QTimer.singleShot(0, self._refresh_category_stack_height)
+        return super().eventFilter(watched, event)
+
     def _refresh_category_stack_height(self):
         """按当前分类页面的内容高度锁定 category_stack 的高度"""
         page_widget = self.category_stack.currentWidget()
@@ -259,11 +270,16 @@ class DashboardPage(QWidget):
             return
         self.category_stack.layout().activate()
         page_margins = self.category_stack.contentsMargins()
-        self.category_stack.setFixedHeight(
+        height = (
             page_widget.sizeHint().height()
             + page_margins.top()
             + page_margins.bottom()
         )
+        if (
+            self.category_stack.minimumHeight() != height
+            or self.category_stack.maximumHeight() != height
+        ):
+            self.category_stack.setFixedHeight(height)
 
     def _select_category(self, index, record=True):
         current = self.category_stack.currentIndex()

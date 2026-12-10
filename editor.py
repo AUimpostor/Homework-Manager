@@ -85,7 +85,7 @@ def load_assignment():
         if not isinstance(subject_work, dict):
             raise ValueError("每个科目必须是 JSON 对象")
         for subject, assignments in subject_work.items():
-            if not isinstance(subject, str) or not subject.strip():
+            if not isinstance(subject, str) or not subject:
                 raise ValueError("科目名称必须是非空字符串")
             if not isinstance(assignments, list):
                 raise ValueError("科目作业必须是 JSON 数组")
@@ -103,11 +103,11 @@ def load_assignment():
                     assignment_text = assignment.get("assignment")
                     if (
                         isinstance(assignment_text, str)
-                        and assignment_text.strip()
+                        and assignment_text
                         and isinstance(assignment.get("hide", False), bool)
                     ):
                         valid_assignment = {
-                            "assignment": assignment_text.strip(),
+                            **assignment,
                             "hide": assignment.get("hide", False),
                             "ignore_prefix": assignment.get("ignore_prefix", False) is True,
                             "ignore_suffix": assignment.get("ignore_suffix", False) is True,
@@ -117,7 +117,9 @@ def load_assignment():
                             ),
                         }
                         schedule = normalize_schedule(assignment.get("schedule"))
-                        if schedule is not None:
+                        if schedule is None:
+                            valid_assignment.pop("schedule", None)
+                        else:
                             valid_assignment["schedule"] = schedule
                         valid_assignments.append(valid_assignment)
                     else:
@@ -702,6 +704,7 @@ class editor:
             editor.insert("1.0", current_assignment["assignment"])
         else:
             current_assignment = {}
+        initial_text = editor.get("1.0", "end-1c")
 
         ignore_prefix_var = tk.BooleanVar(value=current_assignment.get("ignore_prefix", False))
         ignore_suffix_var = tk.BooleanVar(value=current_assignment.get("ignore_suffix", False))
@@ -1085,7 +1088,11 @@ class editor:
         update_plan_button()
 
         def save_assignment():
-            value = editor.get("1.0", "end-1c").strip()
+            value = editor.get("1.0", "end-1c")
+            if editing and value == initial_text:
+                value = current_assignment["assignment"]
+            else:
+                value = value.strip()
             if not value:
                 messagebox.showwarning("输入无效", "作业内容不能为空。", parent=dialog)
                 editor.focus_set()

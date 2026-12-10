@@ -13,6 +13,7 @@
       "type": "actions",
       "buttons": [
         {"label": "保存", "style": "primary", "action": "save_data"},
+        {"label": "打开子浮窗", "open_popup": "components_example:example/help"},
         {"label": "关闭", "style": "secondary", "action": "close_popup"}
       ]
     }

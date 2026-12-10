@@ -25,7 +25,7 @@ import urllib.request
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from appInfo import APP_BUILD, APP_VERSION
+from appInfo import APP_VERSION
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_stylesheet
@@ -195,7 +195,9 @@ class DashboardAppPage(DashboardPage):
             component_records.append(record)
             if not error:
                 actions.insert(0, {
-                    "label": "停用" if selected else "启用",
+                    "label": lambda current: (
+                        "停用" if current.get("enabled") else "启用"
+                    ),
                     "callback": lambda current, _index, key=package.id:
                         self._toggle_component_enabled(key, current),
                 })
@@ -474,7 +476,6 @@ class DashboardAppPage(DashboardPage):
         return self._render_schema(page, _load_dashboard_entries("app/about.json", {
             "name": self.dashboard._builtin_component["name"],
             "version": f"版本 {APP_VERSION}",
-            "build": f"Build {APP_BUILD}",
             "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
             "show_updates": lambda: self._select_category(1),
             "open_license": lambda: self._open_license_file("LICENSE.md"),

@@ -312,6 +312,8 @@ def build_standard_dashboard_footer(page, entries):
         if kind == "text":
             widget = QLabel(str(spec.get("text", "")), footer)
             widget.setObjectName("settingsStatus")
+            scale = getattr(page, "_scale", 1.0)
+            widget.setContentsMargins(round(10 * scale), 0, 0, 0)
             components.bind_text(spec, widget)
             row.addWidget(widget, 1)
         elif kind in ("secondary", "primary"):

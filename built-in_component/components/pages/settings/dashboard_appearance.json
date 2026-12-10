@@ -9,7 +9,7 @@
           "key": "dashboard_dark_mode",
           "control_type": "switch",
           "label": "黑暗模式",
-          "note": "保存后重新打开现代仪表盘生效"
+          "note": "或许是一个更护眼、更优雅的选择"
         },
         {
           "type": "item",

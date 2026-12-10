@@ -596,9 +596,18 @@ def save_assignment_data(assignment_file, data):
             if isinstance(item, dict):
                 normalized.update(item)
     elif isinstance(data, dict):
-        normalized = data
+        normalized = dict(data)
     else:
         raise ValueError("作业数据必须是 JSON 对象")
+    for subject, entries in normalized.items():
+        if isinstance(entries, list) and any(
+            isinstance(entry, dict) and "date_assigned" in entry for entry in entries
+        ):
+            normalized[subject] = [
+                {key: value for key, value in entry.items() if key != "date_assigned"}
+                if isinstance(entry, dict) else entry
+                for entry in entries
+            ]
     with temporary.open("w", encoding="utf-8") as target:
         json.dump(normalized, target, ensure_ascii=False, indent=4)
         target.write("\n")

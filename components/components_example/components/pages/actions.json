@@ -22,14 +22,14 @@
       {"label": "以管理员身份打开记事本", "run": {"type": "open_file", "target": "C:/Windows/System32/notepad.exe", "args": [{"resource": "assets/example.txt"}], "admin": true}}
     ]},
     {"type": "title", "label": "组件包内脚本"},
-    {"type": "text", "text": "脚本成功运行后会显示完成提示，管理员运行会触发 Windows 确认"},
+    {"type": "text", "text": "CMD 从参数文件读取组件备注，PowerShell 通过独立参数读取包内文本，两者成功运行后都会显示完成提示，管理员运行会触发 Windows 确认"},
     {"type": "actions", "buttons": [
       {"label": "运行 CMD 示例", "run": {"type": "cmd", "script": "scripts/example.cmd", "success_message": "CMD 运行完成", "args": ["text argument", {"data": "note"}, {"resource": "assets/example.txt"}]}},
-      {"label": "运行 PowerShell 示例", "run": {"type": "powershell", "script": "scripts/example.ps1", "success_message": "PowerShell 运行完成", "args": ["text argument", {"data": "note"}, {"resource": "assets/example.txt"}]}}
+      {"label": "运行 PowerShell 示例", "run": {"type": "powershell", "script": "scripts/example.ps1", "success_message": "PowerShell 运行完成", "args": [{"resource": "assets/example.txt"}]}}
     ]},
     {"type": "actions", "buttons": [
       {"label": "管理员运行 CMD", "run": {"type": "cmd", "script": "scripts/example.cmd", "success_message": "CMD 管理员运行完成", "args": [{"data": "note"}], "admin": true}},
-      {"label": "管理员运行 PowerShell", "run": {"type": "powershell", "script": "scripts/example.ps1", "success_message": "PowerShell 管理员运行完成", "args": [{"data": "note"}], "admin": true}}
+      {"label": "管理员运行 PowerShell", "run": {"type": "powershell", "script": "scripts/example.ps1", "success_message": "PowerShell 管理员运行完成", "args": [{"resource": "assets/example.txt"}], "admin": true}}
     ]},
     {"type": "actions", "buttons": [
       {"label": "返回示例首页", "open_page": "components_example:home"}

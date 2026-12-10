@@ -2,14 +2,14 @@
   "entries": [
     {
       "type": "title",
-      "label": "原始JSON",
+      "label": "原始 JSON",
       "note": "保留档案中的完整作业数据"
     },
     {
       "type": "actions",
       "buttons": [
         {
-          "label": "导出原始JSON",
+          "label": "导出原始 JSON",
           "callback": {
             "$binding": "callback"
           }
@@ -18,14 +18,14 @@
     },
     {
       "type": "title",
-      "label": "UAF标准（测试）",
-      "note": "生成可阅读和交换的 PDF，日期使用作业修改时间，缺失时使用档案文件日期"
+      "label": "UAF PDF",
+      "note": "导出为跨平台使用的 UAF PDF 数据，可能会损失一些 Homework Manager 独有的数据"
     },
     {
       "type": "actions",
       "buttons": [
         {
-          "label": "导出UAF PDF",
+          "label": "导出 UAF PDF",
           "callback": {
             "$binding": "callback_2"
           }

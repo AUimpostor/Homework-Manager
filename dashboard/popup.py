@@ -17,7 +17,9 @@
 
 from PySide6.QtCore import (
     Property,
+    QCoreApplication,
     QEasingCurve,
+    QEvent,
     QPoint,
     QPropertyAnimation,
     QRect,
@@ -42,6 +44,7 @@ from PySide6.QtWidgets import (
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import build_page_content
+from dashboard.widgets.inputs import LongTextEdit
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -237,6 +240,9 @@ class DashboardPopupLayer(QWidget):
             QWidget#dashboardPopupPageHeader {{
                 background: #ffffff;
             }}
+            QGroupBox {{
+                color: #242328;
+            }}
             QLabel#dashboardPopupPageTitle {{
                 color: #201d24;
                 font-size: {max(20, round(28 * scale))}px;
@@ -393,9 +399,21 @@ class DashboardPopupLayer(QWidget):
     ):
         outgoing = self.stack.currentWidget().grab()
         self._push_page(title, entries, description, custom_content)
-        self._animate_page_transition(
-            outgoing, self.stack.currentWidget().grab(), "next"
-        )
+        incoming_page = self.stack.currentWidget()
+        for editor in incoming_page.findChildren(LongTextEdit):
+            viewport_width = editor.viewport().width()
+            self._fit_editor_before_snapshot(editor)
+            if editor.viewport().width() != viewport_width:
+                self._fit_editor_before_snapshot(editor)
+        self._animate_page_transition(outgoing, incoming_page.grab(), "next")
+
+    def _fit_editor_before_snapshot(self, editor):
+        editor.fit_document_height()
+        # Apply the form and scroll area layout requests before grabbing the page
+        widget = editor.parentWidget()
+        while widget is not self.stack:
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+            widget = widget.parentWidget()
 
     def replace_current_page(self, title, entries, description=""):
         if not self._pages:

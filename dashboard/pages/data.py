@@ -258,6 +258,7 @@ class DashboardDataPage(DashboardPage):
         if not path:
             return
         source = Path(path)
+        watermark_found = True
         try:
             filename = source.name.lower()
             if not filename.endswith(extensions):
@@ -268,7 +269,10 @@ class DashboardDataPage(DashboardPage):
                 BACKUP_EXTENSIONS[backup_type], name=name.strip() or f"导入 {stem}",
             )
             if backup_type == "assignment":
-                archive = _read_uaf_archive(source) if filename.endswith(".pdf") else _read_json_archive(source)
+                if filename.endswith(".pdf"):
+                    archive, watermark_found = _read_uaf_archive(source)
+                else:
+                    archive = _read_json_archive(source)
                 save_assignment_data(destination, archive)
             else:
                 validate = validate_custom_archive if backup_type == "custom" else _validate_config_archive
@@ -278,13 +282,19 @@ class DashboardDataPage(DashboardPage):
             return
         self.dashboard.close_popup_page()
         self._refresh_backups()
+        if not watermark_found:
+            self.dashboard.show_message_popup(
+                "作业数据已导入",
+                "已从 PDF 附件导入作业数据，但无法通过文本确认每页都有标准水印，文件的完整 UAF 合规性尚未确认",
+            )
+            return
         show_windows_notification(
             f"已导入档案：{backup_display_name(destination)}", "导入完成",
         )
 
     def _restore_backup(self, record, index):
         backup_type = self._backup_type
-        message = f"确定恢复{self._backup_type_label()}档案“{record['title']}”吗？"
+        message = f"确定应用{self._backup_type_label()}档案“{record['title']}”吗？"
         if backup_type == "custom":
             message += "档案中的文件会覆盖当前同路径的自定义数据"
         else:
@@ -298,13 +308,13 @@ class DashboardDataPage(DashboardPage):
             except (
                 OSError, ValueError, tarfile.TarError, json.JSONDecodeError,
             ) as error:
-                self.dashboard.show_message_popup("恢复失败", str(error))
+                self.dashboard.show_message_popup("应用失败", str(error))
                 return
             self.dashboard.close_popup_page()
             self._after_restore()
 
         self.dashboard.show_top_level_popup(
-            "恢复档案",
+            "应用档案",
             entries=_load_dashboard_entries("popup/data/restore.json", {
                 "message": message,
                 "close_popup_page": self.dashboard.close_popup_page,
@@ -379,6 +389,7 @@ class DashboardDataPage(DashboardPage):
             except OSError:
                 pass
         elif self._backup_type == "assignment":
+            self.dashboard.invalidate_assignment_page()
             data = load_assignment_data(
                 data_directory(APPLICATION_DIR) / "assignment.json", CONFIG_FILE
             )
@@ -389,7 +400,7 @@ class DashboardDataPage(DashboardPage):
                 pass
         self._refresh_backups()
         show_windows_notification(
-            "已恢复{}档案".format(self._backup_type_label()), "恢复完成"
+            "已应用{}档案".format(self._backup_type_label()), "应用完成"
         )
 
     def _select_category(self, index, record=True):

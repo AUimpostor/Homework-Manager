@@ -3,7 +3,6 @@
     {
       "type": "title",
       "label": "使用统计",
-      "note": "统计保存在 data/stats.json",
       "children": [
         {
           "type": "text",

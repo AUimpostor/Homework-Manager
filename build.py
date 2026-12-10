@@ -10,13 +10,11 @@ import argparse
 import importlib.metadata as metadata
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
-from datetime import datetime
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -24,22 +22,9 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-APP_INFO_PATH = PROJECT_DIR / "appInfo.py"
-BUILD_NUMBER_PATTERN = re.compile(r"^APP_BUILD[ \t]*=[ \t]*(\d+)[ \t]*$", re.MULTILINE)
-
 
 def fail(message: str) -> "NoReturn":
     raise SystemExit(message)
-
-
-def bump_build_number(source: str) -> "tuple[str, int]":
-    """把 appInfo.py 原文中的 APP_BUILD 加一，返回更新后的原文与新的构建号。"""
-    match = BUILD_NUMBER_PATTERN.search(source)
-    if match is None:
-        fail("appInfo.py 中找不到 APP_BUILD 定义，无法递增构建号")
-    build_number = int(match.group(1)) + 1
-    updated = source[: match.start()] + f"APP_BUILD = {build_number}" + source[match.end():]
-    return updated, build_number
 
 
 def run_pyinstaller(arguments: list[str], log_path: Path, append: bool) -> None:
@@ -203,26 +188,14 @@ def main() -> None:
     if version_check.returncode != 0:
         fail("当前 Python 没有安装 PyInstaller，请先执行: python -m pip install pyinstaller")
 
-    # 打包过程中 appInfo.py 需要已是新构建号才能被一起打入，因此先写入；
-    # 打包失败时回滚，保证构建号只在打包完成后才真正 +1
-    original_source = APP_INFO_PATH.read_text(encoding="utf-8")
-    updated_source, build_number = bump_build_number(original_source)
-    APP_INFO_PATH.write_text(updated_source, encoding="utf-8")
-    print(f"Build number: {build_number}")
-
-    try:
-        build_project(options, build_number)
-    except BaseException:
-        APP_INFO_PATH.write_text(original_source, encoding="utf-8")
-        print("Build failed, build number reverted")
-        raise
+    build_project(options)
 
 
-def build_project(options: argparse.Namespace, build_number: int) -> None:
+def build_project(options: argparse.Namespace) -> None:
     from appInfo import APP_NAME, APP_VERSION
 
     app_dir_name = APP_NAME
-    release_dir_name = f"homework_manager_{APP_VERSION}_win64(build_{build_number})"
+    release_dir_name = f"homework_manager_{APP_VERSION}_win64"
 
     output_dir = (PROJECT_DIR / options.output_directory).resolve()
     build_dir = PROJECT_DIR / "build"
@@ -320,17 +293,6 @@ def build_project(options: argparse.Namespace, build_number: int) -> None:
 
     normalize_output(output_dir)
     verify_output(output_dir)
-
-    (output_dir / "build-version.txt").write_text(
-        "Built: {0}\nBuild: {1}\nSource: {2}\nExecutable: {3}\nUninstaller: {4}\n".format(
-            datetime.now().astimezone().isoformat(),
-            build_number,
-            PROJECT_DIR,
-            executable,
-            uninstaller,
-        ),
-        encoding="utf-8",
-    )
 
     print("")
     print(f"Build completed: {executable}")
