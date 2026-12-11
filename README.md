@@ -5,8 +5,8 @@
 > **版本提示 / Version Notice**
 > - 不推荐使用 Beta 版本，除非你希望格外参与先进构建，因为它们可能在某些部分存在缺陷。
 Beta versions are not recommended unless you want to be particularly involved with advanced builds, as they may have defects in certain parts.
-> - 正式版本除了基本验证外至少经过 1 周实际使用测试无误。
-Official version has undergone at least one week of real-world usage testing without issues, in addition to basic verification.
+> - 正式版本除了基本验证外经过在相关环境中实际使用测试无误，或基于有实测版本有小型补丁。
+The official version, in addition to basic verification, has been tested in actual use in the relevant environment without errors, or is based on a version that has been actually tested with minor patches.
 
 ---
 
