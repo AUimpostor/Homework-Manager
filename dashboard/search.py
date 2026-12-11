@@ -244,6 +244,15 @@ class GlobalSearchController(QObject):
         source.installEventFilter(self)
         source.textChanged.connect(self._text_changed)
 
+    def unregister_source(self, source):
+        self.sources = tuple(item for item in self.sources if item is not source)
+        source.removeEventFilter(self)
+        source.textChanged.disconnect(self._text_changed)
+        if self._active_source is source:
+            self._active_source = None
+            self._ime_composing = False
+            self.popup.hide()
+
     def _text_changed(self, _text):
         self._update(self.sender())
 

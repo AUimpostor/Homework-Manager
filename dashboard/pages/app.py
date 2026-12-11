@@ -40,6 +40,7 @@ from dashboard.releases import (
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
+from dashboard.components.packages import parse_component_manifest
 from runtime import request_main_action
 
 
@@ -113,19 +114,43 @@ class DashboardAppPage(DashboardPage):
     def _build_components_category(self):
         page, _ = self._new_category()
         self._components_page = page
+        builtin = self.dashboard._builtin_component
+        entries = [
+            {"type": "title", "label": "内置组件"},
+            {"type": "list", "schema": {
+                "item": {"title": "name", "subtitle": "detail"},
+                "icon": "\uE74C",
+                "expandable": {"actions": [{
+                    "label": "详细信息",
+                    "callback": lambda *_args: self._show_component_details(),
+                }]},
+            }, "data": [{"name": builtin["name"], "detail": builtin["description"]}]},
+            {"type": "title", "label": "第三方组件",
+             "note": "将 ZIP 或含 pack.json 的组件文件夹放入组件目录，启停将在重新打开仪表盘后生效"},
+            {"type": "actions", "buttons": [
+                {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
+                {"label": "重新扫描", "callback": self._refresh_components},
+            ]},
+        ]
+        content = page.layout()
+        build_page_content(content, entries, self)
+        self._third_party_layout = QVBoxLayout()
+        self._third_party_layout.setContentsMargins(0, 0, 0, 0)
+        self._third_party_layout.setSpacing(content.spacing())
+        content.addLayout(self._third_party_layout)
+        content.addStretch(1)
         self._refresh_components()
         return page
 
     def _refresh_components(self):
         self._components_list = None
-        content = self._components_page.layout()
+        content = self._third_party_layout
         while content.count():
             item = content.takeAt(0)
             if item.widget() is not None:
                 item.widget().hide()
                 item.widget().deleteLater()
         dashboard = self.dashboard
-        builtin = dashboard._builtin_component
         packages, enabled, error = dashboard.scan_component_packages()
         def package_card(name, detail, icon="\uE74C", actions=(), data=None):
             schema = {
@@ -139,25 +164,7 @@ class DashboardAppPage(DashboardPage):
                 "data": data if data is not None else [{"name": name, "detail": detail}],
             }
 
-        entries = [
-            {"type": "title", "label": "内置组件"},
-            package_card(
-                builtin["name"],
-                f"{builtin['description']} ({APP_VERSION})",
-                actions=[{
-                    "label": "详细信息",
-                    "callback": lambda *_args: self._show_component_details(),
-                }],
-            ),
-            {
-                "type": "title", "label": "第三方组件",
-                "note": "将 ZIP 或含 pack.json 的组件文件夹放入组件目录，启停将在重新打开仪表盘后生效",
-            },
-            {"type": "actions", "buttons": [
-                {"label": "打开组件目录", "callback": dashboard.open_component_directory},
-                {"label": "重新扫描", "callback": self._refresh_components},
-            ]},
-        ]
+        entries = []
         if error:
             entries.append({"type": "text", "text": error})
         elif not packages:
@@ -211,7 +218,6 @@ class DashboardAppPage(DashboardPage):
         self._component_records = {
             record["name"]: record for record in component_records
         }
-        content.addStretch(1)
         if self.category_stack.currentWidget() is self._components_page:
             self._refresh_category_stack_height()
 
@@ -221,15 +227,20 @@ class DashboardAppPage(DashboardPage):
         can_toggle = False
         selected = False
         if package is None:
-            builtin = dashboard._builtin_component
+            builtin = parse_component_manifest(
+                dashboard._builtin_component, allow_builtin=True
+            )
             fields = [
-                ("包名", builtin["name"]),
+                ("包名称", builtin["name"]),
                 ("包 ID", builtin["id"]),
                 ("包说明", builtin["description"]),
-                ("版本", APP_VERSION),
-                ("包含页面", "、".join(
-                    entry.title for entry in self.dashboard._builtin_page_registrations
-                )),
+                ("详细说明", builtin["details"]),
+                ("版本", builtin["version"]),
+                ("作者", builtin["author"]),
+                ("网站", builtin["website"]),
+                ("状态", "已启用"),
+                ("期望的权限", "、".join(builtin["permissions"]) if builtin["permissions"] else "无"),
+                ("组件来源", "内置"),
             ]
         elif package.error:
             fields = [("组件来源", package.filename), ("加载错误", package.error)]
@@ -279,7 +290,7 @@ class DashboardAppPage(DashboardPage):
                 "label": "删除",
                 "callback": lambda: self._confirm_component_removal(package, from_details=True),
             })
-        buttons.append({"label": "取消", "callback": close})
+        buttons.append({"label": "确定", "callback": close, "color": ACCENT})
         entries = _load_dashboard_entries("popup/app/component_details.json", {
             "details": "\n".join(f"{label}：{value}" for label, value in fields if value),
             "buttons": buttons,

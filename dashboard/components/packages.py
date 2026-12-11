@@ -130,6 +130,33 @@ def _fields(value, allowed):
         raise ValueError("定义包含不支持的字段")
 
 
+def parse_component_manifest(manifest, *, allow_builtin=False):
+    """Parse the shared display metadata from a component pack manifest."""
+    _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
+                       "icon", "permissions"})
+    package_id = _identifier(manifest.get("id"), "组件 ID")
+    if package_id == "hwm" and not allow_builtin:
+        raise ValueError("组件 ID hwm 已保留")
+    permissions = manifest.get("permissions", [])
+    allowed_permissions = {"open_web", "open_location", "open_file", "cmd", "powershell", "admin", "worker"}
+    if (not isinstance(permissions, list) or len(permissions) > len(allowed_permissions)
+            or any(not isinstance(permission, str) or permission not in allowed_permissions
+                   for permission in permissions)
+            or len(permissions) != len(set(permissions))):
+        raise ValueError("组件权限声明无效")
+    return {
+        "id": package_id,
+        "name": _string(manifest.get("name"), "组件名称"),
+        "description": _string(manifest["description"], "组件说明", 1000) if "description" in manifest else "",
+        "details": _string(manifest["details"], "组件详细说明", 8000) if "details" in manifest else "",
+        "version": _string(manifest["version"], "组件版本", 40) if "version" in manifest else "",
+        "author": _string(manifest["author"], "作者") if "author" in manifest else "",
+        "website": _string(manifest["website"], "网站", 500) if "website" in manifest else "",
+        "icon": _string(manifest["icon"], "卡片图标", 1) if "icon" in manifest else "",
+        "permissions": tuple(permissions),
+    }
+
+
 def _data_defaults(value):
     if value is None:
         return {}
@@ -383,22 +410,13 @@ def _read_package(path):
             raise ValueError("组件包解压后过大")
         _validate_package_resources(names)
         manifest = _read_member(archive, "pack.json")
-        _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
-                           "icon", "permissions"})
-        package_id = _identifier(manifest.get("id"), "组件 ID")
-        if package_id == "hwm":
-            raise ValueError("组件 ID hwm 已保留")
-        name = _string(manifest.get("name"), "组件名称")
-        description = _string(manifest["description"], "组件说明", 1000) if "description" in manifest else ""
-        details = _string(manifest["details"], "组件详细说明", 8000) if "details" in manifest else ""
+        metadata = parse_component_manifest(manifest)
+        package_id = metadata["id"]
+        name = metadata["name"]
+        description = metadata["description"]
+        details = metadata["details"]
         data_defaults = _data_defaults(_read_member(archive, "components/data.json") if "components/data.json" in names else {})
-        permissions = manifest.get("permissions", [])
-        allowed_permissions = {"open_web", "open_location", "open_file", "cmd", "powershell", "admin", "worker"}
-        if (not isinstance(permissions, list) or len(permissions) > len(allowed_permissions)
-                or any(not isinstance(permission, str) or permission not in allowed_permissions
-                       for permission in permissions)
-                or len(permissions) != len(set(permissions))):
-            raise ValueError("组件权限声明无效")
+        permissions = metadata["permissions"]
         runtime = _read_member(archive, "components/runtime.json") if "components/runtime.json" in names else {}
         if not isinstance(runtime, dict):
             raise ValueError("组件运行时定义必须是对象")
@@ -413,10 +431,10 @@ def _read_package(path):
             if runtime_executable in {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
                 raise ValueError("worker 不能使用命令解释器")
             _validate_arguments(runtime.get("args", []), data_defaults, names)
-        version = _string(manifest["version"], "组件版本", 40) if "version" in manifest else ""
-        author = _string(manifest["author"], "作者") if "author" in manifest else ""
-        website = _string(manifest["website"], "网站", 500) if "website" in manifest else ""
-        icon = _string(manifest["icon"], "卡片图标", 1) if "icon" in manifest else ""
+        version = metadata["version"]
+        author = metadata["author"]
+        website = metadata["website"]
+        icon = metadata["icon"]
         pages = sorted(name for name in names if name.startswith("components/pages/") and name.endswith(".json"))
         popup_files = sorted(name for name in names if name.startswith("components/popups/") and name.endswith(".json"))
         if len(pages) > 16:

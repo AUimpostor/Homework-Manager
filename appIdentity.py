@@ -195,3 +195,12 @@ def register_app():
         winreg.SetValueEx(key, "displayName", 0, winreg.REG_SZ, APP_NAME)
         winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon))
     register_notification_protocol()
+
+
+def is_app_registered():
+    """Return whether the application identity has already been registered."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REGISTRY_PATH):
+            return True
+    except FileNotFoundError:
+        return False

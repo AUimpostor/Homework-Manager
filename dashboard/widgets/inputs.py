@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.constants import ACCENT
+from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
 from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border
 
@@ -63,9 +64,9 @@ class TouchComboBoxItemDelegate(QStyledItemDelegate):
 
 class SettingsComboBox(QComboBox):
     BORDER_WIDTH = 2
-    BACKGROUND = QColor("#ffffff")
-    NORMAL_BORDER_COLOR = QColor("#c8c8c8")
-    HOVER_BORDER_COLOR = QColor("#9a9a9a")
+    BACKGROUND = QColor(theme_color("#ffffff"))
+    NORMAL_BORDER_COLOR = QColor(theme_color("#c8c8c8"))
+    HOVER_BORDER_COLOR = QColor(theme_color("#9a9a9a"))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -119,14 +120,14 @@ class SettingsComboBox(QComboBox):
         self.setFont(font)
         self.view().setFont(font)
         self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
-        self.view().setStyleSheet(
+        self.view().setStyleSheet(theme_stylesheet(
             f"""
             QAbstractItemView {{
                 background: #e8e8e8;
                 color: #242328;
                 border: 1px solid #9a9a9a;
                 padding: 2px 0px;
-                selection-background-color: {ACCENT};
+                selection-background-color: #315E7D;
                 selection-color: #ffffff;
             }}
             QAbstractItemView::item {{
@@ -135,7 +136,7 @@ class SettingsComboBox(QComboBox):
                 border: none;
             }}
             QAbstractItemView::item:selected {{
-                background: {ACCENT};
+                background: #315E7D;
                 color: #ffffff;
                 border: none;
             }}
@@ -144,7 +145,7 @@ class SettingsComboBox(QComboBox):
                 outline: none;
             }}
             """
-        )
+        ))
         self.update()
 
     def enterEvent(self, event):
@@ -240,7 +241,7 @@ class SettingsComboBox(QComboBox):
         )
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setFont(self.font())
-        painter.setPen(QColor("#242328" if self.isEnabled() else "#8a8a8a"))
+        painter.setPen(QColor(theme_color("#242328" if self.isEnabled() else "#8a8a8a")))
         text = self.fontMetrics().elidedText(
             self.currentText(), Qt.TextElideMode.ElideRight, int(text_rect.width())
         )
@@ -252,7 +253,7 @@ class SettingsComboBox(QComboBox):
 
         arrow_rect = QRectF(text_right, 0, self._arrow_width, self.height())
         painter.setFont(self._arrow_font)
-        painter.setPen(QColor("#5f5f5f" if self.isEnabled() else "#a0a0a0"))
+        painter.setPen(QColor(theme_color("#5f5f5f" if self.isEnabled() else "#a0a0a0")))
         painter.drawText(arrow_rect, Qt.AlignmentFlag.AlignCenter, "\uE70D")
         painter.end()
 
@@ -269,7 +270,7 @@ class SettingsLineEdit(QLineEdit):
         self._hover_progress = 0.0
         self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
         self._hover_animation.setDuration(180)
-        self.setStyleSheet("QLineEdit { background: #ffffff; border: none; }")
+        self.setStyleSheet(theme_stylesheet("QLineEdit { background: #ffffff; border: none; }"))
 
     @Property(float)
     def hoverProgress(self):
@@ -300,10 +301,10 @@ class SettingsLineEdit(QLineEdit):
         font.setPixelSize(max(10, round(14 * scale)))
         self.setFont(font)
         self.setFixedHeight(max(28, round(36 * scale)))
-        self.setStyleSheet(
+        self.setStyleSheet(theme_stylesheet(
             "QLineEdit {{ background: #ffffff; border: none; "
-            "padding: 0px {}px; }}".format(max(5, round(8 * scale)))
-        )
+            "color: #242328; padding: 0px {}px; }}".format(max(5, round(8 * scale)))
+        ))
         self.update()
 
     def enterEvent(self, event):
@@ -378,10 +379,10 @@ class LongTextEdit(QPlainTextEdit):
             max(2, round(5 * scale)) + self._text_padding
         )
         self.setViewportMargins(0, 0, 0, 0)
-        self.setStyleSheet(
-            "QPlainTextEdit#longTextEdit {{ background: #ffffff; "
-            "color: #242328; border: none; }}"
-        )
+        self.setStyleSheet(theme_stylesheet(
+            "QPlainTextEdit#longTextEdit { background: #ffffff; "
+            "color: #242328; border: none; }"
+        ))
         self._queue_height_update()
 
     @Property(float)
@@ -460,25 +461,23 @@ class LongTextEdit(QPlainTextEdit):
 
     def _update_height(self):
         self._height_update_pending = False
-        if not self.isVisible():
-            height = self._minimum_document_height()
-            if self.height() != height:
-                self.setFixedHeight(height)
-                self.updateGeometry()
-            return
-        document_height = self._document_content_height()
-        margins = self.contentsMargins()
-        height = max(
-            self._minimum_document_height(),
-            round(document_height)
-            + self._border_width * 2
-            + self.document().documentMargin() * 2
-            + margins.top()
-            + margins.bottom(),
-        )
-        if self.height() != height:
+        self.fit_document_height()
+
+    def fit_document_height(self):
+        height = self._minimum_document_height()
+        if self.isVisible():
+            margins = self.contentsMargins()
+            height = max(
+                height,
+                round(self._document_content_height())
+                + self._border_width * 2
+                + self.document().documentMargin() * 2
+                + margins.top()
+                + margins.bottom(),
+            )
+        height = round(height)
+        if self.minimumHeight() != height or self.maximumHeight() != height:
             self.setFixedHeight(height)
-            self.updateGeometry()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -529,13 +528,13 @@ class SettingsColorButton(QPushButton):
         self.setIconSize(QSize(size, size))
         self.setText(self.color())
         self.setFixedSize(round(260 * self._scale), round(32 * self._scale))
-        self.setStyleSheet("""
+        self.setStyleSheet(theme_stylesheet("""
             QPushButton { background: #ffffff; color: #242328;
                 border: none; border-radius: 0px;
                 text-align: left; padding: 0px 9px; }
             QPushButton:hover { background: #f7f7f7; }
             QPushButton:pressed { background: #eeeeee; }
-        """)
+        """))
 
     def _choose_color(self):
         dashboard = self.window()
@@ -591,7 +590,7 @@ class DashboardColorButton(QPushButton):
     BORDER_WIDTH = SearchLineEdit.BORDER_WIDTH
 
     def __init__(
-        self, text="", color="#C8C8C8", parent=None, *,
+        self, text="", color=theme_color("#C8C8C8"), parent=None, *,
         disabled_color=None, disabled_text_color=None, customizable_color=True
     ):
         super().__init__(text, parent)
@@ -842,13 +841,13 @@ class SettingsSwitch(QCheckBox):
             self._track_height,
         )
         if disabled:
-            off_fill, on_fill = QColor("#f6f6f6"), QColor("#b9c3c9")
-            off_border = QColor("#c3c3c3")
-            off_thumb, on_thumb = QColor("#c3c3c3"), QColor("#f2f2f2")
+            off_fill, on_fill = QColor(theme_color("#f6f6f6")), QColor(theme_color("#b9c3c9"))
+            off_border = QColor(theme_color("#c3c3c3"))
+            off_thumb, on_thumb = QColor(theme_color("#c3c3c3")), QColor(theme_color("#f2f2f2"))
         else:
-            off_fill, on_fill = QColor("#ffffff"), QColor(ACCENT)
-            off_border = QColor("#5c5c5c")
-            off_thumb, on_thumb = QColor("#4d4d4d"), QColor("#ffffff")
+            off_fill, on_fill = QColor(theme_color("#ffffff")), QColor(ACCENT)
+            off_border = QColor(theme_color("#5c5c5c"))
+            off_thumb, on_thumb = QColor(theme_color("#4d4d4d")), QColor("#ffffff")
         # 轨道与滑块颜色随小球位移插值，避免瞬间变色
         progress = self._thumb_progress
         border_width = max(1.0, 1.4 * self._scale)
@@ -880,7 +879,7 @@ class SettingsSwitch(QCheckBox):
         painter.setBrush(_interpolate_color(off_thumb, on_thumb, progress))
         painter.drawEllipse(thumb_rect)
 
-        painter.setPen(QColor("#a6a6a6" if disabled else "#242328"))
+        painter.setPen(QColor(theme_color("#a6a6a6" if disabled else "#242328")))
         painter.setFont(self.font())
         text_left = self._track_width + self._text_gap
         painter.drawText(
@@ -999,7 +998,7 @@ class NumberSlider(QWidget):
         handle_size = max(12, round(16 * scale))
         handle_margin = max(4, round((handle_size - groove_height) / 2))
         handle_hover_color = QColor(ACCENT).darker(120).name()
-        self._slider.setStyleSheet(
+        self._slider.setStyleSheet(theme_stylesheet(
             f"""
             QSlider::groove:horizontal {{
                 height: {groove_height}px;
@@ -1007,7 +1006,7 @@ class NumberSlider(QWidget):
                 border: none;
             }}
             QSlider::sub-page:horizontal {{
-                background: {ACCENT};
+                background: #315E7D;
             }}
             QSlider::add-page:horizontal {{
                 background: #d8d8d8;
@@ -1015,7 +1014,7 @@ class NumberSlider(QWidget):
             QSlider::handle:horizontal {{
                 width: {handle_size}px;
                 margin: -{handle_margin}px 0px;
-                background: {ACCENT};
+                background: #315E7D;
                 border: none;
                 border-radius: {handle_size // 2}px;
             }}
@@ -1026,7 +1025,7 @@ class NumberSlider(QWidget):
                 background: #69C8D0;
             }}
             """
-        )
+        ))
         self._value_label.setFixedWidth(value_width)
         self._editor.setFixedWidth(value_width)
         self._editor.set_border_width(self._editor.BORDER_WIDTH * scale)

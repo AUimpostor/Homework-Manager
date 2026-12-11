@@ -102,14 +102,37 @@ DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\fluentDashboardPageAssignment",
 }
 
-def activate_window(title, timeout=2.0):
+def allow_foreground_window(process_id):
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+        user32.AllowSetForegroundWindow(process_id)
+
+
+def activate_window(title, timeout=2.0, *, raise_on_denied=False):
     if sys.platform != "win32":
         return False
 
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
     user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
     user32.FindWindowW.restype = ctypes.c_void_p
+
+    deadline = time.monotonic() + timeout
+    while True:
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd:
+            return activate_window_handle(hwnd, raise_on_denied=raise_on_denied)
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def activate_window_handle(hwnd, *, raise_on_denied=False):
+    if sys.platform != "win32" or not hwnd:
+        return False
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
     user32.IsIconic.argtypes = [ctypes.c_void_p]
     user32.IsIconic.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -127,16 +150,6 @@ def activate_window(title, timeout=2.0):
     user32.AttachThreadInput.restype = wintypes.BOOL
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
-    deadline = time.monotonic() + timeout
-    hwnd = None
-    while not hwnd:
-        hwnd = user32.FindWindowW(None, title)
-        if hwnd or time.monotonic() >= deadline:
-            break
-        time.sleep(0.1)
-    if not hwnd:
-        return False
-
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     else:
@@ -149,13 +162,28 @@ def activate_window(title, timeout=2.0):
     foreground = user32.GetForegroundWindow()
     foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
     current_thread = kernel32.GetCurrentThreadId()
-    if foreground_thread and foreground_thread != current_thread:
-        user32.AttachThreadInput(current_thread, foreground_thread, True)
+    if (
+        foreground_thread
+        and foreground_thread != current_thread
+        and user32.AttachThreadInput(current_thread, foreground_thread, True)
+    ):
         try:
-            user32.SetForegroundWindow(hwnd)
+            if user32.SetForegroundWindow(hwnd):
+                return True
         finally:
             user32.AttachThreadInput(current_thread, foreground_thread, False)
-    return True
+
+    if raise_on_denied:
+        # Windows 限制前台焦点时，仍把仪表盘移到普通窗口的最上层
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        flags = 0x0013  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        if user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, flags):
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, flags)
+    return False
 
 
 def enable_high_dpi():

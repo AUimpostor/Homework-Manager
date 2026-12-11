@@ -53,6 +53,7 @@ from config import (
 )
 from runtime import (
     activate_window,
+    allow_foreground_window,
     close_main_control_events,
     close_splash_event,
     component_running,
@@ -75,7 +76,12 @@ from runtime import (
     handle_export_location_notification,
 )
 from subscriptionService import load_settings, maybe_send_scheduled
-from appIdentity import APP_ID, register_app, register_uninstall_entry
+from appIdentity import (
+    APP_ID,
+    is_app_registered,
+    register_app,
+    register_uninstall_entry,
+)
 from assignment_schedule import schedule_is_active
 
 
@@ -253,6 +259,8 @@ def launch_component(component, extra_args=()):
     process = subprocess.Popen(
         command, cwd=str(APPLICATION_DIR), creationflags=creation_flags
     )
+    if component == "fluent_dashboard":
+        allow_foreground_window(process.pid)
     # 回收已退出的组件进程句柄，只保留仍在运行的对象。
     COMPONENT_PROCESSES[:] = [
         item for item in COMPONENT_PROCESSES if item.poll() is None
@@ -419,14 +427,22 @@ def _run_splash_window(spec, image_path, splash_event, process):
             )
         )
         root.update_idletasks()
-        root.deiconify()
-
         deadline = time.monotonic() + 8.0
-        while time.monotonic() < deadline:
-            if wait_for_splash_event(splash_event, 0.1):
-                break
-            if process.poll() is not None:
-                break
+
+        def check_dashboard_ready():
+            if (
+                wait_for_splash_event(splash_event, 0)
+                or process.poll() is not None
+                or time.monotonic() >= deadline
+            ):
+                root.quit()
+                return
+            root.after(16, check_dashboard_ready)
+
+        if not wait_for_splash_event(splash_event, 0) and process.poll() is None:
+            root.deiconify()
+            root.after(0, check_dashboard_ready)
+            root.mainloop()
     except (tk.TclError, OSError, RuntimeError):
         pass
     finally:
@@ -435,6 +451,8 @@ def _run_splash_window(spec, image_path, splash_event, process):
                 root.destroy()
             except tk.TclError:
                 pass
+            # 释放轮询回调对 Tk 的引用，让解释器在创建它的线程中回收
+            root = None
         close_splash_event(splash_event)
 
 
@@ -455,10 +473,17 @@ def open_fluent_dashboard_window(page=None):
         return
 
     splash_event = create_splash_event("fluent_dashboard")
-    process = launch_component(
-        "fluent_dashboard",
-        ["--splash-image", str(SPLASH_IMAGE_FILE)] + page_args,
-    )
+    if splash_event is None:
+        launch_component("fluent_dashboard", page_args)
+        return
+    try:
+        process = launch_component(
+            "fluent_dashboard",
+            ["--splash-image", str(SPLASH_IMAGE_FILE)] + page_args,
+        )
+    except OSError:
+        close_splash_event(splash_event)
+        raise
     threading.Thread(
         target=_run_splash_window,
         args=(spec, SPLASH_IMAGE_FILE, splash_event, process),
@@ -469,7 +494,7 @@ def open_fluent_dashboard_window(page=None):
 def open_assignment_edit_page():
     """打开现代仪表盘的“编辑作业”页面。"""
     if component_running("fluent_dashboard"):
-        activate_window("Homework Manager 现代仪表盘")
+        activate_window("Homework Manager 现代仪表盘", raise_on_denied=True)
         request_dashboard_page("assignment")
         return
     open_fluent_dashboard_window(page="assignment")
@@ -576,7 +601,7 @@ def load_open_action():
 def show_school_class_prompt():
     config_file = CONFIG_FILE if CONFIG_FILE.is_file() else RESOURCE_DIR / "config.json"
     config = load_config(config_file)
-    if str(config.get("school", "")).strip() and str(config.get("class", "")).strip():
+    if is_app_registered():
         return True, False
 
     root = tk.Tk()

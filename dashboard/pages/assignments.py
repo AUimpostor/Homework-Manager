@@ -101,7 +101,6 @@ class DashboardAssignmentPage(DashboardPage):
         self.search.setPlaceholderText("查找项目和功能")
         self.status = QLabel("更改会立即保存", self)
         self.status.hide()
-        self._refresh_assignment_views()
 
     @staticmethod
     def _load_assignments():

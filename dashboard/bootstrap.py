@@ -33,7 +33,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QWidget
 
 from config import load_config
-from dashboard.constants import ACCENT, MIN_DASHBOARD_WIDTH
+from dashboard.constants import MIN_DASHBOARD_WIDTH, WINDOW_TITLE
 from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.theme import ACCENT, DARK_MODE
@@ -42,6 +42,7 @@ from dashboard.window import FluentDashboard
 from runtime import (
     acquire_single_instance,
     activate_window,
+    activate_window_handle,
     close_shutdown_event,
     create_dashboard_page_event,
     create_shutdown_event,
@@ -243,9 +244,14 @@ def _size_and_center_window(window):
 
 
 def _focus_dashboard_window(window):
-    """把仪表盘提到前台；启动画面收起后需要显式接管前台"""
-    window.raise_()
-    window.activateWindow()
+    """让已显示的仪表盘接管前台"""
+    if not window.isVisible() or window.isActiveWindow():
+        return
+    if sys.platform == "win32":
+        activate_window_handle(int(window.winId()), raise_on_denied=True)
+    else:
+        window.raise_()
+        window.activateWindow()
 
 
 def _splash_image_from_args():
@@ -273,7 +279,7 @@ def _open_page_from_args():
 def main():
     enable_high_dpi()
     if not acquire_single_instance("fluent_dashboard"):
-        activate_window("Homework Manager 现代仪表盘")
+        activate_window(WINDOW_TITLE, raise_on_denied=True)
         return
 
     # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
@@ -338,6 +344,7 @@ def main():
         close_shutdown_event(page_event)
         return 0
     window.show()
+    _focus_dashboard_window(window)
     if splash is not None:
         # 主窗口的首次布局与重绘发生在 processEvents 内，先确认启动画面仍在上层，
         # 避免重绘期间露出主界面

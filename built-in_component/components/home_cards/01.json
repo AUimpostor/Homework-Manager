@@ -1,6 +1,6 @@
 {
   "page": "hwm:push/schedule",
   "title": "推送",
-  "description": "邮件订阅、钉钉接收群组、定时推送和邮件服务",
+  "description": "邮件、钉钉、定时推送",
   "glyph": "\uE724"
 }
