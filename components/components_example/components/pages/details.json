@@ -1,0 +1,51 @@
+{
+  "title": "数据设置",
+  "description": "编辑并保存组件私有数据",
+  "entries": [
+    {
+      "type": "title",
+      "label": "组件私有数据"
+    },
+    {
+      "type": "text",
+      "text": "修改内容后点击保存，数据会写入此组件专属的数据文件"
+    },
+    {
+      "type": "item",
+      "control_type": "text",
+      "data_key": "note",
+      "label": "示例备注",
+      "note": "最多可输入 200 个字符",
+      "max_length": 200
+    },
+    {
+      "type": "item",
+      "control_type": "number",
+      "data_key": "count",
+      "label": "示例数量",
+      "note": "请输入 0 到 100 之间的数值",
+      "minimum": 0,
+      "maximum": 100
+    },
+    {
+      "type": "item",
+      "control_type": "switch",
+      "data_key": "enabled",
+      "label": "启用示例选项"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "保存设置",
+          "style": "primary",
+          "action": "save_data"
+        },
+        {
+          "label": "返回示例首页",
+          "open_page": "components_example:home"
+        }
+      ]
+    }
+  ]
+}
