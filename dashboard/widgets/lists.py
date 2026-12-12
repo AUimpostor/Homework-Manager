@@ -18,13 +18,14 @@
 import time
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, QTimer, QVariantAnimation, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, QSize, QTimer, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -147,6 +148,27 @@ class DashboardListTitle(_TapOnlyActivation, MarkdownLabel):
         return super().event(event)
 
 
+class _CardLayout(QVBoxLayout):
+    """Keep the header fixed while the action area is clipped during expansion."""
+
+    def setGeometry(self, rect):
+        QLayout.setGeometry(self, rect)
+        if not self.count():
+            return
+        margins = self.contentsMargins()
+        x = rect.x() + margins.left()
+        y = rect.y() + margins.top()
+        width = max(0, rect.width() - margins.left() - margins.right())
+        header = self.itemAt(0)
+        header_height = max(header.sizeHint().height(), header.minimumSize().height())
+        header.setGeometry(QRect(x, y, width, header_height))
+        if self.count() > 1:
+            action = self.itemAt(1)
+            widget = action.widget()
+            if widget is not None and not widget.isHidden():
+                action.setGeometry(QRect(x, y + header_height, width, widget.maximumHeight()))
+
+
 class DashboardListCard(_TapOnlyActivation, QWidget):
     """整张名片可点击；内部按钮会自行接收鼠标事件，不会触发名片点击"""
 
@@ -238,7 +260,7 @@ class DashboardSchemaList(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
         self.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
         self.apply_scale(getattr(self.window(), "_scale", 1.0))
         self.set_data(self._data)
@@ -625,11 +647,12 @@ class DashboardSchemaList(QWidget):
         spec = self.schema
         item_spec = spec.get("item", {})
         host = DashboardListCard(tap_only=add_entry)
+        host.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         host.setProperty("rowIndex", index)
         host.setObjectName("dashboardSchemaListCard")
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         host.setProperty("selected", False)
-        host_layout = QVBoxLayout(host)
+        host_layout = _CardLayout(host)
         host_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -684,7 +707,7 @@ class DashboardSchemaList(QWidget):
         if not add_entry and actions:
             action_host = _ActionFlowHost(host, header_layout.spacing())
             action_layout = action_host.flow
-            text_offset = (icon.width() if icon else 0) + header_layout.spacing()
+            text_offset = (icon.width() + header_layout.spacing()) if icon else 0
             action_layout.setContentsMargins(text_offset, text_gap * 3, 0, 0)
             action_layout.setSpacing(header_layout.spacing())
             for action in actions:
