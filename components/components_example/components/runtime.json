@@ -1,4 +1,0 @@
-{
-  "program": "python.exe",
-  "args": [{"resource": "scripts/worker.py"}]
-}

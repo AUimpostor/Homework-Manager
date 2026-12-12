@@ -1,9 +1,0 @@
-{
-  "title": "浮窗操作说明",
-  "entries": [
-    {"type": "text", "text": "返回后可以继续编辑并保存刚才填写的备注"},
-    {"type": "actions", "buttons": [
-      {"label": "返回上一级浮窗", "action": "close_popup"}
-    ]}
-  ]
-}
