@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QSizePolicy,
@@ -31,9 +30,11 @@ from PySide6.QtWidgets import (
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.widgets.painting import _font_glyph_icon, _paint_pixel_border
+from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
+from inline_markdown import inline_tooltip
 
 
-class SearchLineEdit(QLineEdit):
+class SearchLineEdit(MarkdownLineEdit):
     BORDER_WIDTH = 2
     MAX_WIDTH = 520
 
@@ -113,6 +114,7 @@ class GlobalSearchPopup(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.setMouseTracking(True)
+        self.setItemDelegate(MarkdownItemDelegate(self))
         self.itemClicked.connect(self._activate_item)
         self.itemActivated.connect(self._activate_item)
         self._source = None
@@ -182,7 +184,7 @@ class GlobalSearchPopup(QListWidget):
                 entry["title"],
             )
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setToolTip(entry["description"])
+            item.setToolTip(inline_tooltip(entry["description"]))
             item.setSizeHint(QSize(source.width(), self._row_height))
             self.addItem(item)
         if not entries:

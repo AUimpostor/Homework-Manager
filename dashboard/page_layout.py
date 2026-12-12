@@ -1,25 +1,24 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -27,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownLabel
+from inline_markdown import inline_tooltip
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.inputs import DashboardColorButton
@@ -72,11 +73,11 @@ def build_standard_dashboard_page(page, categories):
     header_layout = QVBoxLayout(page.category_header)
     header_layout.setContentsMargins(0, 0, 0, 0)
     header_layout.setSpacing(0)
-    page.category_title = QLabel()
+    page.category_title = MarkdownLabel()
     page.category_title.setObjectName("settingsPageTitle")
     page._align_label(page.category_title)
     header_layout.addWidget(page.category_title)
-    page.category_description = QLabel()
+    page.category_description = MarkdownLabel()
     page.category_description.setObjectName("settingsPageDescription")
     page._align_label(page.category_description)
     page.category_description.setWordWrap(True)
@@ -170,8 +171,8 @@ def build_standard_dashboard_page(page, categories):
     return layout, right, right_layout
 
 
-def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_right):
-    """返回双栏标准中侧边栏和页面标题的统一外观"""
+def standard_dashboard_list_style(scale):
+    """返回页面和顶层浮窗共用的列表卡片外观"""
     return f"""
         QWidget#dashboardSchemaListCard {{
             background: transparent;
@@ -193,6 +194,12 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             color: #8a8f98;
             padding: {max(12, round(16 * scale))}px 0px;
         }}
+    """
+
+
+def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_right):
+    """返回双栏标准中侧边栏和页面标题的统一外观"""
+    return standard_dashboard_list_style(scale) + f"""
         QWidget#settingsPage {{
             background: #315E7D;
             font-family: "Segoe UI", "Microsoft YaHei UI";
@@ -217,7 +224,7 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             color: #25252a;
             background: transparent;
             border: none;
-            border-left: {round(3 * scale)}px solid transparent;
+            border-left: {round(4 * scale)}px solid transparent;
             min-height: {round(48 * scale)}px;
             padding-left: {round(14 * scale)}px;
             font-size: {max(10, round(16 * scale))}px;
@@ -310,7 +317,7 @@ def build_standard_dashboard_footer(page, entries):
     for spec in entries:
         kind = spec["type"]
         if kind == "text":
-            widget = QLabel(str(spec.get("text", "")), footer)
+            widget = MarkdownLabel(str(spec.get("text", "")), footer)
             widget.setObjectName("settingsStatus")
             scale = getattr(page, "_scale", 1.0)
             widget.setContentsMargins(round(10 * scale), 0, 0, 0)
@@ -331,7 +338,7 @@ def build_standard_dashboard_footer(page, entries):
                 widget.setObjectName(spec["object_name"])
             if spec.get("accessible_name"):
                 widget.setAccessibleName(spec["accessible_name"])
-                widget.setToolTip(spec["accessible_name"])
+                widget.setToolTip(inline_tooltip(spec["accessible_name"]))
             widget.setEnabled(spec.get("enabled", True))
             connect_dashboard_action(widget, spec, page)
             components.buttons.append(widget)

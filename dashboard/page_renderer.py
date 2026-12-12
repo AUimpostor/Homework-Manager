@@ -1,3 +1,20 @@
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# Homework Manager is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
+
 """Render declarative settings and dashboard page content."""
 
 import html
@@ -5,6 +22,10 @@ import html
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+
+from dashboard.widgets.text import MarkdownLabel
+from dashboard.widgets.inputs import SettingsSwitch
 
 
 class DashboardComponents:
@@ -70,7 +91,7 @@ def build_page_content(
     def note_label(note):
         if note is None or str(note).strip() == "":
             return None
-        label = QLabel(str(note))
+        label = MarkdownLabel(str(note))
         label.setObjectName("settingsRowDescription")
         label.setWordWrap(True)
         label.setIndent(0)
@@ -137,7 +158,7 @@ def build_page_content(
         text_layout = QVBoxLayout(text_host)
         text_layout.setContentsMargins(0, 0, 0, 0)
         text_layout.setSpacing(max(3, round(6 * scale)))
-        name = QLabel(str(spec.get("label", "")))
+        name = MarkdownLabel(str(spec.get("label", "")))
         name.setObjectName("settingsRowLabel")
         text_layout.addWidget(name)
         note = note_label(spec.get("note"))
@@ -166,10 +187,9 @@ def build_page_content(
         vertical = QVBoxLayout(host)
         vertical.setContentsMargins(0, 0, 0, round(10 * scale))
         vertical.setSpacing(0)
-        label = QLabel(str(spec.get("text", "")))
+        label = MarkdownLabel(str(spec.get("text", "")))
         label.setObjectName("settingsPageDescription")
         label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
         vertical.addWidget(label)
         for link_spec in spec.get("links", []):
             add_link(vertical, link_spec)
@@ -182,7 +202,7 @@ def build_page_content(
     def add_checkbox(layout, spec):
         checkbox = spec.get("control")
         if not isinstance(checkbox, QCheckBox):
-            checkbox = QCheckBox(str(spec.get("label", "")))
+            checkbox = SettingsSwitch(str(spec.get("label", "")), show_state_text=False)
             checkbox.setChecked(bool(spec.get("checked", False)))
             checkbox.setObjectName(spec.get("object_name", "settingsControl"))
         apply_scale = getattr(checkbox, "apply_scale", None)
@@ -226,7 +246,7 @@ def build_page_content(
             vertical = QVBoxLayout(host)
             vertical.setContentsMargins(0, 0, 0, 0)
             vertical.setSpacing(0)
-            label = QLabel(str(spec.get("label", spec.get("text", ""))))
+            label = MarkdownLabel(str(spec.get("label", spec.get("text", ""))))
             label.setObjectName("settingsSectionTitle")
             label.setIndent(0)
             label.setMargin(0)

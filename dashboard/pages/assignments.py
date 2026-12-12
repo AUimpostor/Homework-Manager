@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 from datetime import datetime
@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -40,6 +39,7 @@ from config import (
     save_assignment_data,
     save_config,
 )
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import (
     ACCENT,
@@ -71,6 +71,7 @@ class DashboardAssignmentPage(DashboardPage):
     def __init__(self, dashboard):
         self.assignments = self._load_assignments()
         self._assignment_lists = {}
+        self._assignment_cards_scale = 1.0
         self._assignment_subjects = list(DEFAULT_SUBJECTS)
         for subject in self.assignments:
             if subject not in self._assignment_subjects:
@@ -99,7 +100,7 @@ class DashboardAssignmentPage(DashboardPage):
         super().__init__(dashboard)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self.search.setPlaceholderText("查找项目和功能")
-        self.status = QLabel("更改会立即保存", self)
+        self.status = MarkdownLabel("更改会立即保存", self)
         self.status.hide()
 
     @staticmethod
@@ -223,20 +224,28 @@ class DashboardAssignmentPage(DashboardPage):
                 details.append("由计划控制")
             record = dict(assignment)
             record["_dashboard_key"] = index
-            record["_dashboard_status"] = " · ".join(details)
+            record["_dashboard_status"] = " ".join(details)
             data.append(record)
         return data
 
-    def _refresh_assignment_views(self):
+    def _refresh_assignment_views(self, subjects=None):
+        subjects = None if subjects is None else set(subjects)
+        card_data = {}
         for key, assignment_list in self._assignment_lists.items():
             _category_index, subject = key
-            assignment_list.set_data(self._assignment_card_data(subject))
+            if subjects is not None and subject not in subjects:
+                continue
+            if subject not in card_data:
+                card_data[subject] = self._assignment_card_data(subject)
+            assignment_list.set_data(card_data[subject])
         self._refresh_category_stack_height()
 
     def apply_scale(self, scale):
         super().apply_scale(scale)
-        for assignment_list in self._assignment_lists.values():
-            assignment_list.refresh()
+        if scale != self._assignment_cards_scale:
+            for assignment_list in self._assignment_lists.values():
+                assignment_list.refresh()
+            self._assignment_cards_scale = scale
 
     def _show_remove_assignment_menu(self, button, subject, index):
         self.dashboard.show_confirmation_menu(
@@ -275,19 +284,19 @@ class DashboardAssignmentPage(DashboardPage):
         entry["hide"] = not entry.get("hide", False)
         entry["date_modified"] = datetime.now().isoformat(timespec="seconds")
         if self._persist_assignments():
-            self._refresh_assignment_views()
+            self._refresh_assignment_views({subject})
 
     def _remove_assignment(self, subject, index):
         del self.assignments[subject][index]
         if self._persist_assignments():
-            self._refresh_assignment_views()
+            self._refresh_assignment_views({subject})
 
     def _copy_assignment(self, subject, index):
         duplicate = copy.deepcopy(self.assignments[subject][index])
         duplicate["date_modified"] = datetime.now().isoformat(timespec="seconds")
         self.assignments[subject].insert(index + 1, duplicate)
         if self._persist_assignments():
-            self._refresh_assignment_views()
+            self._refresh_assignment_views({subject})
 
     def _move_assignment(self, subject, index):
         targets = [key for key in self._assignment_subjects if key != subject]
@@ -296,7 +305,7 @@ class DashboardAssignmentPage(DashboardPage):
             return
         content = QWidget()
         form = QVBoxLayout(content)
-        label = QLabel("移动到科目")
+        label = MarkdownLabel("移动到科目")
         label.setObjectName("settingsRowLabel")
         form.addWidget(label)
         selector = SettingsComboBox()
@@ -326,7 +335,7 @@ class DashboardAssignmentPage(DashboardPage):
             moved["date_modified"] = datetime.now().isoformat(timespec="seconds")
             self.assignments.setdefault(target, []).append(moved)
             if self._persist_assignments():
-                self._refresh_assignment_views()
+                self._refresh_assignment_views({subject, target})
 
         confirm.clicked.connect(commit)
         self.dashboard.show_top_level_popup("移动作业", custom_content=content)
@@ -336,7 +345,7 @@ class DashboardAssignmentPage(DashboardPage):
         original = dict(self.assignments[subject][index]) if editing else {}
         content = QWidget()
         form = QVBoxLayout(content)
-        assignment_label = QLabel("作业内容")
+        assignment_label = MarkdownLabel("作业内容")
         assignment_label.setObjectName("settingsRowLabel")
         form.addWidget(assignment_label)
 
@@ -399,13 +408,14 @@ class DashboardAssignmentPage(DashboardPage):
             initial = initial or {}
             page = QWidget()
             page_layout = QVBoxLayout(page)
-            name_label = QLabel("显示名称")
+            name_label = MarkdownLabel("显示名称")
             name_label.setObjectName("settingsRowLabel")
             page_layout.addWidget(name_label)
             name_input = SettingsLineEdit(initial.get("display_name", ""))
             name_input.apply_scale(self._scale)
+            name_input.setMaxLength(20)
             page_layout.addWidget(name_input)
-            content_label = QLabel("内容")
+            content_label = MarkdownLabel("内容")
             content_label.setObjectName("settingsRowLabel")
             page_layout.addWidget(content_label)
             content_input = LongTextEdit(initial.get("content", ""))
@@ -428,6 +438,12 @@ class DashboardAssignmentPage(DashboardPage):
                 if not display_name:
                     self.dashboard.show_message_popup(
                         "输入无效", "显示名称不能为空"
+                    )
+                    name_input.setFocus()
+                    return
+                if len(display_name) > 20:
+                    self.dashboard.show_message_popup(
+                        "输入无效", "显示名称最多 20 个字符"
                     )
                     name_input.setFocus()
                     return
@@ -555,18 +571,53 @@ class DashboardAssignmentPage(DashboardPage):
         hide = SettingsSwitch("隐藏", show_state_text=False)
         hide.apply_scale(self._scale)
         hide.setChecked(original.get("hide", False))
-        ignore_prefix = SettingsSwitch("忽略前缀", show_state_text=False)
-        ignore_prefix.apply_scale(self._scale)
-        ignore_prefix.setChecked(original.get("ignore_prefix", False))
-        ignore_suffix = SettingsSwitch("忽略后缀", show_state_text=False)
-        ignore_suffix.apply_scale(self._scale)
-        ignore_suffix.setChecked(original.get("ignore_suffix", False))
+        ignore_prefix_value = bool(original.get("ignore_prefix", False))
+        ignore_suffix_value = bool(original.get("ignore_suffix", False))
         secondary = SettingsSwitch("次要作业", show_state_text=False)
         secondary.apply_scale(self._scale)
         secondary.setChecked(original.get("secondary", False))
-        for control in (hide, ignore_prefix, ignore_suffix, secondary):
-            properties.addWidget(control)
+        properties.addWidget(hide)
+        properties.addSpacing(round(20 * self._scale))
+        properties.addWidget(secondary)
+        properties.addStretch(1)
+
+        advanced_options = DashboardColorButton("拓展选项")
+        advanced_options.apply_scale(self._scale)
+        properties.addWidget(advanced_options, 0, Qt.AlignmentFlag.AlignRight)
         form.addLayout(properties)
+
+        def open_advanced_options():
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            prefix_control = SettingsSwitch(
+                "忽略前缀", show_state_text=False
+            )
+            prefix_control.apply_scale(self._scale)
+            prefix_control.setChecked(ignore_prefix_value)
+            prefix_control.toggled.connect(
+                lambda checked: state.update(ignore_prefix=checked)
+            )
+            suffix_control = SettingsSwitch(
+                "忽略后缀", show_state_text=False
+            )
+            suffix_control.apply_scale(self._scale)
+            suffix_control.setChecked(ignore_suffix_value)
+            suffix_control.toggled.connect(
+                lambda checked: state.update(ignore_suffix=checked)
+            )
+            layout.addWidget(prefix_control)
+            layout.addWidget(suffix_control)
+            layout.addStretch(1)
+            self.dashboard.show_top_level_popup(
+                ("更改作业" if editing else "添加作业") + " - 拓展选项",
+                custom_content=page,
+            )
+
+        state = {
+            "ignore_prefix": ignore_prefix_value,
+            "ignore_suffix": ignore_suffix_value,
+        }
+        advanced_options.clicked.connect(open_advanced_options)
 
         schedule_box = QGroupBox("计划")
         schedule_layout = self._new_form_layout()
@@ -590,56 +641,18 @@ class DashboardAssignmentPage(DashboardPage):
         weekday_layout = QHBoxLayout(weekday_host)
         weekday_layout.setContentsMargins(0, 0, 0, 0)
         weekday_checks = {}
-        weekday_label = self._add_form_row(
-            schedule_layout, "星期", weekday_host
-        )
+        schedule_layout.addRow(weekday_host)
         selected_days = set(
             current_schedule.get("weekdays", [])
             if current_schedule and current_schedule.get("type") == "weekly"
             else []
         )
         for name, day in WEEKDAYS:
-            check = SettingsSwitch(
-                name, show_state_text=False, compact=True
-            )
+            check = SettingsSwitch(name, show_state_text=False)
             check.apply_scale(self._scale)
             check.setChecked(day in selected_days)
             weekday_checks[day] = check
             weekday_layout.addWidget(check)
-        all_day = SettingsSwitch("全天", show_state_text=False)
-        all_day.apply_scale(self._scale)
-        all_day.setChecked(
-            current_schedule.get("all_day", True)
-            if current_schedule and current_schedule.get("type") == "weekly"
-            else True
-        )
-        schedule_layout.addRow("", all_day)
-        start_time = SettingsLineEdit(
-            current_schedule.get("start_time", "08:00")
-            if current_schedule and current_schedule.get("type") == "weekly"
-            else "08:00"
-        )
-        end_time = SettingsLineEdit(
-            current_schedule.get("end_time", "17:00")
-            if current_schedule and current_schedule.get("type") == "weekly"
-            else "17:00"
-        )
-        for field in (start_time, end_time):
-            field.apply_scale(self._scale)
-            field.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-            )
-            field.setMinimumWidth(0)
-        weekly_times = QWidget()
-        weekly_times_layout = QHBoxLayout(weekly_times)
-        weekly_times_layout.setContentsMargins(0, 0, 0, 0)
-        weekly_times_layout.addWidget(QLabel("开始"))
-        weekly_times_layout.addWidget(start_time)
-        weekly_times_layout.addWidget(QLabel("结束"))
-        weekly_times_layout.addWidget(end_time)
-        weekly_times_label = self._add_form_row(
-            schedule_layout, "时间（HH:MM）", weekly_times
-        )
         range_start = SettingsLineEdit(
             current_schedule.get("start", "").replace("T", " ")
             if current_schedule and current_schedule.get("type") == "date_time"
@@ -657,26 +670,20 @@ class DashboardAssignmentPage(DashboardPage):
             )
             field.setMinimumWidth(0)
         range_start_label = self._add_form_row(
-            schedule_layout, "开始日期（可留空）", range_start
+            schedule_layout, "起始时间", range_start
         )
         range_end_label = self._add_form_row(
-            schedule_layout, "结束日期（可留空）", range_end
+            schedule_layout, "结束时间", range_end
         )
         form.addWidget(schedule_box)
 
-        date_format_hint = QLabel("日期格式：YYYY-MM-DD HH:MM")
+        date_format_hint = MarkdownLabel("必要格式：YYYY-MM-DD HH:MM")
 
         def update_schedule_controls():
             kind = schedule_type.currentData()
             is_weekly = kind == "weekly"
             is_date_time = kind == "date_time"
             weekday_host.setVisible(is_weekly)
-            weekday_label.setVisible(is_weekly)
-            all_day.setVisible(is_weekly)
-            weekly_times.setVisible(is_weekly)
-            weekly_times_label.setVisible(is_weekly)
-            start_time.setEnabled(is_weekly and not all_day.isChecked())
-            end_time.setEnabled(is_weekly and not all_day.isChecked())
             range_start.setVisible(is_date_time)
             range_start_label.setVisible(is_date_time)
             range_end.setVisible(is_date_time)
@@ -685,7 +692,6 @@ class DashboardAssignmentPage(DashboardPage):
             hide.setEnabled(kind == "none")
 
         schedule_type.currentIndexChanged.connect(update_schedule_controls)
-        all_day.toggled.connect(update_schedule_controls)
         update_schedule_controls()
         form.addWidget(date_format_hint)
         buttons = QHBoxLayout()
@@ -719,9 +725,7 @@ class DashboardAssignmentPage(DashboardPage):
                             day for day, control in weekday_checks.items()
                             if control.isChecked()
                         ],
-                        "all_day": all_day.isChecked(),
-                        "start_time": start_time.text().strip(),
-                        "end_time": end_time.text().strip(),
+                        "all_day": True,
                     })
                 elif kind == "date_time":
                     values = {}
@@ -747,8 +751,8 @@ class DashboardAssignmentPage(DashboardPage):
                     not schedule_is_active(schedule)
                     if schedule is not None else hide.isChecked()
                 ),
-                "ignore_prefix": ignore_prefix.isChecked(),
-                "ignore_suffix": ignore_suffix.isChecked(),
+                "ignore_prefix": state["ignore_prefix"],
+                "ignore_suffix": state["ignore_suffix"],
                 "secondary": secondary.isChecked(),
                 "date_modified": now,
             })
@@ -761,7 +765,7 @@ class DashboardAssignmentPage(DashboardPage):
             else:
                 self.assignments.setdefault(subject, []).append(changed)
             if self._persist_assignments():
-                self._refresh_assignment_views()
+                self._refresh_assignment_views({subject})
                 self.dashboard.close_popup_page()
 
         save.clicked.connect(commit)

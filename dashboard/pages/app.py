@@ -1,33 +1,36 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from datetime import datetime
 import html
 import json
+import shutil
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from appInfo import APP_VERSION
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.theme import theme_stylesheet
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content, build_standard_dashboard_footer
@@ -125,9 +128,9 @@ class DashboardAppPage(DashboardPage):
                     "callback": lambda *_args: self._show_component_details(),
                 }]},
             }, "data": [{"name": builtin["name"], "detail": builtin["description"]}]},
-            {"type": "title", "label": "第三方组件",
-             "note": "将 ZIP 或含 pack.json 的组件文件夹放入组件目录，启停将在重新打开仪表盘后生效"},
+            {"type": "title", "label": "第三方组件"},
             {"type": "actions", "buttons": [
+                {"label": "添加组件", "callback": self._add_component},
                 {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
                 {"label": "重新扫描", "callback": self._refresh_components},
             ]},
@@ -142,6 +145,62 @@ class DashboardAppPage(DashboardPage):
         self._refresh_components()
         return page
 
+    def _add_component(self):
+        self.dashboard.show_top_level_popup("添加组件", entries=[
+            {"type": "text", "text": "选择 ZIP 组件包或含 pack.json 的组件文件夹"},
+            {"type": "actions", "buttons": [
+                {"label": "选择 ZIP 文件", "callback": self._add_component_archive},
+                {"label": "选择文件夹", "callback": self._add_component_folder},
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+            ]},
+        ])
+
+    def _add_component_archive(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self.dashboard,
+            "选择组件 ZIP 文件",
+            "",
+            "组件 ZIP 包 (*.zip)",
+        )
+        if not path:
+            return
+        source = Path(path)
+        try:
+            destination_directory = self.dashboard._component_directory
+            destination_directory.mkdir(parents=True, exist_ok=True)
+            destination = destination_directory / source.name
+            if destination.exists():
+                raise FileExistsError("组件目录中已存在同名文件")
+            shutil.copy2(source, destination)
+        except OSError as error:
+            self.dashboard.show_message_popup("添加组件失败", str(error))
+            return
+        self.dashboard.close_popup_page()
+        self._refresh_components()
+
+    def _add_component_folder(self):
+        path = QFileDialog.getExistingDirectory(
+            self.dashboard,
+            "选择含 pack.json 的组件文件夹",
+        )
+        if not path:
+            return
+        source = Path(path)
+        try:
+            if not (source / "pack.json").is_file():
+                raise ValueError("所选文件夹中没有 pack.json")
+            destination_directory = self.dashboard._component_directory
+            destination_directory.mkdir(parents=True, exist_ok=True)
+            destination = destination_directory / source.name
+            if destination.exists():
+                raise FileExistsError("组件目录中已存在同名文件夹")
+            shutil.copytree(source, destination, symlinks=True)
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("添加组件失败", str(error))
+            return
+        self.dashboard.close_popup_page()
+        self._refresh_components()
+
     def _refresh_components(self):
         self._components_list = None
         content = self._third_party_layout
@@ -152,18 +211,6 @@ class DashboardAppPage(DashboardPage):
                 item.widget().deleteLater()
         dashboard = self.dashboard
         packages, enabled, error = dashboard.scan_component_packages()
-        def package_card(name, detail, icon="\uE74C", actions=(), data=None):
-            schema = {
-                "item": {"title": "name", "subtitle": "detail"},
-                "icon": icon,
-            }
-            if actions:
-                schema["expandable"] = {"actions": list(actions)}
-            return {
-                "type": "list", "schema": schema,
-                "data": data if data is not None else [{"name": name, "detail": detail}],
-            }
-
         entries = []
         if error:
             entries.append({"type": "text", "text": error})
@@ -183,9 +230,14 @@ class DashboardAppPage(DashboardPage):
             ]
             if package.error:
                 detail = package.error.replace("<", "‹").replace(">", "›")
-                entries.append(package_card(
-                    package.filename, f"无法加载：{detail}", actions=actions,
-                ))
+                if "不支持" in package.error or "无法识别" in package.error:
+                    status = "包含当前版本不支持的内容"
+                else:
+                    status = "组件包校验失败"
+                component_records.append({
+                    "name": package.filename, "detail": f"{status}：{detail}",
+                    "icon": "\uE74C", "actions": actions,
+                })
                 continue
             selected = package.id in enabled
             active = package.id in dashboard._active_component_ids
@@ -198,7 +250,8 @@ class DashboardAppPage(DashboardPage):
             description = package.description
             if package.version:
                 description += f" ({package.version})"
-            record = {"name": title, "detail": description, "enabled": selected}
+            record = {"name": title, "detail": description, "enabled": selected,
+                      "icon": package.icon or "\uE74C", "actions": actions}
             component_records.append(record)
             if not error:
                 actions.insert(0, {
@@ -208,13 +261,19 @@ class DashboardAppPage(DashboardPage):
                     "callback": lambda current, _index, key=package.id:
                         self._toggle_component_enabled(key, current),
                 })
-            entries.append(package_card(
-                package.name, description, package.icon or "\uE74C", actions,
-                data=[record],
-            ))
+        if component_records:
+            entries.append({
+                "type": "list",
+                "schema": {
+                    "item": {"title": "name", "subtitle": "detail"},
+                    "icon": lambda record: record["icon"],
+                    "expandable": {"actions": lambda record: record["actions"]},
+                },
+                "data": component_records,
+            })
         build_page_content(content, entries, self)
         lists = [entry["widget"] for entry in entries if entry.get("type") == "list"]
-        self._components_list = lists[-len(component_records):] if component_records else []
+        self._components_list = lists
         self._component_records = {
             record["name"]: record for record in component_records
         }
@@ -328,9 +387,12 @@ class DashboardAppPage(DashboardPage):
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
+            control.blockSignals(True)
             control.setChecked(
                 self.dashboard._component_permission_granted(package, permission)
             )
+            control.blockSignals(False)
+            control.sync_checked_visual()
             control.toggled.connect(
                 lambda checked, item=package, key=permission, widget=control:
                     self._request_component_permission(item, key, checked, widget)
@@ -355,13 +417,7 @@ class DashboardAppPage(DashboardPage):
             dashboard.show_top_level_popup("管理权限", entries=entries)
 
     def _request_component_permission(self, package, permission, allowed, control):
-        warnings = {
-            "open_file": ("打开文件或运行应用程序", "组件可以打开文件并运行外部程序"),
-            "cmd": ("运行组件包内的 CMD 脚本", "组件可以运行其包内的 CMD 脚本"),
-            "powershell": ("运行组件包内的 PowerShell 脚本", "组件可以运行其包内的 PowerShell 脚本"),
-            "worker": ("启动组件进程并通过 JSON 消息交互", "组件可以启动持续运行的后台进程"),
-            "admin": ("以管理员权限运行程序或脚本", "组件获得其他所需权限后，可以请求以管理员身份运行程序或脚本"),
-        }
+        warnings = SENSITIVE_COMPONENT_PERMISSIONS
         if not allowed or permission not in warnings:
             self._set_component_permission(package, permission, allowed, control)
             return
@@ -379,13 +435,13 @@ class DashboardAppPage(DashboardPage):
                 control.sync_checked_visual()
                 self.dashboard.close_popup_page()
 
-        self.dashboard.show_top_level_popup("确认启用敏感权限", entries=[
+        self.dashboard.show_top_level_popup("授权敏感权限", entries=[
             {"type": "text", "text": f"{package.name}（{package.id}）会被启用权限：{label}"},
             {"type": "text", "text": explanation},
             {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再启用！"},
             {"type": "actions", "buttons": [
-                {"label": "启用", "callback": confirm, "color": ACCENT},
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "启用", "callback": confirm},
+                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
             ]},
         ])
 
@@ -475,8 +531,7 @@ class DashboardAppPage(DashboardPage):
         if package.version:
             detail += f" ({package.version})"
         record["detail"] = detail
-        # Refresh this package's one-card list so both its subtitle and action label
-        # are rebuilt from the updated record without rebuilding the component page.
+        # Refresh the list so the updated subtitle and action label are rebuilt.
         for widget in self._components_list:
             if record in widget._data:
                 widget.refresh()
@@ -644,7 +699,7 @@ class DashboardAppPage(DashboardPage):
         layout = self._clear_host(host)
         if layout is None:
             return
-        label = QLabel(str(text))
+        label = MarkdownLabel(str(text))
         label.setObjectName("settingsRowDescription")
         label.setWordWrap(True)
         DashboardPage._align_label(label)
@@ -674,12 +729,12 @@ class DashboardAppPage(DashboardPage):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(max(4, round(8 * scale)))
-        title = QLabel(name)
+        title = MarkdownLabel(name)
         title.setObjectName("settingsRowLabel")
         title.setWordWrap(True)
         header.addWidget(title, 1)
         if prerelease:
-            badge = QLabel("预发布")
+            badge = MarkdownLabel("预发布")
             badge.setObjectName("appReleaseBadge")
             header.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
         card_layout.addLayout(header)
@@ -692,17 +747,16 @@ class DashboardAppPage(DashboardPage):
         )
         if published:
             meta_parts.append("{} 发布".format(published))
-        meta = QLabel(" · ".join(meta_parts) if meta_parts else "版本信息未知")
+        meta = MarkdownLabel(" ".join(meta_parts) if meta_parts else "版本信息未知")
         meta.setObjectName("settingsRowDescription")
         card_layout.addWidget(meta)
 
         body = str(release.get("body") or "").strip()
         if len(body) > self.MAX_RELEASE_NOTES:
             body = body[: self.MAX_RELEASE_NOTES].rstrip() + "…"
-        notes = QLabel(body or "该版本没有提供更新说明")
+        notes = MarkdownLabel(body or "该版本没有提供更新说明")
         notes.setObjectName("appReleaseNotes")
         notes.setWordWrap(True)
-        notes.setTextFormat(Qt.TextFormat.PlainText)
         notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card_layout.addWidget(notes)
 

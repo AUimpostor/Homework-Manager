@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import (
     Property,
@@ -32,8 +32,6 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
-    QMenu,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -41,9 +39,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
-from dashboard.page_layout import build_page_content
+from dashboard.page_layout import build_page_content, standard_dashboard_list_style
 from dashboard.widgets.inputs import LongTextEdit
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
@@ -134,7 +133,7 @@ class PopupBackButton(CaptionButton):
         painter.end()
 
 
-class AnimatedActionMenu(QMenu):
+class AnimatedActionMenu(MarkdownMenu):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._popup_animation = QPropertyAnimation(self, b"geometry", self)
@@ -204,7 +203,7 @@ class DashboardPopupLayer(QWidget):
         self.stack.setObjectName("dashboardPopupStack")
         panel_layout.addWidget(self.stack, 1)
         self.setStyleSheet(theme_stylesheet(
-            f"""
+            standard_dashboard_list_style(scale) + f"""
             QWidget#dashboardPopupPanel {{
                 background: #ffffff;
                 border: 1px solid #a0a0a0;
@@ -255,6 +254,7 @@ class DashboardPopupLayer(QWidget):
                 font-size: {max(15, round(21 * scale))}px;
             }}
             QLabel#settingsRowLabel {{
+                color: #28262b;
                 font-size: {max(10, round(15 * scale))}px;
             }}
             QLabel#settingsPageDescription {{
@@ -338,13 +338,13 @@ class DashboardPopupLayer(QWidget):
             round(8 * self._scale),
         )
         header_layout.setSpacing(round(6 * self._scale))
-        title_label = QLabel(title, header)
+        title_label = MarkdownLabel(title, header)
         title_label.setObjectName("dashboardPopupPageTitle")
         title_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         header_layout.addWidget(title_label)
-        description_label = QLabel(description, header)
+        description_label = MarkdownLabel(description, header)
         description_label.setObjectName("dashboardPopupPageDescription")
         description_label.setWordWrap(True)
         description_label.setVisible(bool(description))

@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
 import json
@@ -25,6 +25,8 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
+
+from inline_markdown import inline_layout as assignment_layout
 
 from runtime import (
     close_config_reload_event,
@@ -448,16 +450,18 @@ class AssignmentDisplay(QWidget):
                     )
                     painter.setFont(font)
                     painter.setPen(color)
+                    layout, line = assignment_layout(text, font)
                     text_baseline = cursor + 4 + metrics.ascent()
                     if assignment_is_left:
                         text_x = 1
                     else:
-                        text_x = width - 1 - metrics.horizontalAdvance(text)
+                        text_x = width - 1 - (line.horizontalAdvance() if line.isValid() else 0)
                     assignment_positions[assignment_key] = (
                         text_x, text_baseline, text, font, color
                     )
                     if assignment_key not in self._transition_suppressed:
-                        painter.drawText(QPointF(text_x, text_baseline), text)
+                        if line.isValid():
+                            layout.draw(painter, QPointF(text_x, text_baseline - line.ascent()))
                     cursor += 4 + int(round(metrics.height()))
                 y = cursor + spacing
 
@@ -733,18 +737,17 @@ class AssignmentDisplay(QWidget):
                 if leaving:
                     italic_font = QFont(font)
                     italic_font.setItalic(True)
-                    painter.setFont(italic_font)
+                    layout, line = assignment_layout(text, italic_font)
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    painter.drawText(QPointF(0.0, 0.0), text)
+                    if line.isValid():
+                        layout.draw(painter, QPointF(0.0, -line.ascent()))
                 else:
-                    painter.setFont(font)
+                    layout, line = assignment_layout(text, font)
                     slide_offset = (1.0 - eased) * 18
-                    painter.drawText(
-                        QPointF(x, baseline - self.offset + slide_offset),
-                        text,
-                    )
+                    if line.isValid():
+                        layout.draw(painter, QPointF(x, baseline - self.offset + slide_offset - line.ascent()))
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"

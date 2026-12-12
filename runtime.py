@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import base64
 import ctypes
@@ -135,6 +135,8 @@ def activate_window_handle(hwnd, *, raise_on_denied=False):
     kernel32 = ctypes.windll.kernel32
     user32.IsIconic.argtypes = [ctypes.c_void_p]
     user32.IsIconic.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user32.IsWindowVisible.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
     user32.ShowWindow.restype = wintypes.BOOL
     user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
@@ -152,38 +154,45 @@ def activate_window_handle(hwnd, *, raise_on_denied=False):
 
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    else:
+    elif not user32.IsWindowVisible(hwnd):
         user32.ShowWindow(hwnd, 5)  # SW_SHOW
-    user32.BringWindowToTop(hwnd)
-    if user32.SetForegroundWindow(hwnd):
-        return True
-
-    # 后台进程可能被禁止直接切换前台窗口，临时附加到前台线程后重试。
-    foreground = user32.GetForegroundWindow()
-    foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
-    current_thread = kernel32.GetCurrentThreadId()
-    if (
-        foreground_thread
-        and foreground_thread != current_thread
-        and user32.AttachThreadInput(current_thread, foreground_thread, True)
-    ):
-        try:
-            if user32.SetForegroundWindow(hwnd):
-                return True
-        finally:
-            user32.AttachThreadInput(current_thread, foreground_thread, False)
+    activated = user32.GetForegroundWindow() == hwnd
+    if not activated:
+        user32.BringWindowToTop(hwnd)
+        activated = user32.SetForegroundWindow(hwnd)
+        if raise_on_denied:
+            # 跨线程激活可能异步完成，以 Windows 当前的前台窗口为准
+            activated = user32.GetForegroundWindow() == hwnd
+    if not activated:
+        # 后台进程可能被禁止直接切换前台窗口，临时附加到前台线程后重试
+        foreground = user32.GetForegroundWindow()
+        foreground_thread = user32.GetWindowThreadProcessId(foreground, None)
+        current_thread = kernel32.GetCurrentThreadId()
+        if (
+            foreground_thread
+            and foreground_thread != current_thread
+            and user32.AttachThreadInput(current_thread, foreground_thread, True)
+        ):
+            try:
+                activated = user32.SetForegroundWindow(hwnd)
+            finally:
+                user32.AttachThreadInput(current_thread, foreground_thread, False)
 
     if raise_on_denied:
-        # Windows 限制前台焦点时，仍把仪表盘移到普通窗口的最上层
+        # 前台焦点与窗口层级可以不同，仪表盘已经激活时也要单独提层
+        activated = user32.GetForegroundWindow() == hwnd
         user32.SetWindowPos.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, wintypes.UINT,
         ]
         user32.SetWindowPos.restype = wintypes.BOOL
         flags = 0x0013  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-        if user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, flags):
-            user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, flags)
-    return False
+        if activated and user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, flags):  # HWND_TOP
+            return True
+        # 后台进程直接调整其他进程的普通窗口层级可能无效，先提升再撤销置顶
+        if user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, flags):  # HWND_TOPMOST
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, flags)  # HWND_NOTOPMOST
+    return bool(activated)
 
 
 def enable_high_dpi():

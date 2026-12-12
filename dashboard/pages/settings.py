@@ -1,26 +1,25 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import shutil
 
 from PySide6.QtCore import QPoint, QSize
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from config import (
     DISPLAY_ANIMATION_REGISTRY,
@@ -52,8 +51,9 @@ from dashboard.widgets.inputs import (
     DashboardColorButton,
     NumberSlider,
     SettingsColorButton,
-    SettingsSwitch,
 )
+from dashboard.widgets.lists import DashboardSchemaList
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.widgets.scrolling import (
     ANIMATION_PARAMETER_UI,
@@ -382,10 +382,6 @@ class DashboardSettingsPage(DashboardPage):
             children.append({
                 "type": "item",
                 "label": label,
-                "note": (
-                    TITLE_THEME_PARAMETER_UI[key][4]
-                    if kind != "color" else "点击色块选择颜色"
-                ),
                 "control": control,
             })
 
@@ -431,56 +427,48 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("tray_menu")
             self.dashboard.close_popup_page()
 
-        def set_visibility(key, checked):
-            if checked:
-                visible.add(key)
+        def toggle_visibility(record, index, button=None):
+            key = record["key"]
+            if key in visible:
+                visible.remove(key)
             else:
-                visible.discard(key)
-
-        def move(key, offset):
-            position = order.index(key)
-            target = position + offset
-            if target < 0 or target >= len(order):
+                visible.add(key)
+            record["enabled"] = key in visible
+            popup = self.dashboard._popup_layer
+            card_list = popup.findChild(DashboardSchemaList) if popup else None
+            card = card_list._row_widgets[index][0] if card_list else None
+            if card is None:
                 return
-            order[position], order[target] = order[target], order[position]
-            rebuild()
+            if button is None:
+                button = card.findChild(DashboardColorButton, "dashboardActionButton")
+            if button is not None:
+                button.setText("禁用" if record["enabled"] else "启用")
+            icon = card.findChild(MarkdownLabel, "dashboardSchemaListIcon")
+            if icon is not None:
+                icon.setText("\uE73E" if record["enabled"] else "\uE711")
+
+        def reorder(records, _indices):
+            order[:] = [record["key"] for record in records]
 
         def build_entries():
-            entries = []
-            for key in order:
-                position = order.index(key)
-                row = QWidget()
-                row_layout = QHBoxLayout(row)
-                row_layout.setContentsMargins(0, 0, 0, 0)
-                row_layout.setSpacing(round(4 * self._scale))
-                up_button = DashboardColorButton("\u2191", parent=row)
-                up_button.apply_scale(self._scale)
-                up_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
-                up_button.setEnabled(position > 0)
-                up_button.clicked.connect(
-                    lambda _=False, action_key=key: move(action_key, -1)
-                )
-                row_layout.addWidget(up_button)
-                down_button = DashboardColorButton("\u2193", parent=row)
-                down_button.apply_scale(self._scale)
-                down_button.setFixedSize(round(28 * self._scale), round(28 * self._scale))
-                down_button.setEnabled(position < len(order) - 1)
-                down_button.clicked.connect(
-                    lambda _=False, action_key=key: move(action_key, 1)
-                )
-                row_layout.addWidget(down_button)
-                switch = SettingsSwitch(row)
-                switch.apply_scale(self._scale)
-                switch.setChecked(key in visible)
-                switch.toggled.connect(
-                    lambda checked, action_key=key: set_visibility(action_key, checked)
-                )
-                row_layout.addWidget(switch)
-                entries.append({
-                    "type": "item",
-                    "label": action_labels[key],
-                    "control": row,
-                })
+            entries = [{
+                "type": "list",
+                "schema": {
+                    "key": "key",
+                    "item": {"title": "label"},
+                    "icon": {"field": "enabled", "enabled": "\uE73E", "disabled": "\uE711"},
+                    "reorder_callback": reorder,
+                    "expandable": {"actions": [{
+                        "label": lambda record: "禁用" if record["enabled"] else "启用",
+                        "callback": toggle_visibility,
+                        "pass_button": True,
+                    }]},
+                },
+                "data": [
+                    {"key": key, "label": action_labels[key], "enabled": key in visible}
+                    for key in order
+                ],
+            }]
             actions = _load_dashboard_entries("popup/settings/tray_menu.json", {
                 "close": self.dashboard.close_popup_page,
                 "commit": commit,
@@ -488,17 +476,8 @@ class DashboardSettingsPage(DashboardPage):
             })
             return [*entries, *actions]
 
-        def rebuild():
-            popup = self.dashboard._popup_layer
-            if popup is not None:
-                popup.replace_current_page(
-                    "托盘菜单",
-                    build_entries(),
-                    "调整托盘菜单项的顺序和显示状态",
-                )
-
         self.dashboard.show_top_level_popup(
-            "托盘菜单",
+            "选择哪些选项显示在托盘菜单上",
             entries=build_entries(),
             description="调整托盘菜单项的顺序和显示状态",
         )
@@ -519,7 +498,7 @@ class DashboardSettingsPage(DashboardPage):
             entries.append(
                 {
                     "title": item["title"],
-                    "description": f'{category_title} · {item["description"]}',
+                    "description": f'{category_title} {item["description"]}',
                     "glyph": item["glyph"],
                     "target": (
                         "settings",

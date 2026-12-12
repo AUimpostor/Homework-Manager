@@ -19,17 +19,17 @@ The official version, in addition to basic verification, has been tested in actu
 ## 使用须知
 
 - 完成首次启动配置后，程序会在 `./data/` 下保存多项数据。若在首次启动配置时直接退出，则不会创建这些数据文件。
-- 打开 `Homework Manager.exe`（`main.py`）会启动此程序并将本程序加入系统托盘。此后请右键单击/点击系统托盘上的此程序，访问托盘菜单。
-- 请通过 `uninstall.py` 或打包好的 `Uninstall.exe` 卸载程序，而不要擅自移除文件，否则可能会有注册表残留。
+- 打开 `Homework Manager.exe`（`main.py`）会启动此程序并将本程序加入系统托盘。此后请右键单击/点击系统托盘上的此程序，访问程序的 GUI。
+- 请通过 `uninstall.py` 或打包好的 `Uninstall.exe` 卸载程序，也可以通过 Windows 设置 - 应用卸载程序；请不要擅自移除文件，否则可能会有注册表残留。
 
 ## 技术说明
 
 > **这是一个 Vibe Coding 项目，可能存在与常规开发相悖的运作逻辑和发布模式。如有不足，请指正。**
-使用的人工智能模型：能工智人、DeepSeek v4.1 Flash/v4 Pro、ChatGPT 6.2 Sol/6 Luna/5.6 Terra
+使用的人工智能模型：能工智人、DeepSeek v4.1 Flash/v4 Pro、ChatGPT 6.2 Sol/6.1 Terra/6 Luna/5.6 Terra
 
 ### 支持范围
 
-- 本程序仅支持 Windows。程序使用 Windows 注册表、DPAPI、开始菜单快捷方式和 Windows 通知等接口，不支持 macOS/Linux。目标操作系统：Windows 10/11。
+- 程序目标操作系统：Windows 10/11。
 - 从源码运行需要 Python 3.10 或更新版本（并且所选依赖版本支持该 Python 版本）、包含 Tcl/Tk 的 Python，以及 `requirements.txt` 中的依赖。
 - 使用发布包无需另外安装 Python。
 
@@ -38,7 +38,7 @@ The official version, in addition to basic verification, has been tested in actu
 | 模块 | 技术 |
 | --- | --- |
 | 应用逻辑 | Python |
-| 界面 | 现代仪表盘与作业浮窗使用 PySide6/Qt；其他窗口使用 Tkinter/Tcl/Tk |
+| 界面 | 现代仪表盘、作业浮窗：PySide6/Qt；现代仪表盘初始化、预览作业：Tkinter/Tcl/Tk |
 | 系统托盘和图像 | pystray、Pillow |
 | Windows 通知 | winotify 与 Windows 通知 API |
 | Windows 可执行程序打包 | PyInstaller |
@@ -52,7 +52,7 @@ The official version, in addition to basic verification, has been tested in actu
 
 ## 许可证
 
-本项目采用 GNU 通用公共许可证第 3 版授权，或（由你选择）任何后续版本。详情见 `LICENSE.md`。源文件也带有 SPDX 许可证标识。第三方组件保留各自的许可；详情见 `THIRD_PARTY_NOTICES.md`。
+本项目采用 GNU 通用公共许可证第 3 版授权，或（由你选择）任何后续版本。详情见 `LICENSE.md`。第三方组件保留各自的许可；详情见 `THIRD_PARTY_NOTICES.md`。
 
 版权归 AUimpostor <auimpostor@outlook.com> 所有。
 
@@ -73,7 +73,7 @@ Display the day's homework on your desktop in a simple way. You can also configu
 ## Technical Notes
 
 > **This is a Vibe Coding project and may involve operational logic and release patterns that contradict conventional development practices. If there are any shortcomings, please point them out.**
-AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.2 Sol/6 Luna/5.6 Terra
+AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.2 Sol/6.1 Terra/6 Luna/5.6 Terra
 
 ### Supported Scope
 
@@ -100,6 +100,6 @@ AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.2 Sol/6 Luna/5.6 Te
 
 ## License
 
-This project is licensed under the GNU General Public License, version 3, or (at your option) any later version. See `LICENSE.md` for details. The source files also carry SPDX license identifiers. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.md` for details.
+This project is licensed under the GNU General Public License, version 3, or (at your option) any later version. See `LICENSE.md` for details. Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.md` for details.
 
 Copyright is attributed to AUimpostor <auimpostor@outlook.com>.

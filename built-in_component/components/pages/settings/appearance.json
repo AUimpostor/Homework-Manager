@@ -107,8 +107,7 @@
           "type": "item",
           "key": "assignment_font_color",
           "control_type": "color",
-          "label": "作业字体颜色",
-          "note": "点击色块选择颜色"
+          "label": "作业字体颜色"
         },
         {
           "type": "item",
@@ -124,8 +123,7 @@
           "type": "item",
           "key": "secondary_assignment_font_color",
           "control_type": "color",
-          "label": "次要作业颜色",
-          "note": "点击色块选择颜色"
+          "label": "次要作业颜色"
         },
         {
           "type": "item",

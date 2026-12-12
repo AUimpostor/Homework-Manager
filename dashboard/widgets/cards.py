@@ -1,24 +1,25 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout
 
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.window_effects import PressScaleController
 
 
@@ -35,7 +36,7 @@ class FeatureCard(QPushButton):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
 
-        self._icon = QLabel(glyph)
+        self._icon = MarkdownLabel(glyph)
         self._icon.setObjectName("featureIcon")
         self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._icon.setAttribute(
@@ -45,12 +46,12 @@ class FeatureCard(QPushButton):
 
         self._text_layout = QVBoxLayout()
         self._text_layout.setSpacing(4)
-        self._heading = QLabel(title)
+        self._heading = MarkdownLabel(title)
         self._heading.setObjectName("featureTitle")
         self._heading.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
-        self._detail = QLabel(description)
+        self._detail = MarkdownLabel(description)
         self._detail.setObjectName("featureDescription")
         self._detail.setWordWrap(True)
         self._detail.setAttribute(

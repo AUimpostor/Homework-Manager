@@ -1,3 +1,20 @@
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# Homework Manager is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
+
 """Read declarative dashboard component packages without extracting archives."""
 
 import json
@@ -126,8 +143,11 @@ def _identifier(value, field):
 
 
 def _fields(value, allowed):
-    if not isinstance(value, dict) or value.keys() - allowed:
-        raise ValueError("定义包含不支持的字段")
+    if not isinstance(value, dict):
+        raise ValueError("定义必须是对象")
+    unsupported = sorted(str(key) for key in value.keys() - allowed)
+    if unsupported:
+        raise ValueError(f"包含当前版本不支持的字段：{', '.join(unsupported)}")
 
 
 def parse_component_manifest(manifest, *, allow_builtin=False):
@@ -196,9 +216,9 @@ def _validate_package_resources(names):
         if member.parts == ("pack.json",):
             continue
         if member.parts[0] not in ("components", "scripts", "assets"):
-            raise ValueError(f"组件资源路径无效：{name}")
+            raise ValueError(f"包含当前版本不支持的文件：{name}（文件只能放在 components/、scripts/ 或 assets/ 下）")
         if member.parts[0] == "components" and len(member.parts) > 1 and member.parts[1] not in ("data.json", "runtime.json", "pages", "home_cards", "popups"):
-            raise ValueError(f"组件定义路径无效：{name}")
+            raise ValueError(f"包含当前版本不支持的组件文件：{name}")
 
 
 def _validate_run_action(
@@ -437,6 +457,19 @@ def _read_package(path):
         icon = metadata["icon"]
         pages = sorted(name for name in names if name.startswith("components/pages/") and name.endswith(".json"))
         popup_files = sorted(name for name in names if name.startswith("components/popups/") and name.endswith(".json"))
+        ignored_definitions = sorted(
+            name for name in names
+            if not name.endswith("/") and (
+                (name.startswith("components/pages/") and not name.endswith(".json"))
+                or (name.startswith("components/popups/") and not name.endswith(".json"))
+                or (name.startswith("components/home_cards/") and not name.endswith(".json"))
+            )
+        )
+        if ignored_definitions:
+            raise ValueError(
+                "包含当前版本无法识别的定义文件（定义文件须使用 .json）："
+                + ", ".join(ignored_definitions)
+            )
         if len(pages) > 16:
             raise ValueError("组件包最多包含 16 个页面")
         page_ids = {f"{package_id}:{PurePosixPath(file).relative_to('components/pages').with_suffix('').as_posix()}" for file in pages}
@@ -450,13 +483,16 @@ def _read_package(path):
         definitions = []
         for file in pages:
             member = PurePosixPath(file)
-            document = _read_member(archive, member.as_posix())
-            _fields(document, {"title", "description", "entries"})
-            _entries(
-                document.get("entries"), page_ids, data_defaults, set(),
-                permissions=permissions, resource_names=archive_files,
-                runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
-            )
+            try:
+                document = _read_member(archive, member.as_posix())
+                _fields(document, {"title", "description", "entries"})
+                _entries(
+                    document.get("entries"), page_ids, data_defaults, set(),
+                    permissions=permissions, resource_names=archive_files,
+                    runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
+                )
+            except (ValueError, TypeError, KeyError) as error:
+                raise ValueError(f"页面定义 {file}：{error}") from error
             definitions.append({
                 "id": f"{package_id}:{member.relative_to('components/pages').with_suffix('').as_posix()}",
                 "title": _string(document.get("title"), "页面标题"),
@@ -466,11 +502,14 @@ def _read_package(path):
         popups = []
         for file in popup_files:
             member = PurePosixPath(file)
-            document = _read_member(archive, file)
-            _fields(document, {"title", "description", "entries"})
-            _entries(document.get("entries"), page_ids, data_defaults, set(),
-                     permissions=permissions, resource_names=archive_files,
-                     runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id)
+            try:
+                document = _read_member(archive, file)
+                _fields(document, {"title", "description", "entries"})
+                _entries(document.get("entries"), page_ids, data_defaults, set(),
+                         permissions=permissions, resource_names=archive_files,
+                         runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id)
+            except (ValueError, TypeError, KeyError) as error:
+                raise ValueError(f"浮窗定义 {file}：{error}") from error
             popups.append({
                 "id": f"{package_id}:{member.relative_to('components/popups').with_suffix('').as_posix()}",
                 "title": _string(document.get("title"), "浮窗标题"),

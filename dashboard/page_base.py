@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -28,11 +28,11 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QLabel,
     QVBoxLayout,
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.theme import theme_stylesheet
 from dashboard.constants import (
     CAPTION_BUTTON_WIDTH,
@@ -127,7 +127,7 @@ class DashboardPage(QWidget):
         return layout
 
     def _add_form_row(self, layout, label, control):
-        title = QLabel(label)
+        title = MarkdownLabel(label)
         title.setObjectName("settingsRowLabel")
         self._align_label(title)
         layout.addRow(title, control)
@@ -214,7 +214,7 @@ class DashboardPage(QWidget):
             entries.append(
                 {
                     "title": item["title"],
-                    "description": f'{category_title} · {item["description"]}',
+                    "description": f'{category_title} {item["description"]}',
                     "glyph": item["glyph"],
                     "target": (None, item["category_index"], item["row"]),
                 }

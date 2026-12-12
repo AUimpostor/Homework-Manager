@@ -1,21 +1,29 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from dashboard.theme import ACCENT
+
+SENSITIVE_COMPONENT_PERMISSIONS = {
+    "open_file": ("打开文件或运行应用程序", "组件可以打开文件并运行外部程序"),
+    "cmd": ("运行组件包内的 CMD 脚本", "组件可以运行其包内的 CMD 脚本"),
+    "powershell": ("运行组件包内的 PowerShell 脚本", "组件可以运行其包内的 PowerShell 脚本"),
+    "worker": ("启动组件进程并通过 JSON 消息交互", "组件可以启动持续运行的后台进程"),
+    "admin": ("以管理员权限运行程序或脚本", "组件获得其他所需权限后，可以请求以管理员身份运行程序或脚本"),
+}
 
 WINDOW_TITLE = "Homework Manager 现代仪表盘"
 

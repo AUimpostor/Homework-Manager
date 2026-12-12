@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import json
@@ -24,9 +24,10 @@ import time
 import webbrowser
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QLabel, QLineEdit, QSizePolicy, QSpacerItem
+from PySide6.QtWidgets import QLineEdit, QSizePolicy, QSpacerItem
 
 from config import data_directory, update_stats
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color
@@ -799,7 +800,7 @@ class DashboardPushPage(DashboardPage):
         self.security = self._configure_component(SettingsComboBox(), track=False)
         self.security.addItems(("SSL", "STARTTLS", "无加密"))
         self.security.setCurrentText(str(source.get("security", "SSL")))
-        self.smtp_status_label = QLabel("尚未检测")
+        self.smtp_status_label = MarkdownLabel("尚未检测")
         self.smtp_status_label.setObjectName("settingsRowDescription")
         entries = _load_dashboard_entries("popup/push/smtp.json", {
             **self._source_vars,

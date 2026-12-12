@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
 import importlib
@@ -67,7 +67,6 @@ from runtime import (
     request_shutdown,
     SHUTDOWN_EVENTS,
     set_window_icon,
-    set_window_size_percent,
     place_window_bottom_right,
     notify_display_assignments_updated,
     wait_for_main_action,
@@ -417,6 +416,8 @@ def _run_splash_window(spec, image_path, splash_event, process):
         root.withdraw()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
+        # 启动画面只负责显示，避免显示或销毁时改变前台焦点
+        root.attributes("-disabled", True)
         photo = tk.PhotoImage(file=str(image_path))
         label = tk.Label(root, image=photo, borderwidth=0, highlightthickness=0)
         label.image = photo
@@ -458,10 +459,12 @@ def _run_splash_window(spec, image_path, splash_event, process):
 
 def open_fluent_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
-    page_args = ["--open-page", page] if page else []
     if component_running("fluent_dashboard"):
-        launch_component("fluent_dashboard", page_args)
+        activate_window("Homework Manager 现代仪表盘", raise_on_denied=True)
+        if page == "assignment":
+            request_dashboard_page(page)
         return
+    page_args = ["--open-page", page] if page else []
     spec = dashboard_splash_spec()
     if spec is None:
         launch_component("fluent_dashboard", page_args)
@@ -493,10 +496,6 @@ def open_fluent_dashboard_window(page=None):
 
 def open_assignment_edit_page():
     """打开现代仪表盘的“编辑作业”页面。"""
-    if component_running("fluent_dashboard"):
-        activate_window("Homework Manager 现代仪表盘", raise_on_denied=True)
-        request_dashboard_page("assignment")
-        return
     open_fluent_dashboard_window(page="assignment")
 
 
@@ -605,13 +604,13 @@ def show_school_class_prompt():
         return True, False
 
     root = tk.Tk()
+    root.withdraw()
     enable_touch_keyboard(root)
     set_window_icon(root, __file__)
     root.title("欢迎")
     root.attributes("-topmost", True)
     root.resizable(False, False)
     configure_tk_scaling(root)
-    set_window_size_percent(root, 32, 51)
     completed = {"value": False}
     school_var = tk.StringVar(value=str(config.get("school", "")))
     class_var = tk.StringVar(value=str(config.get("class", "")))
@@ -625,7 +624,7 @@ def show_school_class_prompt():
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
         outer,
-        text=" “坐下来，轻松一下，对屏幕上的选项做一个短暂的浏览。”\n\n 首次启动 Homework Manager 需要填写学校和班级，\n      之后可以在仪表盘中修改这两项。\n\n 本程序数据保存在程序目录，不会上传到服务器。\n\n         推送设置中的 SMTP 密码和钉钉凭据使用 Windows DPAPI 加密\n\n 当您点击“保存并继续”后，即授权本程序：\n      - 提供程序的服务；\n      - 在自身目录的 data 文件夹中创建若干文件用于存储数据；\n      - 注册开始菜单快捷方式及通知应用标识。",
+        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在现代仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制第三方组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的第三方组件",
         foreground="#000000",
         font=("Microsoft YaHei UI", 9),
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
@@ -641,7 +640,7 @@ def show_school_class_prompt():
         school = school_var.get().strip()
         class_name = class_var.get().strip()
         if not school or not class_name:
-            messagebox.showwarning("信息不完整", "学校和班级均必填项。", parent=root)
+            messagebox.showwarning("信息不完整", "学校和班级均为必填项", parent=root)
             return
         config["school"] = school
         config["class"] = class_name
@@ -663,6 +662,12 @@ def show_school_class_prompt():
     ttk.Button(buttons, text="退出", command=root.destroy).pack(side="right", padx=(8, 0))
     ttk.Button(buttons, text="保存并继续", command=save_and_continue).pack(side="right")
     root.protocol("WM_DELETE_WINDOW", root.destroy)
+    root.update_idletasks()
+    # 高度贴合实际内容，宽度不低于屏宽的 32%
+    root.geometry("{}x{}".format(
+        max(round(root.winfo_screenwidth() * 32 / 100), outer.winfo_reqwidth()),
+        outer.winfo_reqheight(),
+    ))
     place_window_bottom_right(root)
     root.after_idle(lambda: (root.lift(), root.focus_force(), school_entry.focus_set()))
     root.mainloop()

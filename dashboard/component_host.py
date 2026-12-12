@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import hashlib
 import json
@@ -26,7 +26,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
 from config import component_custom_directory
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.navigation import DashboardPageRegistration
 from dashboard.pages.component import DashboardPackagePage
 from dashboard.resources import APPLICATION_DIR
@@ -226,6 +226,43 @@ class DashboardComponentHost:
                 f"{package.name}（{package.id}）试图{operation_type}："
                 f"{operation_content}，但是被拦截了"
             )
+            def execute_once():
+                self.close_popup_page()
+                try:
+                    self._component_runtime.run_action(package, action, data_store)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    self.show_message_popup("组件运行失败", str(error))
+
+            def allow_once():
+                sensitive = [key for key in missing if key in SENSITIVE_COMPONENT_PERMISSIONS]
+                if not sensitive:
+                    execute_once()
+                    return
+
+                def confirm():
+                    self.close_popup_page()
+                    execute_once()
+
+                labels = "、".join(SENSITIVE_COMPONENT_PERMISSIONS[key][0] for key in sensitive)
+                confirmation = [
+                    {"type": "text", "text": f"{package.name}（{package.id}）会被授权一次权限：{labels}"},
+                    *[{"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS[key][1]} for key in sensitive],
+                    {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
+                    {"type": "actions", "buttons": [
+                        {"label": "允许一次", "callback": confirm},
+                        {"label": "取消", "callback": self.close_popup_page, "color": ACCENT},
+                    ]},
+                ]
+                self.show_top_level_popup("授权一次敏感权限", entries=confirmation)
+
+            buttons = []
+            if required_permission is not None and missing and all(
+                permission in package.permissions for permission in required
+            ):
+                buttons.append({"label": "允许一次", "callback": allow_once})
+            buttons.append({
+                "label": "确定", "callback": self.close_popup_page, "color": ACCENT,
+            })
             entries = [
                 {"type": "text", "text": blocked_line},
                 {"type": "text", "text": "缺少权限：" + ("、".join(permission_names[permission] for permission in missing) if missing else "未知动作")},
@@ -236,11 +273,7 @@ class DashboardComponentHost:
                     "mode": "goto",
                     "action": lambda: self._open_component_details_from_permission(package),
                 },
-                {"type": "actions", "buttons": [{
-                    "label": "确定",
-                    "callback": self.close_popup_page,
-                    "color": ACCENT,
-                }]},
+                {"type": "actions", "buttons": buttons},
             ]
             self.show_top_level_popup("组件操作未授权", entries=entries)
             return

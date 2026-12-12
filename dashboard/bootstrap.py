@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from pathlib import Path
 import sys
@@ -68,6 +68,7 @@ class StartupSplash(QWidget):
         self.setWindowFlags(
             Qt.WindowType.SplashScreen
             | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -122,7 +123,6 @@ class StartupSplash(QWidget):
 
     def _finish_fade(self):
         self.hide()
-        # 启动画面是置顶窗口，收起时系统可能把前台交给其它置顶窗口
         self.faded.emit()
         self.deleteLater()
 
@@ -245,7 +245,7 @@ def _size_and_center_window(window):
 
 def _focus_dashboard_window(window):
     """让已显示的仪表盘接管前台"""
-    if not window.isVisible() or window.isActiveWindow():
+    if not window.isVisible() or window.isMinimized():
         return
     if sys.platform == "win32":
         activate_window_handle(int(window.winId()), raise_on_denied=True)
@@ -306,6 +306,13 @@ def main():
         ):
             palette.setColor(role, QColor(color))
         app.setPalette(palette)
+    app.setStyleSheet(
+        "QToolTip {"
+        f"color: {'#e0e0e0' if DARK_MODE else '#242328'}; "
+        f"background-color: {'#353535' if DARK_MODE else '#fff7d6'}; "
+        f"border: 1px solid {'#606060' if DARK_MODE else '#8a8a8a'};"
+        "}"
+    )
     asset_dir = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT))
     icon_path = asset_dir / "icon.ico"
     splash_background = _splash_image_from_args()
@@ -344,17 +351,20 @@ def main():
         close_shutdown_event(page_event)
         return 0
     window.show()
-    _focus_dashboard_window(window)
     if splash is not None:
         # 主窗口的首次布局与重绘发生在 processEvents 内，先确认启动画面仍在上层，
         # 避免重绘期间露出主界面
         splash.raise_()
-        # 启动画面是置顶且不激活的窗口，淡出收起后系统会把前台交给其它窗口，
-        # 因此淡出结束时要显式把仪表盘提到前台
-        splash.faded.connect(lambda: _focus_dashboard_window(window))
+        # 先让 Qt 处理启动画面的隐藏，再检查主窗口是否接管了前台
+        splash.faded.connect(
+            lambda: _focus_dashboard_window(window), Qt.ConnectionType.QueuedConnection
+        )
     app.processEvents()
+    _focus_dashboard_window(window)
     if splash is not None:
         splash.finish()
+    else:
+        QTimer.singleShot(0, window, lambda: _focus_dashboard_window(window))
     window.show_component_startup_error()
     window.set_shutdown_event(shutdown_event)
     window.set_page_event(page_event)
