@@ -290,9 +290,11 @@ def export_uaf_pdf(raw, output_path, backup_date):
     if output_path.suffix.lower() != ".pdf":
         raise ValueError("UAF 文件名须以 .pdf 结尾")
     try:
-        import pymupdf
+        from pypdf import PdfWriter
+        from pypdf.errors import PyPdfError
+        from pypdf.generic import ArrayObject, NameObject, NumberObject, create_string_object
     except ImportError as error:
-        raise ValueError("生成 UAF PDF 需要 PyMuPDF") from error
+        raise ValueError("生成 UAF PDF 需要 pypdf") from error
 
     assignments = _uaf_assignments(raw, backup_date)
     payload_buffer = io.StringIO(newline="")
@@ -354,13 +356,23 @@ def export_uaf_pdf(raw, output_path, backup_date):
         painter.end()
     buffer.close()
 
-    attachment = _UAF_PAYLOAD_NAME
     try:
-        with pymupdf.open(stream=bytes(buffer.data()), filetype="pdf") as pdf:
-            stream = pdf.embfile_add(attachment, payload, filename=attachment, ufilename=attachment)
-            pdf.xref_set_key(stream, "Subtype", "/text#2Fcsv")
-            result = pdf.tobytes()
-    except (RuntimeError, ValueError) as error:
+        pdf = PdfWriter(clone_from=io.BytesIO(bytes(buffer.data())), strict=True)
+        pdf.pdf_header = "%PDF-1.7"
+        attachment = pdf.add_attachment(_UAF_PAYLOAD_NAME, payload)
+        attachment.pdf_object[NameObject("/UF")] = create_string_object(
+            b"\xfe\xff" + _UAF_PAYLOAD_NAME.encode("utf-16-be")
+        )
+        attachment.subtype = NameObject("/text/csv")
+        attachment.size = NumberObject(len(payload))
+        attachment.associated_file_relationship = NameObject("/Data")
+
+        # Both entries point to the same FileSpec, so there is only one payload.
+        pdf.root_object[NameObject("/AF")] = ArrayObject([attachment.pdf_object.indirect_reference])
+        output_buffer = io.BytesIO()
+        pdf.write(output_buffer)
+        result = output_buffer.getvalue()
+    except (PyPdfError, ValueError) as error:
         raise ValueError(f"无法嵌入 UAF 作业数据：{error}") from error
 
     target = QSaveFile(str(output_path))
