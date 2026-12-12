@@ -80,7 +80,10 @@ from appIdentity import (
     is_app_registered,
     register_app,
     register_uninstall_entry,
+    registered_app_version,
+    registered_uninstall_command,
 )
+from appInfo import APP_VERSION
 from assignment_schedule import schedule_is_active
 
 
@@ -597,10 +600,10 @@ def load_open_action():
     ) else "fluent_dashboard"
 
 
-def show_school_class_prompt():
+def show_school_class_prompt(force_show=False):
     config_file = CONFIG_FILE if CONFIG_FILE.is_file() else RESOURCE_DIR / "config.json"
     config = load_config(config_file)
-    if is_app_registered():
+    if is_app_registered() and not force_show:
         return True, False
 
     root = tk.Tk()
@@ -672,6 +675,72 @@ def show_school_class_prompt():
     root.after_idle(lambda: (root.lift(), root.focus_force(), school_entry.focus_set()))
     root.mainloop()
     return completed["value"], completed["value"]
+
+
+def resolve_registered_version_mismatch():
+    """Ask how to handle an older or otherwise different registered version."""
+    registered_version = registered_app_version()
+    if not registered_version or registered_version == APP_VERSION:
+        return "continue"
+
+    root = tk.Tk()
+    root.withdraw()
+    set_window_icon(root, __file__)
+    root.title("Homework Manager 版本不一致")
+    root.attributes("-topmost", True)
+    root.resizable(False, False)
+    configure_tk_scaling(root)
+    choice = {"value": "exit"}
+    outer = ttk.Frame(root, padding=20)
+    outer.pack(fill="both", expand=True)
+    ttk.Label(
+        outer,
+        text=("此电脑已注册的 Homework Manager 版本与当前程序不同\n\n"
+              "已注册版本：{}\n当前程序版本：{}").format(
+                  registered_version, APP_VERSION
+              ),
+        justify="left",
+        font=("Microsoft YaHei UI", 10),
+    ).pack(anchor="w")
+    buttons = ttk.Frame(outer)
+    buttons.pack(fill="x", pady=(20, 0))
+
+    def choose(value):
+        choice["value"] = value
+        root.destroy()
+
+    ttk.Button(buttons, text="退出", command=lambda: choose("exit")).pack(side="right")
+    ttk.Button(buttons, text="覆写注册表数据", command=lambda: choose("overwrite")).pack(
+        side="right", padx=8
+    )
+    ttk.Button(buttons, text="卸载之前的 HWM", command=lambda: choose("uninstall")).pack(
+        side="right"
+    )
+    root.protocol("WM_DELETE_WINDOW", root.destroy)
+    root.update_idletasks()
+    root.geometry("{}x{}".format(max(470, outer.winfo_reqwidth()), outer.winfo_reqheight()))
+    place_window_bottom_right(root)
+    root.after_idle(lambda: (root.lift(), root.focus_force()))
+    root.mainloop()
+
+    if choice["value"] == "overwrite":
+        try:
+            register_uninstall_entry()
+        except OSError as error:
+            messagebox.showerror("注册表更新失败", str(error))
+            return False
+        return "welcome"
+    if choice["value"] == "uninstall":
+        command = registered_uninstall_command()
+        if not command:
+            messagebox.showerror("无法卸载", "注册表中没有找到之前版本的卸载程序")
+            return False
+        try:
+            subprocess.Popen(command, cwd=str(APPLICATION_DIR), shell=False)
+        except OSError as error:
+            messagebox.showerror("无法启动卸载程序", str(error))
+        return False
+    return None
 
 
 def create_tray_image():
@@ -767,10 +836,15 @@ def main():
         # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
         request_main_action("open")
         return
+    version_action = resolve_registered_version_mismatch()
+    if version_action is None:
+        raise SystemExit(0)
     pystray = importlib.import_module("pystray")
     main_control_events = create_main_control_events()
 
-    prompt_succeeded, _ = show_school_class_prompt()
+    prompt_succeeded, _ = show_school_class_prompt(
+        force_show=version_action == "welcome"
+    )
     if not prompt_succeeded:
         return
     initialize_data_directory(RESOURCE_DIR)

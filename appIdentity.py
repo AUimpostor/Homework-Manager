@@ -205,3 +205,21 @@ def is_app_registered():
             return True
     except FileNotFoundError:
         return False
+
+
+def registered_app_version():
+    """Return the version recorded for the current user's installation."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_PATH) as key:
+            return winreg.QueryValueEx(key, "DisplayVersion")[0]
+    except FileNotFoundError:
+        return None
+
+
+def registered_uninstall_command():
+    """Return the uninstall command recorded for the current user's installation."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_PATH) as key:
+            return winreg.QueryValueEx(key, "UninstallString")[0]
+    except FileNotFoundError:
+        return None
