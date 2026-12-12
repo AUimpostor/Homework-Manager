@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import random
 
@@ -22,24 +22,48 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QSizePolicy,
     QSpacerItem,
     QStackedWidget,
+    QStyle,
+    QStyleOptionToolButton,
+    QStylePainter,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.search import SearchLineEdit
+from dashboard.theme import DARK_MODE
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.window_effects import PressScaleController
+from inline_markdown import draw_inline_text, inline_html
 
 
 class SidebarButton(QToolButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._press_scale = PressScaleController(self)
+
+    def paintEvent(self, event):
+        text = self.text()
+        if self.toolButtonStyle() != Qt.ToolButtonStyle.ToolButtonTextBesideIcon or inline_html(text) is None:
+            super().paintEvent(event)
+            return
+
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.text = " "
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, option)
+        padding = round(self.height() * 18 / 48)
+        icon_width = 0 if option.icon.isNull() else option.iconSize.width() + 4
+        rect = self.rect().adjusted(padding + icon_width, 0, -padding, 0)
+        painter.setFont(self.font())
+        painter.setPen(option.palette.buttonText().color())
+        draw_inline_text(painter, rect, Qt.AlignmentFlag.AlignLeft, text, elide=True)
+        painter.end()
 
 
 class AnimatedSidebar(QWidget):
@@ -105,6 +129,9 @@ class AnimatedSidebar(QWidget):
         fallback_progress = self.dragFallbackProgress
 
         def blended_color(acrylic_color, normal_color):
+            if DARK_MODE:
+                acrylic_color = tuple(255 - part for part in reversed(acrylic_color[:3])) + (acrylic_color[3],)
+                normal_color = tuple(255 - part for part in reversed(normal_color[:3])) + (normal_color[3],)
             if not acrylic_enabled:
                 return QColor(*normal_color)
             return QColor(
@@ -112,7 +139,7 @@ class AnimatedSidebar(QWidget):
                     round(start + (end - start) * fallback_progress)
                     for start, end in zip(
                         acrylic_color,
-                        (197, 199, 201, 255),
+                        (48, 50, 52, 255) if DARK_MODE else (197, 199, 201, 255),
                     )
                 )
             )
@@ -131,9 +158,10 @@ class AnimatedSidebar(QWidget):
             blended_color((216, 231, 240, 76), (216, 231, 240, 208)),
         )
         painter.fillRect(rect, gradient)
-        painter.setOpacity(0.4)
-        painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
-        painter.setOpacity(1.0)
+        if fallback_progress < 1.0:
+            painter.setOpacity(0.4)
+            painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
+            painter.setOpacity(1.0)
 
         # 静态顶部柔光增强材质层次，不引入模糊或逐帧效果
         ui_scale = getattr(self.window(), "_scale", 1.0)
@@ -239,7 +267,7 @@ def build_shared_dashboard_sidebar(dashboard):
     sidebar.group_container = QWidget()
     group_layout = QHBoxLayout(sidebar.group_container)
     group_layout.setContentsMargins(0, 0, 0, 0)
-    sidebar.group_label = QLabel("设置")
+    sidebar.group_label = MarkdownLabel("设置")
     sidebar.group_label.setObjectName("settingsGroupLabel")
     group_layout.addWidget(sidebar.group_label)
 

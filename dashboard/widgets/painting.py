@@ -1,30 +1,33 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication
+from dashboard.theme import ACCENT, DARK_MODE, theme_color
 
 
 def _standard_button_color():
+    if DARK_MODE:
+        return "#383838"
     application = QApplication.instance()
     if application is None:
-        return "#F0F0F0"
-    return application.palette().color(QPalette.ColorRole.Button).name()
+        return theme_color("#F0F0F0")
+    return theme_color(application.palette().color(QPalette.ColorRole.Button).name())
 
 
 def _font_glyph_icon(glyph, color, size):
@@ -40,7 +43,7 @@ def _font_glyph_icon(glyph, color, size):
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     painter.setFont(font)
-    painter.setPen(QColor(color))
+    painter.setPen(QColor(color if str(color).lower() == ACCENT.lower() else theme_color(color)))
     painter.drawText(
         QRectF(0, 0, size, size),
         Qt.AlignmentFlag.AlignCenter,

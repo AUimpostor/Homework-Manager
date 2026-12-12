@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import (
     Property,
@@ -29,31 +29,33 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
+    QPixmap, QTextDocument,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
-    QLabel,
-    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QSlider,
     QStyle,
     QStyleOptionViewItem,
-    QStyledItemDelegate,
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLabel, MarkdownLineEdit
+from inline_markdown import draw_inline_text, inline_html
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
 from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border
 
 
-class TouchComboBoxItemDelegate(QStyledItemDelegate):
+class TouchComboBoxItemDelegate(MarkdownItemDelegate):
     """Paint combo-box items without the keyboard focus rectangle."""
 
     def paint(self, painter, option, index):
@@ -242,13 +244,12 @@ class SettingsComboBox(QComboBox):
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setFont(self.font())
         painter.setPen(QColor(theme_color("#242328" if self.isEnabled() else "#8a8a8a")))
-        text = self.fontMetrics().elidedText(
-            self.currentText(), Qt.TextElideMode.ElideRight, int(text_rect.width())
-        )
-        painter.drawText(
+        draw_inline_text(
+            painter,
             text_rect,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            text,
+            self.currentText(),
+            elide=True,
         )
 
         arrow_rect = QRectF(text_right, 0, self._arrow_width, self.height())
@@ -258,7 +259,7 @@ class SettingsComboBox(QComboBox):
         painter.end()
 
 
-class SettingsLineEdit(QLineEdit):
+class SettingsLineEdit(MarkdownLineEdit):
     # 文本框边框与下拉选择框保持同一宽度
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
     NORMAL_BORDER_COLOR = SettingsComboBox.NORMAL_BORDER_COLOR
@@ -351,6 +352,8 @@ class LongTextEdit(QPlainTextEdit):
         self._hover_animation.setDuration(180)
         self._text_padding = max(6, round(8 * self._scale))
         self._height_update_pending = False
+        self._preview_key = None
+        self._preview_document = None
         self.setObjectName("longTextEdit")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
@@ -416,9 +419,46 @@ class LongTextEdit(QPlainTextEdit):
             self._animate_hover(False)
         return super().viewportEvent(event)
 
+    def _formatted_preview(self):
+        if self.hasFocus() and not self.isReadOnly():
+            return None
+        source = self.toPlainText()
+        key = (source, self.font(), self.viewport().width(), self.document().documentMargin())
+        if key != self._preview_key:
+            self._preview_key = key
+            self._preview_document = None
+            rich = inline_html(source)
+            if rich is not None:
+                preview = QTextDocument()
+                preview.setDefaultFont(self.font())
+                preview.setDefaultTextOption(self.document().defaultTextOption())
+                preview.setDocumentMargin(self.document().documentMargin())
+                preview.setHtml(rich)
+                preview.setTextWidth(self.viewport().width())
+                self._preview_document = preview
+        return self._preview_document
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.viewport().update()
+        self._queue_height_update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.viewport().update()
+        self._queue_height_update()
+
     def paintEvent(self, event):
-        super().paintEvent(event)
+        preview = self._formatted_preview()
+        if preview is None:
+            super().paintEvent(event)
         painter = QPainter(self.viewport())
+        if preview is not None:
+            painter.fillRect(event.rect(), self.palette().brush(QPalette.ColorRole.Base))
+            context = QAbstractTextDocumentLayout.PaintContext()
+            context.palette = self.palette()
+            context.clip = QRectF(event.rect())
+            preview.documentLayout().draw(painter, context)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         _paint_pixel_border(
             self,
@@ -441,6 +481,9 @@ class LongTextEdit(QPlainTextEdit):
         )
 
     def _document_content_height(self):
+        preview = self._formatted_preview()
+        if preview is not None:
+            return preview.size().height() - 2 * preview.documentMargin()
         height = 0.0
         block = self.document().begin()
         while block.isValid():
@@ -747,7 +790,7 @@ class DashboardColorButton(QPushButton):
         else:
             text_rect = self.rect().adjusted(8, 0, -8, 0)
             alignment = Qt.AlignmentFlag.AlignCenter
-        painter.drawText(text_rect, alignment, self.text())
+        draw_inline_text(painter, text_rect, alignment, self.text())
         painter.end()
 
 
@@ -882,7 +925,8 @@ class SettingsSwitch(QCheckBox):
         painter.setPen(QColor(theme_color("#a6a6a6" if disabled else "#242328")))
         painter.setFont(self.font())
         text_left = self._track_width + self._text_gap
-        painter.drawText(
+        draw_inline_text(
+            painter,
             QRectF(text_left, 0, max(0, self.width() - text_left), self.height()),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             (
@@ -893,7 +937,7 @@ class SettingsSwitch(QCheckBox):
         painter.end()
 
 
-class SliderValueLabel(QLabel):
+class SliderValueLabel(MarkdownLabel):
     clicked = Signal()
 
     def mouseReleaseEvent(self, event):

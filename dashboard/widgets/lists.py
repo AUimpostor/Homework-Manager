@@ -1,46 +1,49 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import time
 
-from PySide6.QtCore import QEasingCurve, QEvent, QSize, QTimer, QVariantAnimation, Qt, Signal
+from shiboken6 import isValid
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, QTimer, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
-    QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
+from inline_markdown import inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import _ActionFlowHost
 
 
 class _TapOnlyActivation:
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+        # Qt can dispatch events while the label applies its initial text
         self._tap_only = False
         self._tap_origin = None
         self._tap_started_at = 0.0
+        super().__init__(*args, **kwargs)
 
     def _set_tap_only(self, enabled):
         self._tap_only = bool(enabled)
@@ -112,7 +115,7 @@ class _TapOnlyActivation:
         return False
 
 
-class DashboardListTitle(_TapOnlyActivation, QLabel):
+class DashboardListTitle(_TapOnlyActivation, MarkdownLabel):
     clicked = Signal()
 
     def __init__(self, text="", parent=None, *, tap_only=False):
@@ -217,14 +220,13 @@ class DashboardSchemaList(QWidget):
         self._drag_start_position = None
         self._drag_global_position = None
         self._drag_active = False
-        self._drop_indicator = QFrame(self)
-        self._drop_indicator.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
-        )
-        self._drop_indicator.setStyleSheet(
-            "background-color: #315E7D; border: none;"
-        )
-        self._drop_indicator.hide()
+        self._drag_preview = None
+        self._drag_offset = None
+        self._drag_original_effect = None
+        self._drop_animation = None
+        self._drop_card = None
+        self._drop_preview = None
+        self._drop_clear_effect = False
         self._drag_scroll_timer = QTimer(self)
         self._drag_scroll_timer.setInterval(45)
         self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
@@ -256,10 +258,17 @@ class DashboardSchemaList(QWidget):
         if not field:
             return ""
         if isinstance(field, (list, tuple)):
-            return " · ".join(str(data.get(f, "") or "") for f in field if data.get(f))
+            return " ".join(str(data.get(f, "") or "") for f in field if data.get(f))
         return str(data.get(field, "") or "")
 
     def eventFilter(self, watched, event):
+        if self._drag_active and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._clear_drag_state()
+                return True
+        if self._drag_active and event.type() == QEvent.Type.WindowDeactivate:
+            self._clear_drag_state()
+
         if event.type() == QEvent.Type.MouseButtonPress:
             if event.button() == Qt.MouseButton.LeftButton:
                 index = self._row_index_for_widget(watched)
@@ -285,6 +294,7 @@ class DashboardSchemaList(QWidget):
                     self._drag_active = True
                     self.select(self._drag_source)
                     self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self._start_drag_preview()
                     self._drag_scroll_timer.start()
                 if self._drag_active:
                     self._update_drop_target(self._drag_global_position)
@@ -301,7 +311,7 @@ class DashboardSchemaList(QWidget):
                     self._update_drop_target(self._drag_global_position)
                 source = self._drag_source
                 target = self._drag_target
-                self._clear_drag_state()
+                self._clear_drag_state(keep_order=dragging and target is not None)
                 if dragging and target is not None:
                     self._reorder_data(source, target)
                     return True
@@ -324,40 +334,46 @@ class DashboardSchemaList(QWidget):
 
     def _update_drop_target(self, global_position):
         if not self._data:
-            self._drop_indicator.hide()
             self._drag_target = None
             return
         position = self.mapFromGlobal(global_position)
-        target = len(self._data)
-        indicator_y = self.height()
-        for index in range(len(self._data)):
-            info = self._row_widgets.get(index)
-            if info is None:
-                continue
-            card = info[0]
-            top = card.y()
-            bottom = top + card.height()
-            if position.y() < top:
-                target = index
-                indicator_y = top
-                break
-            if position.y() < bottom:
-                if position.y() < top + card.height() / 2.0:
-                    target = index
-                    indicator_y = top
-                else:
-                    target = index + 1
-                    indicator_y = bottom + 1
-                break
-        target = max(0, min(target, len(self._data)))
-        self._drag_target = target
-        height = max(2, round(2 * getattr(self.window(), "_scale", 1.0)))
-        indicator_y = max(
-            0, min(indicator_y - height // 2, max(0, self.height() - height))
+        source = self._drag_source
+        card = self._row_widgets[source][0]
+        others = sorted(
+            (info[0] for index, info in self._row_widgets.items() if index != source),
+            key=lambda widget: widget.y(),
         )
-        self._drop_indicator.setGeometry(0, indicator_y, self.width(), height)
-        self._drop_indicator.raise_()
-        self._drop_indicator.show()
+        target = sum(position.y() >= other.y() + other.height() / 2 for other in others)
+        # _reorder_data 接收移除源卡片之前的插入位置
+        self._drag_target = target + (target > source)
+        layout_index = target + (1 if self._add_widget is not None else 0)
+        if self._layout.indexOf(card) != layout_index:
+            self._layout.removeWidget(card)
+            self._layout.insertWidget(layout_index, card)
+            self._layout.activate()
+        if self._drag_preview is not None:
+            self._drag_preview.move(card.x(), position.y() - self._drag_offset.y())
+            self._drag_preview.raise_()
+
+    def _start_drag_preview(self):
+        self._finish_drop_animation()
+        card = self._row_widgets[self._drag_source][0]
+        self._drag_offset = card.mapFromGlobal(self._drag_start_position)
+        preview = QLabel(self)
+        preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        preview.setPixmap(card.grab())
+        preview.resize(card.size())
+        preview.move(card.pos())
+        preview.show()
+        preview.raise_()
+        self._drag_preview = preview
+        self._drag_original_effect = card.graphicsEffect()
+        # 不替换调用方可能设置的图形效果
+        if self._drag_original_effect is None:
+            effect = QGraphicsOpacityEffect(card)
+            effect.setOpacity(0.3)
+            card.setGraphicsEffect(effect)
+        QApplication.instance().installEventFilter(self)
 
     def _auto_scroll_drag(self):
         if self._drag_global_position is None:
@@ -376,15 +392,61 @@ class DashboardSchemaList(QWidget):
                 bar.setValue(bar.value() + step)
         self._update_drop_target(self._drag_global_position)
 
-    def _clear_drag_state(self):
+    def _clear_drag_state(self, keep_order=False):
         self._drag_scroll_timer.stop()
-        self._drop_indicator.hide()
+        if self._drag_active:
+            QApplication.instance().removeEventFilter(self)
+        if self._drag_source in self._row_widgets:
+            card = self._row_widgets[self._drag_source][0]
+            animate_drop = keep_order and self._drag_preview is not None
+            if animate_drop:
+                self._drop_card = card
+                self._drop_preview = self._drag_preview
+                self._drop_clear_effect = self._drag_original_effect is None
+                animation = QPropertyAnimation(self._drop_preview, b"pos", self)
+                animation.setDuration(120)
+                animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+                animation.setStartValue(self._drop_preview.pos())
+                animation.setEndValue(card.pos())
+                animation.finished.connect(self._finish_drop_animation)
+                self._drop_animation = animation
+                self._drag_preview = None
+                animation.start()
+            elif self._drag_original_effect is None and self._drag_preview is not None:
+                card.setGraphicsEffect(None)
+            if not keep_order:
+                original_index = self._drag_source + (1 if self._add_widget is not None else 0)
+                self._layout.removeWidget(card)
+                self._layout.insertWidget(original_index, card)
+                self._layout.activate()
+        if self._drag_preview is not None:
+            self._drag_preview.hide()
+            self._drag_preview.deleteLater()
+        self._drag_preview = None
+        self._drag_offset = None
+        self._drag_original_effect = None
         self.unsetCursor()
         self._drag_source = None
         self._drag_target = None
         self._drag_start_position = None
         self._drag_global_position = None
         self._drag_active = False
+
+    def _finish_drop_animation(self):
+        animation = self._drop_animation
+        self._drop_animation = None
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+        card, preview = self._drop_card, self._drop_preview
+        if card is not None and isValid(card) and self._drop_clear_effect:
+            card.setGraphicsEffect(None)
+        if preview is not None and isValid(preview):
+            preview.hide()
+            preview.deleteLater()
+        self._drop_card = None
+        self._drop_preview = None
+        self._drop_clear_effect = False
 
     def _reorder_data(self, source, target):
         count = len(self._data)
@@ -406,8 +468,22 @@ class DashboardSchemaList(QWidget):
             if expanded_index is not None and expanded_index in order
             else None
         )
+        self._expansion_starts = {
+            order.index(index): height
+            for index, height in self._expansion_starts.items()
+            if index in order
+        }
         reordered = [old_data[index] for index in order]
-        self.set_data(reordered)
+        self._data = reordered
+        self._row_widgets = {
+            new_index: self._row_widgets[old_index]
+            for new_index, old_index in enumerate(order)
+        }
+        for index, (card, _action_host) in self._row_widgets.items():
+            card.setProperty("rowIndex", index)
+        if self._selected_index is not None:
+            self._selected_index = order.index(self._selected_index)
+            self._selected_key = self._key(self._data[self._selected_index], self._selected_index)
 
         callback = self.schema.get("reorder_callback")
         if callable(callback):
@@ -418,13 +494,15 @@ class DashboardSchemaList(QWidget):
             return
         expandable = self.schema.get("expandable") or {}
         actions = expandable.get("actions", [])
+        if callable(actions):
+            actions = actions(self._data[index])
         if not actions:
             return
         record = self._data[index]
         # 与首页“退出”选单共用同一形式的菜单（Fluent 样式与弹出动画）
         dashboard = self.window()
         build_menu = getattr(dashboard, "_new_action_menu", None)
-        menu = build_menu() if callable(build_menu) else QMenu(self)
+        menu = build_menu() if callable(build_menu) else MarkdownMenu(self)
         previous = getattr(self, "_options_menu", None)
         if previous is not None:
             previous.close()
@@ -449,7 +527,7 @@ class DashboardSchemaList(QWidget):
             if callable(tool_tip):
                 tool_tip = tool_tip(record)
             if tool_tip:
-                menu_action.setToolTip(str(tool_tip))
+                menu_action.setToolTip(inline_tooltip(str(tool_tip)))
             menu_action.triggered.connect(
                 lambda _checked=False, cb=callback, rec=record, idx=index:
                 cb(rec, idx) if callable(cb) else None
@@ -498,6 +576,8 @@ class DashboardSchemaList(QWidget):
             card.update()
 
     def _make_icon(self, icon_spec, record, size):
+        if callable(icon_spec):
+            icon_spec = icon_spec(record)
         if isinstance(icon_spec, dict):
             field = icon_spec.get("field", "enabled")
             icon_spec = icon_spec.get("enabled" if (record or {}).get(field, True) is not False else "disabled", "")
@@ -515,14 +595,14 @@ class DashboardSchemaList(QWidget):
         icon_host.setObjectName("dashboardSchemaListIconHost")
         icon_host.setFixedSize(size, size)
         if isinstance(icon_spec, dict) and icon_spec.get("overlay"):
-            base = QLabel(glyph, icon_host)
+            base = MarkdownLabel(glyph, icon_host)
             base.setObjectName("dashboardSchemaListIcon")
             base.setAlignment(Qt.AlignmentFlag.AlignCenter)
             base.setGeometry(0, 0, size, size)
             base_font = QFont("Segoe MDL2 Assets")
             base_font.setPixelSize(max(1, round(size * 0.55)))
             base.setFont(base_font)
-            overlay = QLabel(str(icon_spec["overlay"]), icon_host)
+            overlay = MarkdownLabel(str(icon_spec["overlay"]), icon_host)
             overlay.setObjectName("dashboardSchemaListIconOverlay")
             overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
             overlay_offset = size // 2
@@ -532,7 +612,7 @@ class DashboardSchemaList(QWidget):
             overlay_font.setPixelSize(max(1, round(size * 0.32)))
             overlay.setFont(overlay_font)
         else:
-            label = QLabel(glyph, icon_host)
+            label = MarkdownLabel(glyph, icon_host)
             label.setObjectName("dashboardSchemaListIcon")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setGeometry(0, 0, size, size)
@@ -545,10 +625,12 @@ class DashboardSchemaList(QWidget):
         spec = self.schema
         item_spec = spec.get("item", {})
         host = DashboardListCard(tap_only=add_entry)
+        host.setProperty("rowIndex", index)
         host.setObjectName("dashboardSchemaListCard")
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         host.setProperty("selected", False)
         host_layout = QVBoxLayout(host)
+        host_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
         icon_spec = spec.get("add_icon") if add_entry else spec.get("icon")
@@ -569,7 +651,7 @@ class DashboardSchemaList(QWidget):
             # The standardized list permits exactly one subtitle line; cards
             # without a subtitle keep an empty line so all cards share a height.
             val = self._value(record, item_spec.get("subtitle"))
-            lbl = QLabel(val or " ")
+            lbl = MarkdownLabel(val or " ")
             lbl.setObjectName("settingsRowDescription")
             text_layout.addWidget(lbl)
 
@@ -596,13 +678,16 @@ class DashboardSchemaList(QWidget):
 
         action_host = None
         expandable = spec.get("expandable") or {}
-        if not add_entry and expandable.get("actions"):
+        actions = expandable.get("actions", [])
+        if callable(actions):
+            actions = actions(record)
+        if not add_entry and actions:
             action_host = _ActionFlowHost(host, header_layout.spacing())
             action_layout = action_host.flow
             text_offset = (icon.width() if icon else 0) + header_layout.spacing()
             action_layout.setContentsMargins(text_offset, text_gap * 3, 0, 0)
             action_layout.setSpacing(header_layout.spacing())
-            for action in expandable["actions"]:
+            for action in actions:
                 if action.get("menu_only"):
                     continue
                 action_label = action.get("label", "操作")
@@ -623,17 +708,17 @@ class DashboardSchemaList(QWidget):
                 if callable(tool_tip):
                     tool_tip = tool_tip(record)
                 if tool_tip:
-                    btn.setToolTip(str(tool_tip))
+                    btn.setToolTip(inline_tooltip(str(tool_tip)))
                 if action.get("pass_button"):
                     btn.clicked.connect(
                         lambda checked=False, cb=callback, rec=record,
-                        idx=index, button=btn:
-                        cb(rec, idx, button) if callable(cb) else None
+                        card=host, button=btn:
+                        cb(rec, card.property("rowIndex"), button) if callable(cb) else None
                     )
                 else:
                     btn.clicked.connect(
-                        lambda checked=False, cb=callback, rec=record, idx=index:
-                        cb(rec, idx) if callable(cb) else None
+                        lambda checked=False, cb=callback, rec=record, card=host:
+                        cb(rec, card.property("rowIndex")) if callable(cb) else None
                     )
                 action_layout.addWidget(btn)
             host_layout.addWidget(action_host)
@@ -654,15 +739,15 @@ class DashboardSchemaList(QWidget):
                 title.clicked.connect(callback)
                 host.clicked.connect(callback)
         else:
-            title.clicked.connect(lambda row=index: self._title_clicked(row))
-            host.clicked.connect(lambda row=index: self._title_clicked(row))
+            title.clicked.connect(lambda card=host: self._title_clicked(card.property("rowIndex")))
+            host.clicked.connect(lambda card=host: self._title_clicked(card.property("rowIndex")))
             for watched in (host, *host.findChildren(QWidget)):
                 if isinstance(watched, DashboardColorButton):
                     continue
                 watched.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 watched.customContextMenuRequested.connect(
-                    lambda position, widget=watched, row=index:
-                    self._show_options(row, widget.mapToGlobal(position))
+                    lambda position, widget=watched, card=host:
+                    self._show_options(card.property("rowIndex"), widget.mapToGlobal(position))
                 )
                 if (
                     action_host is None
@@ -678,11 +763,21 @@ class DashboardSchemaList(QWidget):
             self._row_widgets[index] = (host, action_host)
             if action_host is not None:
                 action_host.setHeightRefreshCallback(
-                    lambda row=index: self._refresh_action_height(row)
+                    lambda card=host: self._refresh_card_action_height(card)
                 )
         return host
 
+    def _refresh_card_action_height(self, card):
+        if not isValid(self) or not isValid(card):
+            return
+        index = card.property("rowIndex")
+        if self._row_widgets.get(index, (None,))[0] is card:
+            self._refresh_action_height(index)
+
     def set_data(self, data):
+        self._finish_drop_animation()
+        if self._drag_source is not None:
+            self._clear_drag_state()
         previous_key = self._selected_key
         previous_expanded = self._expanded_index
         self._data = list(data or [])
@@ -720,6 +815,9 @@ class DashboardSchemaList(QWidget):
     def _clear_rows(self):
         self._expand_animation.stop()
         self._expansion_starts.clear()
+        for _card, action_host in self._row_widgets.values():
+            if action_host is not None and isValid(action_host):
+                action_host.setHeightRefreshCallback(None)
         self._row_widgets = {}
         self._add_widget = None
         self._placeholder = None
@@ -727,11 +825,11 @@ class DashboardSchemaList(QWidget):
             entry = self._layout.takeAt(0)
             widget = entry.widget()
             if widget is not None:
-                widget.setParent(None)
+                widget.hide()
                 widget.deleteLater()
 
     def _make_placeholder(self):
-        placeholder = QLabel(str(self.schema.get("empty_text", "暂无项目")))
+        placeholder = MarkdownLabel(str(self.schema.get("empty_text", "暂无项目")))
         placeholder.setObjectName("dashboardSchemaListEmpty")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._layout.addWidget(placeholder)

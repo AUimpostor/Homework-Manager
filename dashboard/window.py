@@ -1,19 +1,19 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
 from pathlib import Path
@@ -32,7 +32,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -50,12 +50,14 @@ from PySide6.QtWidgets import (
 )
 
 from config import data_directory, load_config, save_config
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_builtin_document, _load_builtin_home_cards, _load_dashboard_entries
 from dashboard.component_host import DashboardComponentHost
 from dashboard.constants import (
     ACCENT,
     CAPTION_BUTTON_WIDTH,
     MAX_UI_SCALE,
+    MIN_DASHBOARD_WIDTH,
     MIN_UI_SCALE,
     WINDOW_TITLE,
 )
@@ -71,6 +73,7 @@ from dashboard.pages.push import DashboardPushPage
 from dashboard.pages.settings import DashboardSettingsPage
 from dashboard.popup import AnimatedActionMenu, DashboardPopupLayer
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, DASHBOARD_ROOT
+from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.search import GlobalSearchController, SearchLineEdit
 from dashboard.widgets.cards import FeatureCard
@@ -143,7 +146,6 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("fluentDashboard")
         self.setWindowTitle(WINDOW_TITLE)
-        self.setContentsMargins(0, 0, 0, 0)
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.FramelessWindowHint
@@ -154,6 +156,9 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._acrylic_enabled = bool(
             load_config(CONFIG_FILE).get("dashboard_full_acrylic", True)
         )
+        # DWM paints acrylic across the dashboard HWND, including transparent margins
+        self._use_resize_input_ring = self._acrylic_enabled and sys.platform == "win32"
+        self._update_resize_margins()
         self._acrylic_drag_fallback = False
         self._acrylic_drag_timer = QTimer(self)
         self._acrylic_drag_timer.setSingleShot(True)
@@ -354,8 +359,8 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._reveal_fade = QPropertyAnimation(
             self._reveal_overlay, b"revealOpacity", self
         )
-        self._reveal_fade.setDuration(50)
-        self._reveal_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._reveal_fade.setDuration(180)
+        self._reveal_fade.setEasingCurve(QEasingCurve.Type.InOutCubic)
         self._title_bar = TitleBar(self, self._stack)
         self._position_title_bar()
         self._resize_handler = WindowResizeHandler(self, shell)
@@ -369,7 +374,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         page.setSpacing(0)
         self._page = page
 
-        heading = QLabel(WINDOW_TITLE)
+        heading = MarkdownLabel(WINDOW_TITLE)
         heading.setObjectName("pageTitle")
         heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_font = QFont()
@@ -395,7 +400,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         search_container.setObjectName("homeSearchContainer")
         search_row = QHBoxLayout(search_container)
         search_row.setContentsMargins(0, 0, 0, 0)
-        search_row.addWidget(self.search, 0, Qt.AlignmentFlag.AlignHCenter)
+        search_row.addWidget(self.search)
         page.addWidget(search_container)
 
         self._search_gap = QSpacerItem(
@@ -414,7 +419,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         page.addStretch(1)
 
         self.home_exit_button = DashboardColorButton(
-            "", "#FFFFFF", scroll_area, customizable_color=False
+            "", theme_color("#FFFFFF"), scroll_area, customizable_color=False
         )
         self.home_exit_button.setObjectName("homeExitButton")
         self.home_exit_button.setAccessibleName("退出")
@@ -502,6 +507,8 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
     def _show_home_exit_popup(self):
         menu = self._new_action_menu()
         populate_dashboard_action_menu(menu, [
+            {"label": "\u00a0\u00a0关闭窗口", "icon": "\uE8BB",
+             "callback": self.close},
             {"label": "\u00a0\u00a0退出", "icon": "\uE7E8",
              "callback": lambda: request_main_action("exit")},
             {"label": "\u00a0\u00a0重启", "icon": "\uE777",
@@ -593,7 +600,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         card_description_size = max(9, round(14 * scale))
         search_pad_left = max(6, round(12 * scale))
         search_pad_right = max(10, round(24 * scale))
-        self.setStyleSheet(
+        self.setStyleSheet(theme_stylesheet(
             f"""
             QWidget#windowShell {{
                 background: transparent;
@@ -628,6 +635,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             }}
             QLineEdit#searchBox, QLineEdit#settingsSearch {{
                 background: #ffffff;
+                color: #242328;
                 border: none;
                 border-radius: 0px;
                 padding: 0px {search_pad_right}px 0px {search_pad_left}px;
@@ -646,7 +654,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 background: #e5f1f7;
             }}
             QLabel#featureIcon {{
-                color: {ACCENT};
+                color: #315E7D;
                 background: transparent;
             }}
             QLabel#featureTitle {{
@@ -707,25 +715,17 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 color: #ffffff;
             }}
             """
-        )
+        ))
         self._shared_sidebar.setStyleSheet(
-            standard_dashboard_page_chrome_style(
+            theme_stylesheet(standard_dashboard_page_chrome_style(
                 scale, search_pad_left, search_pad_right
-            )
+            ))
         )
 
     def _resize_search(self):
         if self._home_initialized:
             self.search.ensurePolished()
-            height = self.search.fontMetrics().height() + round(12 * self._scale)
             self.search.configure_responsive(self._scale)
-            home_available_width = max(1, self.search.parentWidget().width())
-            self.search.setFixedWidth(
-                min(
-                    round(SearchLineEdit.MAX_WIDTH * self._scale),
-                    home_available_width,
-                )
-            )
         self._shared_sidebar.search.ensurePolished()
         height = (
             self._shared_sidebar.search.fontMetrics().height()
@@ -745,7 +745,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         bounds = screen.availableGeometry()
         edge = round(24 * scale)
-        minimum_width = max(1, min(round(520 * scale), bounds.width() - edge))
+        minimum_width = max(1, min(round(MIN_DASHBOARD_WIDTH * scale), bounds.width() - edge))
         minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
         self.setMinimumSize(minimum_width, minimum_height)
 
@@ -768,8 +768,10 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             and not self._closing
         ):
             if not self._acrylic_drag_fallback:
+                self._stop_acrylic_fallback_animation()
                 self._acrylic_drag_fallback = True
-                self._animate_acrylic_fallback(1.0)
+                self._shared_sidebar.dragFallbackProgress = 1.0
+                self._apply_native_acrylic(False)
             self._acrylic_drag_timer.start()
 
     def _restore_acrylic_after_move(self):
@@ -783,27 +785,27 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             and not self._closing
         )
         self._apply_native_acrylic(should_enable)
-        if should_enable:
+        if should_enable and self._native_backdrop_enabled:
             self._animate_acrylic_fallback(0.0)
 
+    def _stop_acrylic_fallback_animation(self):
+        animation = getattr(self, "_acrylic_fallback_animation", None)
+        if animation is not None:
+            animation.stop()
+            self._acrylic_fallback_animation = None
+
     def _animate_acrylic_fallback(self, target):
-        sidebar = self._shared_sidebar
-        previous = getattr(self, "_acrylic_fallback_animation", None)
-        if previous is not None:
-            previous.stop()
+        self._stop_acrylic_fallback_animation()
         animation = QPropertyAnimation(
-            sidebar, b"dragFallbackProgress", self
+            self._shared_sidebar, b"dragFallbackProgress", self
         )
         animation.setDuration(180)
-        animation.setStartValue(sidebar.dragFallbackProgress)
+        animation.setStartValue(self._shared_sidebar.dragFallbackProgress)
         animation.setEndValue(float(target))
         animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        if target >= 1.0:
-            animation.finished.connect(
-                lambda: self._apply_native_acrylic(False)
-                if self._acrylic_drag_fallback
-                else None
-            )
+        animation.finished.connect(
+            lambda: setattr(self, "_acrylic_fallback_animation", None)
+        )
         self._acrylic_fallback_animation = animation
         animation.start()
 
@@ -812,6 +814,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         if not hasattr(self, "_title_bar"):
             return
         if event.type() == QEvent.Type.WindowStateChange:
+            self._update_resize_margins()
             self._title_bar.set_maximized(self.isMaximized())
         if event.type() == QEvent.Type.ActivationChange:
             if self._acrylic_drag_fallback:
@@ -821,10 +824,30 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                     self._acrylic_enabled and not self.isMinimized()
                 )
                 if self._acrylic_enabled:
-                    self._animate_acrylic_fallback(0.0)
+                    self._shared_sidebar.dragFallbackProgress = 0.0
+
+    def _update_resize_margins(self):
+        margin = 0 if (
+            self._use_resize_input_ring or self.isMaximized() or self.isFullScreen()
+        ) else 3
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Windows ignores fully transparent pixels during hit testing
+        if self.contentsMargins().left():
+            painter = QPainter(self)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            color = QColor(0, 0, 0, 1)
+            painter.fillRect(0, 0, self.width(), 3, color)
+            painter.fillRect(0, self.height() - 3, self.width(), 3, color)
+            painter.fillRect(0, 3, 3, self.height() - 6, color)
+            painter.fillRect(self.width() - 3, 3, 3, self.height() - 6, color)
+            painter.end()
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._resize_handler.sync_input_ring()
         self._apply_native_acrylic(
             self._acrylic_enabled
             and self.isActiveWindow()
@@ -841,7 +864,8 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         try:
             self._native_backdrop_enabled = _set_acrylic_backdrop(
-                self.winId(), bool(enabled)
+                self.winId(), bool(enabled),
+                0x9925211F if DARK_MODE else 0x66F8FBFD,
             )
         except (
             AttributeError,
@@ -896,7 +920,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
         font.setPixelSize(max(9, round(14 * scale)))
         menu.setFont(font)
-        menu.setStyleSheet(
+        menu.setStyleSheet(theme_stylesheet(
             f"""
             QMenu#settingsCancelMenu {{
                 background: #f2f2f2;
@@ -916,7 +940,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 color: #242328;
             }}
             """
-        )
+        ))
         return menu
 
     def _popup_action_menu(self, menu, anchor):
@@ -1062,9 +1086,6 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
     def _open_requested_page(self, page):
         if page != "assignment" or self._lazy_build_pending:
             return
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
         self.open_page(page)
 
     def set_shutdown_event(self, event):
@@ -1098,6 +1119,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._component_runtime.shutdown()
         QApplication.instance().removeEventFilter(self._global_search)
         self._global_search.popup.hide()
+        self._resize_handler.sync_input_ring()
         self._resize_handler._update_resize_cursor(Qt.Edges())
         QApplication.instance().removeEventFilter(self._resize_handler)
         geometry = (

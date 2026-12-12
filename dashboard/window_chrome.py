@@ -1,26 +1,27 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QRegion
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
 
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.constants import (
     ACCENT,
     CAPTION_BUTTON_WIDTH,
@@ -56,7 +57,7 @@ class TitleBar(QWidget):
         self._window = window
         self._settings_mode = False
 
-        self._title = QLabel("仪表盘")
+        self._title = MarkdownLabel("仪表盘")
         self._title.setObjectName("captionTitle")
         self._title.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -213,6 +214,23 @@ class TitleBar(QWidget):
         self._maximize.setToolTip("还原" if maximized else "最大化")
 
 
+class _ResizeInputRing(QWidget):
+    def __init__(self, window):
+        super().__init__(
+            window, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.NoDropShadowWindowHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        # A nonzero alpha keeps the layered window eligible for mouse input
+        painter.fillRect(event.rect(), QColor(0, 0, 0, 1))
+        painter.end()
+
+
 class WindowResizeHandler(QObject):
     def __init__(self, window, shell):
         super().__init__(window)
@@ -220,10 +238,40 @@ class WindowResizeHandler(QObject):
         self._shell = shell
         self._resize_start = None
         self._cursor_override = False
+        self._input_ring = None
+        if window._use_resize_input_ring:
+            self._input_ring = _ResizeInputRing(window)
+        window.setMouseTracking(True)
         QApplication.instance().installEventFilter(self)
+
+    def sync_input_ring(self):
+        ring = self._input_ring
+        window = self._window
+        if ring is None:
+            return
+        if (
+            not window.isVisible() or window.isMinimized()
+            or window.isMaximized() or window.isFullScreen() or window._closing
+        ):
+            ring.hide()
+            return
+        inner = QRect(self._shell.mapToGlobal(QPoint()), self._shell.size())
+        outer = inner.adjusted(-3, -3, 3, 3)
+        ring.setGeometry(outer)
+        ring.setMask(QRegion(ring.rect()).subtracted(
+            QRegion(inner.translated(-outer.topLeft()))
+        ))
+        if not ring.isVisible():
+            ring.show()
 
     def _resize_edges(self, position):
         edges = Qt.Edges()
+        # Include a small strip just outside the shell so the border is easier
+        # to grab without changing the visible resize width inside the window.
+        outer_extension = 3
+        if not (-outer_extension <= position.x() < self._shell.width() + outer_extension and
+                -outer_extension <= position.y() < self._shell.height() + outer_extension):
+            return edges
         if position.x() < RESIZE_HIT_WIDTH:
             edges |= Qt.Edge.LeftEdge
         if position.x() >= self._shell.width() - RESIZE_HIT_WIDTH:
@@ -291,7 +339,16 @@ class WindowResizeHandler(QObject):
         self._window.setGeometry(QRect(QPoint(left, top), QPoint(right, bottom)))
 
     def eventFilter(self, watched, event):
-        if not isinstance(watched, QWidget) or watched.window() is not self._window:
+        if watched is self._window and self._input_ring is not None:
+            if event.type() == QEvent.Type.Hide:
+                self._input_ring.hide()
+            elif event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.WindowStateChange):
+                self.sync_input_ring()
+        if watched is self._shell and event.type() == QEvent.Type.Resize:
+            self.sync_input_ring()
+        if watched is not self._input_ring and (
+            not isinstance(watched, QWidget) or watched.window() is not self._window
+        ):
             return super().eventFilter(watched, event)
 
         if (
@@ -309,9 +366,7 @@ class WindowResizeHandler(QObject):
             self._window._position_home_exit()
 
         if event.type() == QEvent.Type.Leave:
-            if not self._shell.rect().contains(
-                self._shell.mapFromGlobal(QCursor.pos())
-            ):
+            if not self._resize_edges(self._shell.mapFromGlobal(QCursor.pos())):
                 self._update_resize_cursor(Qt.Edges())
             return super().eventFilter(watched, event)
 

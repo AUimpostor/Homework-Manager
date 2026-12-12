@@ -2,6 +2,9 @@
   "id": "hwm",
   "name": "Homework Manager",
   "description": "Homework Manager 内置组件",
+  "author": "AUimpostor",
+  "icon": "\uE74C",
+  "website":"https://github.com/AUimpostor/Homework-Manager",
   "permissions": [
     "open_web",
     "open_file"

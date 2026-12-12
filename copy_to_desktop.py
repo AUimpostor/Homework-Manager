@@ -15,19 +15,48 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""Copy project files to the desktop while honoring the root .gitignore."""
+"""Copy the project to the desktop while honoring its .gitignore rules."""
 
 from __future__ import annotations
 
-import os
-import re
 import shutil
+import subprocess
+import sys
+import re
 from pathlib import Path
 
 
-def compile_pattern(pattern: str) -> re.Pattern[str]:
-    """Translate the Git ignore wildcards used by .gitignore to a regex."""
-    result = ["^"]
+def ignored_paths(project_root: Path, paths: list[Path]) -> set[str]:
+    """Return project-relative paths ignored by Git."""
+    if not paths:
+        return set()
+
+    relative_paths = [path.relative_to(project_root).as_posix() for path in paths]
+    input_data = b"\0".join(path.encode("utf-8", errors="surrogateescape") for path in relative_paths) + b"\0"
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(project_root), "check-ignore", "--no-index", "--stdin", "-z"],
+            input=input_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError:
+        return ignored_paths_without_git(project_root, relative_paths)
+
+    if result.returncode not in (0, 1):
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(message or "Git 无法读取 .gitignore 规则")
+    return {
+        path.decode("utf-8", errors="surrogateescape")
+        for path in result.stdout.split(b"\0")
+        if path
+    }
+
+
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """Translate the Git ignore wildcards used in a pattern into a regex."""
+    parts = []
     index = 0
     while index < len(pattern):
         char = pattern[index]
@@ -35,115 +64,105 @@ def compile_pattern(pattern: str) -> re.Pattern[str]:
             if index + 1 < len(pattern) and pattern[index + 1] == "*":
                 index += 1
                 if index + 1 < len(pattern) and pattern[index + 1] == "/":
-                    result.append("(?:.*/)?")
+                    parts.append("(?:.*/)?")
                     index += 1
                 else:
-                    result.append(".*")
+                    parts.append(".*")
             else:
-                result.append("[^/]*")
+                parts.append("[^/]*")
         elif char == "?":
-            result.append("[^/]")
-        elif char == "[":
-            end = pattern.find("]", index + 1)
-            if end == -1:
-                result.append(r"\[")
-            else:
-                character_class = pattern[index + 1 : end]
-                if character_class.startswith("!"):
-                    character_class = "^" + character_class[1:]
-                result.append("[" + character_class + "]")
-                index = end
+            parts.append("[^/]")
+        elif char == "\\" and index + 1 < len(pattern):
+            index += 1
+            parts.append(re.escape(pattern[index]))
         else:
-            result.append(re.escape(char))
+            parts.append(re.escape(char))
         index += 1
-    result.append("$")
-    return re.compile("".join(result))
+    return re.compile("^" + "".join(parts) + "$")
 
 
-def read_ignore_rules(ignore_file: Path) -> list[tuple[bool, bool, bool, re.Pattern[str]]]:
+def ignored_paths_without_git(project_root: Path, paths: list[str]) -> set[str]:
+    """Apply the project's root .gitignore patterns when Git is unavailable."""
+    ignore_file = project_root / ".gitignore"
+    if not ignore_file.is_file():
+        raise RuntimeError("找不到 Git，也没有项目 .gitignore 文件")
+
     rules = []
-    if not ignore_file.exists():
-        return rules
-
-    for raw_line in ignore_file.read_text(encoding="utf-8").splitlines():
+    for raw_line in ignore_file.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.rstrip()
         if not line or line.startswith("#"):
             continue
-
-        negated = line.startswith("!")
+        negated = line.startswith("!") and not line.startswith("\\!")
         if negated:
             line = line[1:]
-        elif line.startswith(r"\!"):
+        elif line.startswith("\\#") or line.startswith("\\!"):
             line = line[1:]
-
         directory_only = line.endswith("/")
-        rooted = line.startswith("/")
-        line = line.strip("/")
+        line = line.strip("/") if line.startswith("/") else line.rstrip("/")
         if not line:
             continue
+        anchored = "/" in line
+        rules.append((negated, directory_only, anchored, _glob_regex(line)))
 
-        rooted = rooted or "/" in line
-        rules.append((negated, directory_only, rooted, compile_pattern(line)))
-    return rules
-
-
-def is_ignored(relative_path: str, is_directory: bool, rules: list) -> bool:
-    parts = relative_path.split("/")
-    ignored = False
-    for part_count in range(1, len(parts) + 1):
-        candidate = "/".join(parts[:part_count])
-        candidate_is_directory = part_count < len(parts) or is_directory
-        for negated, directory_only, rooted, matcher in rules:
-            if directory_only and not candidate_is_directory:
-                continue
-            matched = bool(matcher.fullmatch(candidate)) if rooted else bool(
-                matcher.fullmatch(parts[part_count - 1])
-            )
-            if matched:
-                ignored = not negated
+    ignored = set()
+    for path in paths:
+        parts = path.split("/")
+        is_ignored = False
+        for end in range(1, len(parts) + 1):
+            candidate = "/".join(parts[:end])
+            is_directory = end < len(parts)
+            for negated, directory_only, anchored, matcher in rules:
+                if directory_only and not is_directory:
+                    continue
+                matched = bool(matcher.fullmatch(candidate)) if anchored else any(
+                    matcher.fullmatch(part) for part in parts[:end]
+                )
+                if matched:
+                    is_ignored = not negated
+        if is_ignored:
+            ignored.add(path)
     return ignored
 
 
-def main() -> None:
-    source = Path(__file__).resolve().parent
-    destination = Path.home() / "Desktop" / "hwm copied"
-    rules = read_ignore_rules(source / ".gitignore")
+def copy_project(project_root: Path, destination: Path) -> int:
+    """Copy non-ignored files, preserving paths and existing destination extras."""
+    project_root = project_root.resolve()
+    destination = destination.resolve()
+    if destination == project_root or project_root in destination.parents:
+        raise ValueError("目标文件夹不能位于项目目录内")
 
+    files = [
+        path
+        for path in project_root.rglob("*")
+        if path.is_file() and not path.is_symlink() and ".git" not in path.relative_to(project_root).parts
+    ]
+    ignored = ignored_paths(project_root, files)
     copied = 0
-    destination.mkdir(parents=True, exist_ok=True)
-    for current_root, directory_names, file_names in os.walk(source, followlinks=False):
-        current = Path(current_root)
-        relative_directory = current.relative_to(source).as_posix()
-        if relative_directory == ".":
-            relative_directory = ""
 
-        directory_names[:] = [
-            name
-            for name in directory_names
-            if name != ".git"
-            and not (current / name).is_symlink()
-            and not is_ignored(
-                f"{relative_directory}/{name}".lstrip("/"), True, rules
-            )
-        ]
+    for source in files:
+        relative = source.relative_to(project_root).as_posix()
+        if relative in ignored:
+            continue
+        target = destination / source.relative_to(project_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied += 1
 
-        for name in file_names:
-            source_file = current / name
-            if source_file.is_symlink():
-                continue
-            relative_path = f"{relative_directory}/{name}".lstrip("/")
-            if is_ignored(relative_path, False, rules):
-                continue
+    return copied
 
-            destination_file = destination / relative_path
-            destination_file.parent.mkdir(parents=True, exist_ok=True)
-            if destination_file.is_symlink():
-                raise RuntimeError(f"Refusing to write through destination symlink: {destination_file}")
-            shutil.copy2(source_file, destination_file)
-            copied += 1
 
-    print(f"Copied {copied} files to: {destination}")
+def main() -> int:
+    project_root = Path(__file__).resolve().parent
+    destination = Path.home() / "Desktop" / "hwm copied"
+    try:
+        count = copy_project(project_root, destination)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"复制失败：{error}", file=sys.stderr)
+        return 1
+
+    print(f"已复制 {count} 个文件到：{destination}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

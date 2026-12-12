@@ -1,23 +1,24 @@
-# Homework Manager
-# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# SPDX-FileCopyrightText: 2026 AUimpostor <auimpostor@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# This program is free software: you can redistribute it and/or modify
+# Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>
+# Homework Manager is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful,
+# Homework Manager is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QScrollArea, QScroller
+from dashboard.theme import DARK_MODE, theme_color
 
 
 def enable_touch_scrolling(scroll_area):
@@ -33,7 +34,7 @@ class _AutoHideScrollBars(QObject):
     COLLAPSED_EXTENT = 2
     # 折叠后仅剩 2px 宽，原生浅灰滑块在白底上几乎不可见，
     # 折叠态需换用更深的颜色保证可辨识度
-    COLLAPSED_HANDLE_COLOR = "#4B4B4B"
+    COLLAPSED_HANDLE_COLOR = theme_color("#4B4B4B")
     HIT_TOLERANCE = 3
 
     def __init__(self, scroll_area):
@@ -141,6 +142,19 @@ class _AutoHideScrollBars(QObject):
                 rules.append(
                     "{}:{} {{ {} }}".format(selector, direction, size_rule)
                 )
+                track, handle, hover, pressed, line = (
+                    ("#25282b", "#707a80", "#89969c", "#69c8d0", "#303438")
+                    if DARK_MODE else
+                    ("#f1f3f4", "#a0a7aa", "#808b90", "#315e7d", "#e5e9eb")
+                )
+                rules.extend((
+                    "{0}:{1} {{ background: {2}; }}".format(selector, direction, track),
+                    "{0}::handle:{1} {{ background: {2}; border: none; min-height: 24px; min-width: 24px; }}".format(selector, direction, handle),
+                    "{0}::handle:{1}:hover {{ background: {2}; }}".format(selector, direction, hover),
+                    "{0}::handle:{1}:pressed {{ background: {2}; }}".format(selector, direction, pressed),
+                    "{0}::add-page:{1}, {0}::sub-page:{1} {{ background: transparent; }}".format(selector, direction),
+                    "{0}::add-line:{1}, {0}::sub-line:{1} {{ background: {2}; border: none; }}".format(selector, direction, line),
+                ))
         if rules:
             stylesheet = "\n".join(
                 item for item in (self._base_stylesheet, "\n".join(rules)) if item
@@ -237,6 +251,7 @@ class _ContentWidthScrollArea(QScrollArea):
 
 
 RESTART_REQUIRED_CONFIG_KEYS = (
+    "dashboard_dark_mode",
     "open_action",
     "tray_click_action",
     "tray_menu_action_order",
