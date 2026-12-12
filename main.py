@@ -680,8 +680,11 @@ def show_school_class_prompt(force_show=False):
 def resolve_registered_version_mismatch():
     """Ask how to handle an older or otherwise different registered version."""
     registered_version = registered_app_version()
-    if not registered_version or registered_version == APP_VERSION:
+    if registered_version == APP_VERSION:
         return "continue"
+    if registered_version is None and not is_app_registered():
+        return "continue"
+    registered_version_label = registered_version or "未知（注册表版本值缺失）"
 
     root = tk.Tk()
     root.withdraw()
@@ -696,8 +699,9 @@ def resolve_registered_version_mismatch():
     ttk.Label(
         outer,
         text=("此电脑已注册的 Homework Manager 版本与当前程序不同\n\n"
-              "已注册版本：{}\n当前程序版本：{}").format(
-                  registered_version, APP_VERSION
+              "已注册版本：{}\n当前程序版本：{}\n\n"
+              "请选择卸载之前的版本、覆写注册表数据或退出").format(
+                  registered_version_label, APP_VERSION
               ),
         justify="left",
         font=("Microsoft YaHei UI", 10),
@@ -728,18 +732,23 @@ def resolve_registered_version_mismatch():
             register_uninstall_entry()
         except OSError as error:
             messagebox.showerror("注册表更新失败", str(error))
-            return False
+            return None
         return "welcome"
     if choice["value"] == "uninstall":
         command = registered_uninstall_command()
         if not command:
             messagebox.showerror("无法卸载", "注册表中没有找到之前版本的卸载程序")
-            return False
+            return None
         try:
-            subprocess.Popen(command, cwd=str(APPLICATION_DIR), shell=False)
+            result = subprocess.run(command, cwd=str(APPLICATION_DIR), shell=False)
+            if result.returncode != 0:
+                messagebox.showerror(
+                    "卸载未完成",
+                    "之前版本的卸载程序已退出，退出代码：{}".format(result.returncode),
+                )
         except OSError as error:
             messagebox.showerror("无法启动卸载程序", str(error))
-        return False
+        return None
     return None
 
 
