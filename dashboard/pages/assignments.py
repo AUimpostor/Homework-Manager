@@ -18,7 +18,7 @@
 import copy
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -56,6 +56,7 @@ from dashboard.widgets.inputs import (
     SettingsLineEdit,
     SettingsSwitch,
 )
+from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -380,7 +381,57 @@ class DashboardAssignmentPage(DashboardPage):
         initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
         form.addWidget(text_editor, 1)
-        form.addWidget(clipboard_scroll)
+        clipboard_row = QHBoxLayout()
+        clipboard_row.setContentsMargins(0, 0, 0, 0)
+        clipboard_row.addWidget(clipboard_scroll, 1)
+
+        class ExpandedClipboardScroll(QScrollArea):
+            def resizeEvent(scroll_self, event):
+                super().resizeEvent(event)
+                QTimer.singleShot(0, update_expanded_height)
+
+        expanded_scroll = ExpandedClipboardScroll()
+        expanded_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        expanded_scroll.setWidgetResizable(True)
+        expanded_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        expanded_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QWidget#expandedClipboardHost { background: transparent; }"
+        )
+        enable_auto_hide_scrollbars(expanded_scroll)
+        enable_touch_scrolling(expanded_scroll)
+        expanded_host = QWidget()
+        expanded_host.setObjectName("expandedClipboardHost")
+        expanded_layout = FlowLayout(
+            expanded_host, alignment=Qt.AlignmentFlag.AlignLeft
+        )
+        expanded_scroll.setWidget(expanded_host)
+        expanded_scroll.hide()
+        clipboard_row.addWidget(expanded_scroll, 1)
+        expand_button = DashboardColorButton("展开")
+        expand_button.apply_scale(self._scale)
+        clipboard_row.addWidget(expand_button, 0, Qt.AlignmentFlag.AlignTop)
+        form.addLayout(clipboard_row)
+
+        def update_expanded_height():
+            if expanded_scroll.isHidden():
+                return
+            height = expanded_layout.heightForWidth(expanded_scroll.viewport().width())
+            expanded_scroll.setFixedHeight(
+                min(max(1, height + 2), max(48, round(180 * self._scale)))
+            )
+
+        def toggle_clipboard_expanded():
+            expanded = expanded_scroll.isHidden()
+            clipboard_scroll.setVisible(not expanded)
+            expanded_scroll.setVisible(expanded)
+            expand_button.setText("收起" if expanded else "展开")
+            if expanded:
+                QTimer.singleShot(0, update_expanded_height)
+
+        expand_button.clicked.connect(toggle_clipboard_expanded)
 
         def load_clipboard_buttons():
             configured = load_config(CONFIG_FILE).get(
@@ -508,53 +559,57 @@ class DashboardAssignmentPage(DashboardPage):
             self.dashboard._popup_action_menu(menu, button)
 
         def refresh_clipboard_buttons():
-            while clipboard_layout.count():
-                item = clipboard_layout.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.deleteLater()
+            for layout in (clipboard_layout, expanded_layout):
+                while layout.count():
+                    item = layout.takeAt(0)
+                    widget = item.widget()
+                    if widget is not None:
+                        widget.hide()
+                        widget.deleteLater()
             total_width = 0
             button_heights = []
             for button_index, item in load_clipboard_buttons():
-                button = DashboardColorButton(item["display_name"])
-                button.apply_scale(self._scale)
-                button_height = button.sizeHint().height()
-                button.setFixedHeight(button_height)
-                button_heights.append(button_height)
-                button.setFixedWidth(
-                    button.fontMetrics().horizontalAdvance(button.text())
-                    + round(20 * self._scale)
-                )
-                button.clicked.connect(
-                    lambda _checked=False, value=item["content"]:
-                    append_clipboard_content(value)
-                )
-                button.setContextMenuPolicy(
-                    Qt.ContextMenuPolicy.CustomContextMenu
-                )
-                button.customContextMenuRequested.connect(
-                    lambda _position, target=button, index=button_index,
-                    record=item:
-                    show_clipboard_button_menu(target, index, record)
-                )
-                clipboard_layout.addWidget(button)
+                for layout in (clipboard_layout, expanded_layout):
+                    button = DashboardColorButton(item["display_name"])
+                    button.apply_scale(self._scale)
+                    button.setFixedHeight(button.sizeHint().height())
+                    button.setFixedWidth(
+                        button.fontMetrics().horizontalAdvance(button.text())
+                        + round(20 * self._scale)
+                    )
+                    button.clicked.connect(
+                        lambda _checked=False, value=item["content"]:
+                        append_clipboard_content(value)
+                    )
+                    button.setContextMenuPolicy(
+                        Qt.ContextMenuPolicy.CustomContextMenu
+                    )
+                    button.customContextMenuRequested.connect(
+                        lambda _position, target=button, index=button_index,
+                        record=item:
+                        show_clipboard_button_menu(target, index, record)
+                    )
+                    layout.addWidget(button)
+                button_heights.append(button.height())
                 total_width += button.width()
-            add_button = DashboardColorButton("+", ACCENT)
-            add_button.apply_scale(self._scale)
-            add_height = add_button.sizeHint().height()
-            add_button.setFixedSize(
-                max(round(36 * self._scale), add_button.sizeHint().width()),
-                add_height,
-            )
+            for layout in (clipboard_layout, expanded_layout):
+                add_button = DashboardColorButton("+", ACCENT)
+                add_button.apply_scale(self._scale)
+                add_height = add_button.sizeHint().height()
+                add_button.setFixedSize(
+                    max(round(36 * self._scale), add_button.sizeHint().width()),
+                    add_height,
+                )
+                add_button.clicked.connect(
+                    lambda _checked=False: open_clipboard_button_editor()
+                )
+                layout.addWidget(add_button)
             button_heights.append(add_height)
-            add_button.clicked.connect(
-                lambda _checked=False: open_clipboard_button_editor()
-            )
-            clipboard_layout.addWidget(add_button)
             total_width += add_button.width()
             clipboard_layout.setSpacing(
                 max(1, round(add_button.fontMetrics().height() * 0.6))
             )
+            expanded_layout.setSpacing(clipboard_layout.spacing())
             if clipboard_layout.count() > 1:
                 total_width += clipboard_layout.spacing() * (
                     clipboard_layout.count() - 1
@@ -564,6 +619,7 @@ class DashboardAssignmentPage(DashboardPage):
             row_height = max(button_heights)
             clipboard_host.setFixedHeight(row_height)
             clipboard_scroll.setFixedHeight(row_height + max(4, round(8 * self._scale)))
+            QTimer.singleShot(0, update_expanded_height)
 
         refresh_clipboard_buttons()
 
