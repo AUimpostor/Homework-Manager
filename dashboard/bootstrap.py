@@ -324,8 +324,6 @@ def main():
         splash = StartupSplash(geometry, asset_dir, splash_background)
         splash.show()
         app.processEvents()
-        # 首帧已经上屏，托盘可以撤下自己的同像素窗口了
-        set_splash_event("fluent_dashboard")
 
     try:
         window = Dashboard(initial_page=_open_page_from_args())
@@ -362,6 +360,9 @@ def main():
     app.processEvents()
     _focus_dashboard_window(window)
     if splash is not None:
+        # 主窗口首轮布局和重绘完成后，Qt 启动画面已经可以稳定接管，
+        # 此时再通知托盘撤下等待窗，避免主体构建期间出现短暂空档
+        set_splash_event("fluent_dashboard")
         splash.finish()
     else:
         QTimer.singleShot(0, window, lambda: _focus_dashboard_window(window))
