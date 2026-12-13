@@ -1,0 +1,63 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "id": "status",
+      "text": "推送配置会在保存后生效"
+    },
+    {
+      "type": "primary",
+      "id": "save_schedule",
+      "label": "保存定时配置",
+      "callback": {
+        "$binding": "save_schedule"
+      },
+      "category": 0
+    },
+    {
+      "type": "primary",
+      "id": "send_push",
+      "label": "推送作业",
+      "callback": {
+        "$binding": "send_push"
+      },
+      "category": 1
+    },
+    {
+      "type": "secondary",
+      "id": "dingtalk_message",
+      "label": "发送消息",
+      "callback": {
+        "$binding": "dingtalk_message"
+      },
+      "category": 2
+    },
+    {
+      "type": "primary",
+      "id": "send_dingtalk",
+      "label": "发送钉钉",
+      "callback": {
+        "$binding": "send_dingtalk"
+      },
+      "category": 2
+    },
+    {
+      "type": "secondary",
+      "id": "edit_settings",
+      "label": "编辑配置文件",
+      "callback": {
+        "$binding": "edit_settings"
+      },
+      "category": 3
+    },
+    {
+      "type": "primary",
+      "id": "save_format",
+      "label": "保存格式",
+      "callback": {
+        "$binding": "save_format"
+      },
+      "category": 3
+    }
+  ]
+}

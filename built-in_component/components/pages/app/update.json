@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "id": "status",
+      "label": "当前状态",
+      "children": [
+        {"type": "text", "id": "status_text", "text": "正在检查更新…"},
+        {"type": "link", "label": "重新检查更新", "action": {"$binding": "check_updates"}}
+      ]
+    },
+    {
+      "type": "title",
+      "id": "stable",
+      "label": "正式版本",
+      "note": "来自 GitHub Releases 的最新正式版本"
+    },
+    {
+      "type": "title",
+      "id": "prerelease",
+      "label": "预发布版本",
+      "children": [{"type": "text", "text": {"$binding": "prerelease_notice"}}]
+    },
+    {
+      "type": "link",
+      "id": "releases",
+      "label": "在 GitHub 上查看所有版本",
+      "action": {"$binding": "open_releases"}
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "label": "昵称",
+      "control": {
+        "$binding": "nickname"
+      }
+    },
+    {
+      "type": "item",
+      "label": "称呼",
+      "control": {
+        "$binding": "salutation"
+      }
+    },
+    {
+      "$binding": "custom_entry"
+    },
+    {
+      "type": "item",
+      "label": "电子邮箱",
+      "control": {
+        "$binding": "address"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "确定",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

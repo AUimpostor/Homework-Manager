@@ -1,0 +1,95 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "显示区域",
+      "note": "使用屏幕百分比定位作业浮窗",
+      "children": [
+        {
+          "type": "item",
+          "key": "display_range_left_percent",
+          "control_type": "slider",
+          "label": "左侧",
+          "note": "显示区域边界",
+          "minimum": 0,
+          "maximum": 100,
+          "suffix": " %"
+        },
+        {
+          "type": "item",
+          "key": "display_range_right_percent",
+          "control_type": "slider",
+          "label": "右侧",
+          "note": "显示区域边界",
+          "minimum": 0,
+          "maximum": 100,
+          "suffix": " %"
+        },
+        {
+          "type": "item",
+          "key": "display_range_top_percent",
+          "control_type": "slider",
+          "label": "顶部",
+          "note": "显示区域边界",
+          "minimum": 0,
+          "maximum": 100,
+          "suffix": " %"
+        },
+        {
+          "type": "item",
+          "key": "display_range_bottom_percent",
+          "control_type": "slider",
+          "label": "底部",
+          "note": "显示区域边界",
+          "minimum": 0,
+          "maximum": 100,
+          "suffix": " %"
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "外观",
+      "children": [
+        {
+          "type": "item",
+          "key": "window_alpha",
+          "control_type": "slider",
+          "label": "窗口透明度",
+          "note": "调整作业浮窗的不透明程度",
+          "minimum": 10,
+          "maximum": 100,
+          "suffix": " %"
+        },
+        {
+          "type": "item",
+          "key": "section_spacing_permill",
+          "control_type": "slider",
+          "label": "科目间距",
+          "note": "调整不同科目之间的留白",
+          "minimum": 1,
+          "maximum": 300,
+          "suffix": " ‰"
+        },
+        {
+          "type": "item",
+          "key": "display_animation",
+          "control_type": "combo",
+          "label": "显示动画",
+          "note": "选择作业浮窗的循环动画",
+          "choices": {
+            "$binding": "display_animation_choices"
+          }
+        },
+        {
+          "type": "link",
+          "label": "编辑动画参数",
+          "mode": "goto",
+          "action": {
+            "$binding": "edit_animation_parameters"
+          }
+        }
+      ]
+    }
+  ]
+}
