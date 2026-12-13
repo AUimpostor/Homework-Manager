@@ -42,10 +42,12 @@ from config import (
     initialize_data_directory,
     initialize_custom_params,
     load_config,
+    load_storage,
     load_assignment_data,
     next_backup_path,
     record_first_launch,
     save_config,
+    save_storage,
     save_assignment_data,
     update_stats,
     TRAY_MENU_ACTIONS,
@@ -135,7 +137,7 @@ def create_assignment_backup(assignment_file, backup_dir):
 def reset_assignment_if_new_day():
     today = datetime.now().date()
     try:
-        stored = json.loads(STORAGE_FILE.read_text(encoding="utf-8"))
+        stored = load_storage(STORAGE_FILE)
         previous = datetime.fromisoformat(stored.get("last_run_date", "")).date()
     except (OSError, ValueError, TypeError, AttributeError):
         previous = None
@@ -200,10 +202,9 @@ def log_schedule_failure(error):
 
 
 def write_storage_timestamp():
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = STORAGE_FILE.with_suffix(".json.{}.tmp".format(uuid.uuid4().hex))
-    temporary.write_text(json.dumps({"last_run_date": datetime.now().date().isoformat()}, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
-    temporary.replace(STORAGE_FILE)
+    storage = load_storage(STORAGE_FILE)
+    storage["last_run_date"] = datetime.now().date().isoformat()
+    save_storage(STORAGE_FILE, storage)
 
 
 def acquire_mutex(name):
@@ -332,7 +333,7 @@ def dashboard_splash_spec():
     minimum_height = max(1, min(round(400 * scale), bottom - top - edge))
     max_width = max(minimum_width, right - left - edge)
     max_height = max(minimum_height, bottom - top - edge)
-    saved = load_config(CONFIG_FILE).get("fluent_dashboard_geometry")
+    saved = load_storage(STORAGE_FILE).get("fluent_dashboard_geometry")
     if (
         isinstance(saved, dict)
         and all(type(saved.get(key)) is int for key in ("x", "y", "width", "height"))

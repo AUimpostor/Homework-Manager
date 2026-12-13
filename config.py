@@ -145,12 +145,6 @@ DEFAULT_CONFIG = {
     "class": "",
     "assignment_prefix": "",
     "assignment_suffix": " -",
-    "fluent_dashboard_geometry": {
-        "x": 527,
-        "y": 192,
-        "width": 984,
-        "height": 627,
-    },
     "dashboard_full_acrylic": True,
     "dashboard_dark_mode": False,
     "editor_width_percent": 50,
@@ -513,6 +507,7 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
+    config.pop("fluent_dashboard_geometry", None)
     # 旧版“仪表盘”入口已移除，统一回退到仪表盘
     for key in ("open_action", "tray_click_action"):
         if config.get(key) == "dashboard":
@@ -541,6 +536,25 @@ def save_config(config_file, config):
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
     with temporary.open("w", encoding="utf-8") as target:
         json.dump(config, target, ensure_ascii=False, indent=4)
+        target.write("\n")
+    temporary.replace(path)
+
+
+def load_storage(storage_file):
+    try:
+        with Path(storage_file).open("r", encoding="utf-8-sig") as source:
+            storage = json.load(source)
+        return storage if isinstance(storage, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_storage(storage_file, storage):
+    path = Path(storage_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
+    with temporary.open("w", encoding="utf-8") as target:
+        json.dump(storage, target, ensure_ascii=False, indent=4)
         target.write("\n")
     temporary.replace(path)
 

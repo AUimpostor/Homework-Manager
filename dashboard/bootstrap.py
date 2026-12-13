@@ -32,7 +32,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QWidget
 
-from config import load_config
+from config import load_storage
 from dashboard.constants import MIN_DASHBOARD_WIDTH, WINDOW_TITLE
 from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.scaling import _target_screen, compute_ui_scale
@@ -190,7 +190,9 @@ def _dashboard_geometry(screen=None):
     minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
     max_width = max(minimum_width, bounds.width() - edge)
     max_height = max(minimum_height, bounds.height() - edge)
-    saved_geometry = load_config(CONFIG_FILE).get("fluent_dashboard_geometry")
+    saved_geometry = load_storage(CONFIG_FILE.parent / "storage.json").get(
+        "fluent_dashboard_geometry"
+    )
     if (
         isinstance(saved_geometry, dict)
         and all(
