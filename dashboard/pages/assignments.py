@@ -18,14 +18,16 @@
 import copy
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QLayout,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -345,6 +347,8 @@ class DashboardAssignmentPage(DashboardPage):
         original = dict(self.assignments[subject][index]) if editing else {}
         content = QWidget()
         form = QVBoxLayout(content)
+        # 高度动画期间同步更新表单下限，避免外层滚动页挤压上方控件
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         assignment_label = MarkdownLabel("作业内容")
         assignment_label.setObjectName("settingsRowLabel")
         form.addWidget(assignment_label)
@@ -354,7 +358,7 @@ class DashboardAssignmentPage(DashboardPage):
         clipboard_scroll.setFrameShape(QFrame.Shape.NoFrame)
         clipboard_scroll.setWidgetResizable(True)
         clipboard_scroll.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         clipboard_scroll.setStyleSheet(
             "QScrollArea#assignmentClipboardScroll {"
@@ -369,7 +373,6 @@ class DashboardAssignmentPage(DashboardPage):
         )
         enable_auto_hide_scrollbars(clipboard_scroll)
         enable_touch_scrolling(clipboard_scroll)
-        clipboard_scroll.setFixedHeight(max(48, round(54 * self._scale)))
         clipboard_host = QWidget()
         clipboard_host.setObjectName("assignmentClipboardHost")
         clipboard_layout = QHBoxLayout(clipboard_host)
@@ -379,15 +382,19 @@ class DashboardAssignmentPage(DashboardPage):
         text_editor = LongTextEdit(original.get("assignment", ""))
         initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
-        form.addWidget(text_editor, 1)
+        form.addWidget(text_editor)
         clipboard_row = QHBoxLayout()
         clipboard_row.setContentsMargins(0, 0, 0, 0)
-        clipboard_row.addWidget(clipboard_scroll, 1)
+        clipboard_stack = QStackedWidget()
+        clipboard_stack.setMinimumWidth(0)
+        clipboard_stack.addWidget(clipboard_scroll)
+        clipboard_row.addWidget(clipboard_stack, 1, Qt.AlignmentFlag.AlignTop)
 
         class ExpandedClipboardScroll(QScrollArea):
             def resizeEvent(scroll_self, event):
                 super().resizeEvent(event)
-                QTimer.singleShot(0, update_expanded_height)
+                if event.oldSize().width() != event.size().width():
+                    QTimer.singleShot(0, update_expanded_height)
 
         expanded_scroll = ExpandedClipboardScroll()
         expanded_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -407,28 +414,69 @@ class DashboardAssignmentPage(DashboardPage):
             expanded_host, alignment=Qt.AlignmentFlag.AlignLeft
         )
         expanded_scroll.setWidget(expanded_host)
-        expanded_scroll.hide()
-        clipboard_row.addWidget(expanded_scroll, 1)
+        clipboard_stack.addWidget(expanded_scroll)
         expand_button = DashboardColorButton("展开")
         expand_button.apply_scale(self._scale)
         clipboard_row.addWidget(expand_button, 0, Qt.AlignmentFlag.AlignTop)
         form.addLayout(clipboard_row)
 
-        def update_expanded_height():
-            if expanded_scroll.isHidden():
+        clipboard_state = {"expanded": False, "collapsed_height": 0}
+        clipboard_animation = QVariantAnimation(clipboard_stack)
+        clipboard_animation.setDuration(180)
+        clipboard_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def set_clipboard_height(height):
+            clipboard_stack.setFixedHeight(height)
+
+        clipboard_animation.valueChanged.connect(set_clipboard_height)
+
+        def finish_clipboard_transition():
+            if not clipboard_state["expanded"]:
+                clipboard_stack.setCurrentWidget(clipboard_scroll)
+
+        clipboard_animation.finished.connect(finish_clipboard_transition)
+
+        def animate_clipboard_height(height):
+            if clipboard_animation.state() == QVariantAnimation.State.Running:
+                if clipboard_animation.endValue() == height:
+                    return
+            clipboard_animation.stop()
+            current = clipboard_stack.maximumHeight()
+            if current == height:
+                finish_clipboard_transition()
                 return
-            height = expanded_layout.heightForWidth(expanded_scroll.viewport().width())
-            expanded_scroll.setFixedHeight(
-                min(max(1, height + 2), max(48, round(180 * self._scale)))
+            # 重设关键帧时不发布中间值，避免布局短暂跳到旧终点
+            clipboard_animation.blockSignals(True)
+            clipboard_animation.setCurrentTime(0)
+            clipboard_animation.setStartValue(current)
+            clipboard_animation.setEndValue(height)
+            clipboard_animation.blockSignals(False)
+            clipboard_animation.start()
+
+        def update_expanded_height():
+            if not clipboard_state["expanded"]:
+                return
+            height = expanded_layout.heightForWidth(
+                expanded_scroll.maximumViewportSize().width()
             )
+            expanded_host.setMinimumHeight(height)
+            target = max(
+                clipboard_state["collapsed_height"],
+                min(max(1, height + 2), max(48, round(180 * self._scale))),
+            )
+            animate_clipboard_height(target)
 
         def toggle_clipboard_expanded():
-            expanded = expanded_scroll.isHidden()
-            clipboard_scroll.setVisible(not expanded)
-            expanded_scroll.setVisible(expanded)
+            expanded = not clipboard_state["expanded"]
+            clipboard_state["expanded"] = expanded
             expand_button.setText("收起" if expanded else "展开")
             if expanded:
-                QTimer.singleShot(0, update_expanded_height)
+                if clipboard_stack.currentWidget() is clipboard_scroll:
+                    clipboard_stack.setCurrentWidget(expanded_scroll)
+                    expanded_scroll.verticalScrollBar().setValue(0)
+                update_expanded_height()
+            else:
+                animate_clipboard_height(clipboard_state["collapsed_height"])
 
         expand_button.clicked.connect(toggle_clipboard_expanded)
 
@@ -685,7 +733,11 @@ class DashboardAssignmentPage(DashboardPage):
             clipboard_host.setMinimumWidth(total_width)
             row_height = max(button_heights)
             clipboard_host.setFixedHeight(row_height)
-            clipboard_scroll.setFixedHeight(row_height + max(4, round(8 * self._scale)))
+            clipboard_state["collapsed_height"] = row_height + max(
+                4, round(8 * self._scale)
+            )
+            if not clipboard_state["expanded"]:
+                set_clipboard_height(clipboard_state["collapsed_height"])
             QTimer.singleShot(0, update_expanded_height)
 
         refresh_clipboard_buttons()
@@ -824,6 +876,7 @@ class DashboardAssignmentPage(DashboardPage):
         buttons.addWidget(save)
         buttons.addStretch(1)
         form.addLayout(buttons)
+        form.addStretch(1)
 
         def commit():
             text = text_editor.toPlainText()
