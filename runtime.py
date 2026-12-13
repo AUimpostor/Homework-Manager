@@ -824,7 +824,7 @@ def wait_for_dashboard_page(event):
 
 
 def request_dashboard_page(page="assignment", timeout=2.0):
-    """请求已运行的现代仪表盘切换到指定页面。"""
+    """请求已运行的仪表盘切换到指定页面。"""
     if sys.platform != "win32":
         return False
     name = DASHBOARD_PAGE_EVENTS.get(page)

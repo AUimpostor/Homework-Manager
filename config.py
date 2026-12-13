@@ -175,7 +175,7 @@ DEFAULT_CONFIG = {
     "display_animation": "fade-out",
 }
 TRAY_MENU_ACTIONS = (
-    ("fluent_dashboard", "现代仪表盘"),
+    ("fluent_dashboard", "仪表盘"),
     ("assignment_edit", "编辑作业"),
     ("assignment_editor", "作业编辑器（旧版）"),
     ("assignment_preview", "预览作业"),
@@ -513,7 +513,7 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
-    # 旧版“仪表盘”入口已移除，统一回退到现代仪表盘
+    # 旧版“仪表盘”入口已移除，统一回退到仪表盘
     for key in ("open_action", "tray_click_action"):
         if config.get(key) == "dashboard":
             config[key] = "fluent_dashboard"
@@ -806,7 +806,7 @@ def custom_directory_hash(application_dir):
     return hasher.hexdigest()
 
 
-def create_custom_backup(application_dir):
+def create_custom_backup(application_dir, force=False):
     """仅在自定义数据内容变化时打包一份 tar 档案"""
     ensure_backup_layout(application_dir)
     current_hash = custom_directory_hash(application_dir)
@@ -821,7 +821,7 @@ def create_custom_backup(application_dir):
         ).get("hash")
     except (OSError, json.JSONDecodeError, TypeError, AttributeError):
         pass
-    if current_hash == last_hash:
+    if current_hash == last_hash and not force:
         return None
     backup = next_backup_path(directory, ".tar", automatic=True)
     custom_dir = custom_data_directory(application_dir)
@@ -937,18 +937,20 @@ def restore_custom_backup(application_dir, path):
         tar.extractall(custom_dir, members=members, filter="data")
 
 
-def restore_backup(application_dir, backup_type, backup_path):
+def restore_backup(application_dir, backup_type, backup_path, create_automatic_backup=True):
     backup_path = Path(backup_path)
     if backup_type not in BACKUP_TYPES:
         raise ValueError("未知档案类型: {}".format(backup_type))
     if not backup_path.is_file():
         raise FileNotFoundError(str(backup_path))
     if backup_type == "custom":
+        if create_automatic_backup:
+            create_custom_backup(application_dir, force=True)
         restore_custom_backup(application_dir, backup_path)
         return
     if backup_type == "assignment":
         assignment_file = data_directory(application_dir) / "assignment.json"
-        if assignment_file.is_file():
+        if create_automatic_backup and assignment_file.is_file():
             automatic = next_backup_path(
                 backup_directory(application_dir, "assignment"),
                 ".json.bak",
@@ -957,7 +959,8 @@ def restore_backup(application_dir, backup_type, backup_path):
             shutil.copy2(assignment_file, automatic)
         shutil.copy2(backup_path, assignment_file)
         return
-    create_config_backup(application_dir)
+    if create_automatic_backup:
+        create_config_backup(application_dir)
     shutil.copy2(
         backup_path, data_directory(application_dir) / "config.json"
     )

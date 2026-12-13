@@ -14,7 +14,7 @@ The official version, in addition to basic verification, has been tested in actu
 
 ## 概要
 
-通过简单的方式将当天的作业显示在桌面上。你还可以在现代仪表盘中配置推送（邮件或钉钉），将每天的作业发出给同学、家长，或其他人！
+通过简单的方式将当天的作业显示在桌面上。你还可以在仪表盘中配置推送（邮件或钉钉），将每天的作业发出给同学、家长，或其他人！
 
 ## 使用须知
 
@@ -38,7 +38,7 @@ The official version, in addition to basic verification, has been tested in actu
 | 模块 | 技术 |
 | --- | --- |
 | 应用逻辑 | Python |
-| 界面 | 现代仪表盘、作业浮窗：PySide6/Qt；现代仪表盘初始化、预览作业：Tkinter/Tcl/Tk |
+| 界面 | 仪表盘、作业浮窗：PySide6/Qt；仪表盘初始化、预览作业：Tkinter/Tcl/Tk |
 | 系统托盘和图像 | pystray、Pillow |
 | Windows 通知 | winotify 与 Windows 通知 API |
 | Windows 可执行程序打包 | PyInstaller |
@@ -77,7 +77,7 @@ AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.2 Sol/6.1 Terra/6 L
 
 ### Supported Scope
 
-- This program supports Windows only. It uses Windows APIs such as the Windows registry, DPAPI, Start menu shortcuts, and Windows notifications, and does not support macOS/Linux. Target operating systems: Windows 10/11.
+- Target operating systems: Windows 10/11.
 - Running from source requires Python 3.10 or newer (and the selected dependency versions must support that Python version), a Python installation that includes Tcl/Tk, and the dependencies in `requirements.txt`.
 - The packaged release does not require a separate Python installation.
 

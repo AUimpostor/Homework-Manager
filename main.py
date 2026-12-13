@@ -248,7 +248,7 @@ def launch_component(component, extra_args=()):
     else:
         names = {
             "display": "display.py",
-            "fluent_dashboard": "fluentDashboard.py",
+            "fluent_dashboard": "dashboard_app.py",
             "assignment_editor": "editor.py",
             "assignment_preview": "preview.py",
             "main": "main.py",
@@ -460,10 +460,10 @@ def _run_splash_window(spec, image_path, splash_event, process):
         close_splash_event(splash_event)
 
 
-def open_fluent_dashboard_window(page=None):
+def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
     if component_running("fluent_dashboard"):
-        activate_window("Homework Manager 现代仪表盘", raise_on_denied=True)
+        activate_window("Homework Manager 仪表盘", raise_on_denied=True)
         if page == "assignment":
             request_dashboard_page(page)
         return
@@ -498,8 +498,8 @@ def open_fluent_dashboard_window(page=None):
 
 
 def open_assignment_edit_page():
-    """打开现代仪表盘的“编辑作业”页面。"""
-    open_fluent_dashboard_window(page="assignment")
+    """打开仪表盘的“编辑作业”页面。"""
+    open_dashboard_window(page="assignment")
 
 
 def wait_for_children_exit(timeout=5.0):
@@ -627,7 +627,7 @@ def show_school_class_prompt(force_show=False):
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
         outer,
-        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在现代仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制第三方组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的第三方组件",
+        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制第三方组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的第三方组件",
         foreground="#000000",
         font=("Microsoft YaHei UI", 9),
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
@@ -901,8 +901,8 @@ def main():
     threading.Thread(target=housekeeping_loop, daemon=True).start()
     apply_scheduled_push_service()
 
-    def open_fluent_dashboard(_icon=None, _item=None):
-        open_fluent_dashboard_window()
+    def open_dashboard(_icon=None, _item=None):
+        open_dashboard_window()
 
     def open_assignment_edit(_icon=None, _item=None):
         open_assignment_edit_page()
@@ -920,7 +920,7 @@ def main():
         elif action == "assignment_editor":
             open_assignment_editor()
         else:
-            open_fluent_dashboard()
+            open_dashboard()
 
     def stop_hwm(icon, restart=False):
         if restart:
@@ -960,7 +960,7 @@ def main():
     menu_order, visible_menu_actions = normalize_tray_menu_preferences(menu_config)
     visible_menu_actions = set(visible_menu_actions)
     menu_action_handlers = {
-        "fluent_dashboard": open_fluent_dashboard,
+        "fluent_dashboard": open_dashboard,
         "assignment_edit": open_assignment_edit,
         "assignment_editor": open_assignment_editor,
         "assignment_preview": open_assignment_preview,
@@ -1035,7 +1035,7 @@ def run_entry_point():
         component = sys.argv[component_index + 1]
         component_modules = {
             "display": "display",
-            "fluent_dashboard": "fluentDashboard",
+            "fluent_dashboard": "dashboard_app",
             "assignment_editor": "editor",
             "assignment_preview": "preview",
         }

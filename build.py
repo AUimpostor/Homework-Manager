@@ -233,7 +233,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--add-data", f"{license_dir}{separator}distribution-licenses",
         "--hidden-import", "display",
         "--hidden-import", "editor",
-        "--hidden-import", "fluentDashboard",
+        "--hidden-import", "dashboard_app",
         "--collect-submodules", "dashboard",
         "--hidden-import", "dashboard.components.elevated",
         "--hidden-import", "dashboard.theme",

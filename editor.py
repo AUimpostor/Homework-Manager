@@ -420,7 +420,7 @@ class editor:
         else:
             executable = Path(sys.executable).with_name("pythonw.exe")
             command = [str(executable if executable.exists() else sys.executable),
-                       str(APPLICATION_DIR / "fluentDashboard.py")]
+                       str(APPLICATION_DIR / "dashboard_app.py")]
         subprocess.Popen(command, cwd=str(APPLICATION_DIR),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         dialog = getattr(self, "all_management_dialog", None)
