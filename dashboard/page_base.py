@@ -316,7 +316,11 @@ class DashboardPage(QWidget):
             return
         index = self.category_stack.currentIndex()
         if 0 <= index < len(self._category_buttons):
-            self.sidebar._selection_bar.select(self._category_buttons[index][0])
+            button = self._category_buttons[index][0]
+            self.category_nav_scroll.ensureWidgetVisible(
+                button, 0, max(8, round(16 * self._scale))
+            )
+            self.sidebar._selection_bar.select(button)
 
     def _toggle_sidebar(self):
         if self.dashboard._sidebar_transitioning:
@@ -418,6 +422,16 @@ class DashboardPage(QWidget):
             self._complete_sidebar_transition
         )
         self._sidebar_toggle_animation.start()
+        # 折叠会隐藏搜索和分组并改变行高，先完成布局再读取选中行位置
+        for widget in (
+            self.sidebar,
+            self.sidebar.category_nav_stack,
+            self.category_nav_scroll,
+            self.category_nav_content,
+        ):
+            widget_layout = widget.layout()
+            if widget_layout is not None:
+                widget_layout.activate()
         self._sync_selection_bar()
 
     def _apply_sidebar_mode(self, collapsed=None):
