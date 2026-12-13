@@ -941,7 +941,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         ))
         return menu
 
-    def _popup_action_menu(self, menu, anchor):
+    def _popup_action_menu(self, menu, anchor, align_left=False):
         previous = getattr(self, "_action_menu", None)
         if previous is not None:
             previous.close()
@@ -954,7 +954,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         menu.adjustSize()
         size = menu.sizeHint()
         position = anchor.mapToGlobal(
-            QPoint(anchor.width() - size.width(), -size.height() - 4)
+            QPoint(
+                0 if align_left else anchor.width() - size.width(),
+                -size.height() - 4,
+            )
         )
         menu.popup(position)
         return menu

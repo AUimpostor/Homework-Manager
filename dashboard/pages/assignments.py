@@ -627,7 +627,7 @@ class DashboardAssignmentPage(DashboardPage):
                 lambda _checked=False:
                 open_clipboard_button_editor(button_index, item)
             )
-            self.dashboard._popup_action_menu(menu, button)
+            self.dashboard._popup_action_menu(menu, button, align_left=True)
 
         clipboard_button_widgets = []
         clipboard_add_buttons = []
