@@ -6,6 +6,16 @@
 
 `components/data.json` 是数据键与默认值组成的对象，`components/pages/` 下的 JSON 页面包含 `title`、可选的 `description` 和 `entries`，不包含 `version`。`components/home_cards/` 下每个 JSON 文件定义一个首页卡片，使用 `page` 指定目标，可选 `title` 和 `description`。页面地址为 `组件ID:页面位置`，例如 `demo:settings/general` 对应 `components/pages/settings/general.json`，也可以使用 `hwm:app/about` 打开内置关于页面。
 
+卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 可设为图标字符，也可设为 `{"field":"enabled","enabled":"启用图标","disabled":"禁用图标"}`，字段值为 `false` 时使用禁用图标。
+
+绑定数据键后，可用 `schema.reorder: true` 启用拖动排序并自动保存。`schema.expandable.actions` 提供卡片展开后的按钮，支持普通按钮的 `open_page`、`open_popup`、`run`、`save_data` 和 `close_popup`，也支持 `{"label":"切换状态","action":"toggle_field","field":"enabled"}` 和 `{"label":"删除","action":"delete_record"}`，这两个数据动作会立即保存。`toggle_field` 操作的字段必须是布尔值。`schema.add_entry: true` 显示添加入口，`add_title` 设置标题，`add_action` 指定普通按钮动作，例如打开组件浮窗。外部运行动作仍需声明对应权限。完整示例见 `components/components_example/components/pages/cards.json`。
+
+浮窗按钮可以使用 `action: "add_record"` 向 `data_key` 指定的列表追加记录。`record` 将卡片字段映射到 `{"data":"数据键"}`（优先读取当前浮窗控件值）、`{"value":"固定值"}` 或 `{"uuid":true}`（生成唯一标识）。添加时会校验列表和字段，保存成功后刷新列表并关闭浮窗，列表最多 64 条。完整示例见 `components/components_example/components/popups/add_card.json`。
+
+卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取。`selection: "first"` 默认选择第一条记录。
+
+`schema.on_select` 和 `schema.on_reorder` 可声明与普通按钮相同的动作，分别在选择变化和排序保存成功后调用；排序回调须同时启用 `reorder`。卡片按钮和这些回调的 `run.args` 除普通参数外，支持 `{"record":"字段名"}`、`{"event":"index"}` 和 `{"event":"order"}`，分别传入当前记录字段、索引和排序后的原索引数组（JSON 文本）。排序事件没有当前记录，选择和卡片按钮没有排序数组。参数作为独立参数传递，运行动作继续执行原有权限检查。worker 使用 `save_data` 写入后，已打开的组件列表会刷新，正在编辑的输入框保持当前内容。动态按钮示例见 `components/components_example/components/pages/cards.json`。
+
 `components/popups/` 放置顶层浮窗定义，格式与页面相同。按钮使用 `{"label":"打开","open_popup":"demo:settings/general"}` 打开本组件的 `components/popups/settings/general.json`。浮窗可以使用组件数据输入控件及 `save_data` 动作，`{"label":"关闭","action":"close_popup"}` 返回上一级浮窗或关闭当前浮窗。页面跳转使用 `open_page`，目标组件未启用时会显示提示。
 
 ## 权限
@@ -92,4 +102,4 @@ Worker 逐行向标准输出返回 JSON 对象，可用的消息类型如下
 
 `save_data` 只写入该组件清单声明的数据键，`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。每行必须是 UTF-8 JSON，单行上限 64 KiB。
 
-组件停用或删除、现代仪表盘关闭时，HWM 会向 worker 发送 `{"type":"shutdown"}`，关闭标准输入并等待最多 1.2 秒，然后结束仍在运行的进程。普通外部程序和脚本进程也由 HWM 跟踪和清理。修改文件夹组件后，重新打开现代仪表盘以重新读取页面定义；运行时脚本和资源按调用时从磁盘读取。
+组件停用或删除、仪表盘关闭时，HWM 会向 worker 发送 `{"type":"shutdown"}`，关闭标准输入并等待最多 1.2 秒，然后结束仍在运行的进程。普通外部程序和脚本进程也由 HWM 跟踪和清理。修改文件夹组件后，重新打开仪表盘以重新读取页面定义；运行时脚本和资源按调用时从磁盘读取。
