@@ -148,6 +148,10 @@ def build_standard_dashboard_page(page, categories):
     page.category_nav_scroll.setWidget(page.category_nav_content)
     enable_auto_hide_scrollbars(page.category_nav_scroll)
     enable_touch_scrolling(page.category_nav_scroll)
+    # 导航滚动时指示条要跟随当前选中行
+    page.category_nav_scroll.verticalScrollBar().valueChanged.connect(
+        lambda *_args: shared_sidebar._selection_bar.refresh()
+    )
 
     shared_sidebar.category_nav_stack.addWidget(page.category_nav_scroll)
 
@@ -251,10 +255,6 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
         QWidget#settingsSidebarScrollViewport,
         QWidget#settingsSidebarScrollContent {{
             background: transparent;
-        }}
-        QToolButton#settingsNav:checked {{
-            background: rgba(255, 255, 255, 64);
-            border-left-color: #315E7D;
         }}
         QLabel#settingsGroupLabel {{
             color: #34343a;

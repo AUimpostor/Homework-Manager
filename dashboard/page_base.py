@@ -298,6 +298,25 @@ class DashboardPage(QWidget):
         self.category_description.setText(description)
         for button_index, (button, _title, _description) in enumerate(self._category_buttons):
             button.setChecked(button_index == index)
+        if (
+            self.dashboard._active_page is self
+            and 0 <= index < len(self._category_buttons)
+        ):
+            button = self._category_buttons[index][0]
+            self.category_nav_scroll.ensureWidgetVisible(
+                button, 0, max(8, round(16 * self._scale))
+            )
+            self.sidebar._selection_bar.select(
+                button, animate=self.isVisible()
+            )
+
+    def _sync_selection_bar(self):
+        """按当前分类把指示条定位到对应导航行"""
+        if self.dashboard._active_page is not self:
+            return
+        index = self.category_stack.currentIndex()
+        if 0 <= index < len(self._category_buttons):
+            self.sidebar._selection_bar.select(self._category_buttons[index][0])
 
     def _toggle_sidebar(self):
         if self.dashboard._sidebar_transitioning:
@@ -381,6 +400,7 @@ class DashboardPage(QWidget):
             animation.finished.connect(self._complete_sidebar_transition)
             self._sidebar_button_slide_animation = animation
             animation.start()
+            self._sync_selection_bar()
             return
 
         slide_in = (
@@ -398,6 +418,7 @@ class DashboardPage(QWidget):
             self._complete_sidebar_transition
         )
         self._sidebar_toggle_animation.start()
+        self._sync_selection_bar()
 
     def _apply_sidebar_mode(self, collapsed=None):
         if collapsed is None:
@@ -464,6 +485,7 @@ class DashboardPage(QWidget):
                 button.setFixedSize(width, width)
             self.home_button.setFixedSize(width, width)
             self.sidebar_toggle.setFixedSize(width, width)
+            self._sync_selection_bar()
             return
         for slot in self.sidebar._button_slide_slots:
             slot.setMinimumHeight(0)
@@ -472,6 +494,7 @@ class DashboardPage(QWidget):
             max(210, min(round(330 * self._scale), round(width * 0.36)))
         )
         self._set_expanded_sidebar_button_widths()
+        self._sync_selection_bar()
 
     def apply_scale(self, scale):
         self._scale = scale

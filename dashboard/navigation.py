@@ -285,6 +285,7 @@ class DashboardNavigation:
 
     def _prepare_registered_page(self, page_id, page):
         page.apply_sidebar_width(self._stack.width())
+        page._sync_selection_bar()
         prepare = self._page_registry[page_id].prepare
         if prepare is not None:
             prepare(page)
@@ -311,6 +312,7 @@ class DashboardNavigation:
                 self._shared_sidebar.category_nav_stack.setCurrentWidget(
                     self._shared_sidebar._skeleton_nav
                 )
+                self._shared_sidebar._selection_bar.clear()
             else:
                 self._active_page = page
                 self._shared_sidebar.category_nav_stack.setCurrentWidget(

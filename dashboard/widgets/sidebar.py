@@ -17,11 +17,21 @@
 
 import random
 
-from PySide6.QtCore import Property, QSize, Qt
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QPoint,
+    QRectF,
+    QSize,
+    QTimer,
+    Qt,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QScrollArea,
     QSizePolicy,
     QSpacerItem,
     QStackedWidget,
@@ -35,18 +45,55 @@ from PySide6.QtWidgets import (
 
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.search import SearchLineEdit
-from dashboard.theme import DARK_MODE
+from dashboard.theme import ACCENT, DARK_MODE
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.window_effects import PressScaleController
 from inline_markdown import draw_inline_text, inline_html
 
 
 class SidebarButton(QToolButton):
+    SELECTION_FADE_MS = 160
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._press_scale = PressScaleController(self)
+        self._selection_progress = 0.0
+        self._selection_animation = QVariantAnimation(self)
+        self._selection_animation.setDuration(self.SELECTION_FADE_MS)
+        self._selection_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._selection_animation.valueChanged.connect(
+            self._apply_selection_progress
+        )
+        self.toggled.connect(self._animate_selection)
+
+    def _animate_selection(self, checked):
+        target = 1.0 if checked else 0.0
+        # 页面首次搭建时按钮还不可见，直接落到终态，避免转场时闪一下
+        if not self.isVisible():
+            self._selection_animation.stop()
+            self._apply_selection_progress(target)
+            return
+        self._selection_animation.stop()
+        self._selection_animation.setStartValue(self._selection_progress)
+        self._selection_animation.setEndValue(target)
+        self._selection_animation.start()
+
+    def _apply_selection_progress(self, value):
+        self._selection_progress = float(value)
+        self.update()
+
+    def _paint_selection_background(self):
+        if self._selection_progress <= 0.001:
+            return
+        painter = QPainter(self)
+        painter.fillRect(
+            self.rect(),
+            QColor(255, 255, 255, round(64 * self._selection_progress)),
+        )
+        painter.end()
 
     def paintEvent(self, event):
+        self._paint_selection_background()
         text = self.text()
         if self.toolButtonStyle() != Qt.ToolButtonStyle.ToolButtonTextBesideIcon or inline_html(text) is None:
             super().paintEvent(event)
@@ -63,6 +110,171 @@ class SidebarButton(QToolButton):
         painter.setFont(self.font())
         painter.setPen(option.palette.buttonText().color())
         draw_inline_text(painter, rect, Qt.AlignmentFlag.AlignLeft, text, elide=True)
+        painter.end()
+
+
+def _sidebar_scroll_area(button):
+    widget = button.parentWidget()
+    while widget is not None:
+        if isinstance(widget, QScrollArea):
+            return widget
+        widget = widget.parentWidget()
+    return None
+
+
+class SidebarSelectionBar(QWidget):
+    """选中指示条：在导航行之间滑动，取代静态的左边框"""
+
+    SLIDE_MS = 200
+    BAR_WIDTH = 4
+    RETRY_LIMIT = 3
+
+    def __init__(self, sidebar):
+        super().__init__(sidebar)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setGeometry(sidebar.rect())
+        self._target = None
+        self._start = QRectF()
+        self._end = QRectF()
+        self._progress = 1.0
+        self._retries = 0
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.setInterval(0)
+        self._retry_timer.timeout.connect(self._retry)
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(self.SLIDE_MS)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.valueChanged.connect(self._apply_progress)
+        self.hide()
+
+    def _apply_progress(self, value):
+        self._progress = float(value)
+        self.update()
+
+    def _ui_scale(self):
+        sidebar = self.parentWidget()
+        if sidebar is None:
+            return 1.0
+        return getattr(sidebar.window(), "_scale", 1.0)
+
+    def _row_should_show(self, button):
+        """目标行是否属于当前展示的导航列表"""
+        sidebar = self.parentWidget()
+        if sidebar is None or button is None:
+            return False
+        nav_stack = getattr(sidebar, "category_nav_stack", None)
+        scroll = _sidebar_scroll_area(button)
+        return (
+            nav_stack is not None
+            and scroll is not None
+            and nav_stack.currentWidget() is scroll
+        )
+
+    def _row_rect(self, button):
+        """把按钮几何换算成侧边栏坐标系里可见的指示条矩形"""
+        if not self._row_should_show(button):
+            return None
+        sidebar = self.parentWidget()
+        scroll = _sidebar_scroll_area(button)
+        viewport = scroll.viewport()
+        band = QRectF(
+            QPoint(viewport.mapTo(sidebar, QPoint(0, 0))),
+            viewport.size(),
+        )
+        row = QRectF(QPoint(button.mapTo(sidebar, QPoint(0, 0))), button.size())
+        visible = row.intersected(band)
+        if visible.height() < 1:
+            return None
+        width = max(2.0, round(self.BAR_WIDTH * self._ui_scale()))
+        return QRectF(0.0, visible.y(), width, visible.height())
+
+    def _current_rect(self):
+        t = max(0.0, min(1.0, self._progress))
+        return QRectF(
+            0.0,
+            self._start.y() + (self._end.y() - self._start.y()) * t,
+            self._start.width() + (self._end.width() - self._start.width()) * t,
+            self._start.height()
+            + (self._end.height() - self._start.height()) * t,
+        )
+
+    def _present(self):
+        self.show()
+        self.raise_()
+        self.update()
+
+    def _schedule_retry(self):
+        """布局可能在转场后才生效，等事件循环再定位一次"""
+        if not self._retry_timer.isActive():
+            self._retry_timer.start()
+
+    def _retry(self):
+        if self._retries >= self.RETRY_LIMIT:
+            self.hide()
+            return
+        self._retries += 1
+        self.refresh()
+
+    def select(self, button, animate=False):
+        self._target = button
+        rect = self._row_rect(button)
+        if rect is None:
+            self._animation.stop()
+            if self._row_should_show(button):
+                self._schedule_retry()
+            else:
+                self.hide()
+            return
+        self._retries = 0
+        self._animation.stop()
+        if animate and self.isVisible() and self._progress >= 1.0:
+            self._start = self._current_rect()
+            self._end = rect
+            self._progress = 0.0
+            self._animation.setStartValue(0.0)
+            self._animation.setEndValue(1.0)
+            self._animation.start()
+        else:
+            self._start = rect
+            self._end = rect
+            self._progress = 1.0
+        self._present()
+
+    def refresh(self):
+        """滚动、折叠或尺寸变化后按当前选中行重新定位"""
+        rect = self._row_rect(self._target)
+        if rect is None:
+            self._animation.stop()
+            if self._row_should_show(self._target):
+                self._schedule_retry()
+            else:
+                self.hide()
+            return
+        self._retries = 0
+        if self._animation.state() == QVariantAnimation.State.Running:
+            self._end = rect
+            self._present()
+            return
+        self._start = rect
+        self._end = rect
+        self._progress = 1.0
+        self._present()
+
+    def clear(self):
+        self._retry_timer.stop()
+        self._animation.stop()
+        self._target = None
+        self.hide()
+
+    def paintEvent(self, event):
+        rect = self._current_rect()
+        if rect.width() < 0.5 or rect.height() < 0.5:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(rect, QColor(ACCENT))
         painter.end()
 
 
@@ -114,6 +326,9 @@ class AnimatedSidebar(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        bar = getattr(self, "_selection_bar", None)
+        if bar is not None:
+            bar.setGeometry(self.rect())
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -301,4 +516,5 @@ def build_shared_dashboard_sidebar(dashboard):
             sidebar_layout.addWidget(widget, 1)
         else:
             sidebar_layout.addWidget(widget)
+    sidebar._selection_bar = SidebarSelectionBar(sidebar)
     return sidebar
