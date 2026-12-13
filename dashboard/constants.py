@@ -43,7 +43,7 @@ MIN_UI_SCALE = 0.9
 
 MAX_UI_SCALE = 1.8
 
-PAGE_TRANSITION_INPUT_LOCK_MS = 200
+PAGE_TRANSITION_INPUT_LOCK_MS = 160
 
 ASSIGNMENT_SUBJECT_NAMES = {
     "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
