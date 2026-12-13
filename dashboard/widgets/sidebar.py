@@ -440,7 +440,7 @@ class SidebarButtonSlideSlot(QWidget):
         self._position_button()
 
     def sizeHint(self):
-        return self._button.sizeHint()
+        return self._button.sizeHint().expandedTo(self._button.minimumSize())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
