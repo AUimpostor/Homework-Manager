@@ -21,10 +21,10 @@ from PySide6.QtWidgets import QLayout, QWidget
 
 class FlowLayout(QLayout):
 
-    def __init__(self, parent=None, spacing=14, center=True):
+    def __init__(self, parent=None, spacing=14, alignment=Qt.AlignmentFlag.AlignHCenter):
         super().__init__(parent)
         self._items = []
-        self._center = center
+        self._alignment = alignment
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(spacing)
 
@@ -95,15 +95,16 @@ class FlowLayout(QLayout):
         if not rows:
             return margins.top() + margins.bottom()
 
-        block_width = max(total_width for _row_items, total_width in rows)
-        if self._center:
+        block_left = left
+        if self._alignment == Qt.AlignmentFlag.AlignHCenter:
+            block_width = max(total_width for _row_items, total_width in rows)
             block_left = left + max(0, (width - block_width) // 2)
-        else:
-            block_left = left
 
         y = rect.y() + margins.top()
         for row_items, total_width in rows:
             x = block_left
+            if self._alignment == Qt.AlignmentFlag.AlignRight:
+                x += max(0, width - total_width)
             row_height = 0
             for item in row_items:
                 size = item.sizeHint()
@@ -120,7 +121,7 @@ class _ActionFlowHost(QWidget):
 
     def __init__(self, parent=None, spacing=8):
         super().__init__(parent)
-        self.flow = FlowLayout(self, spacing, center=False)
+        self.flow = FlowLayout(self, spacing, alignment=Qt.AlignmentFlag.AlignRight)
         self._height_refresh = None
         self._last_width = -1
 

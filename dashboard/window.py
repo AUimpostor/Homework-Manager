@@ -120,7 +120,7 @@ class PageRequestBridge(QObject):
     requested = Signal(str)
 
 
-class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
+class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
     def __init__(self, initial_page=None, *, page_registrations=()):
         super().__init__()
         self._page_registry = {}
@@ -144,7 +144,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             initial_page, self._initial_category = BUILTIN_PAGE_ROUTES.get(initial_page[4:], (None, None))
         self._initial_page = initial_page if initial_page in self._page_registry else None
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
-        self.setObjectName("fluentDashboard")
+        self.setObjectName("dashboard")
         self.setWindowTitle(WINDOW_TITLE)
         self.setWindowFlags(
             Qt.WindowType.Window
@@ -337,7 +337,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             0,
             {
                 "title": "主页",
-                "description": "现代仪表盘功能入口",
+                "description": "仪表盘功能入口",
                 "glyph": "\uE80F",
                 "target": ("home",),
             },
@@ -1076,7 +1076,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         threading.Thread(
             target=self._wait_for_page_request,
             daemon=True,
-            name="fluent-dashboard-page",
+            name="dashboard-page",
         ).start()
 
     def _wait_for_page_request(self):
@@ -1099,7 +1099,7 @@ class FluentDashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             target=self._wait_for_shutdown,
             args=(self._shutdown_event,),
             daemon=True,
-            name="fluent-dashboard-shutdown",
+            name="dashboard-shutdown",
         ).start()
 
     def _wait_for_shutdown(self, event):

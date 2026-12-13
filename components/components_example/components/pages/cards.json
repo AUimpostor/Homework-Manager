@@ -1,0 +1,41 @@
+{
+  "title": "卡片列表示例",
+  "description": "演示用声明式数据渲染卡片列表",
+  "entries": [
+    {
+      "type": "text",
+      "text": "卡片列表绑定组件数据，支持拖动排序、动态按钮和调用组件运行时"
+    },
+    {
+      "type": "list",
+      "data_key": "cards",
+      "schema": {
+        "key": "id",
+        "item": {
+          "title": "name",
+          "subtitle": "description"
+        },
+        "icon": {"field": "enabled", "enabled": "\uE73E", "disabled": "\uE711"},
+        "empty_text": "暂无示例卡片",
+        "add_entry": true,
+        "add_title": "添加卡片",
+        "add_action": {"label": "添加卡片", "open_popup": "components_example:add_card"},
+        "reorder": true,
+        "expandable": {"actions": [
+          {"label": {"field": "enabled", "then": "禁用", "else": "启用"}, "action": "toggle_field", "field": "enabled"},
+          {"label": "发送到运行时", "visible": {"field": "enabled", "then": true, "else": false}, "run": {"type": "worker", "action": "message", "args": [{"record": "name"}, {"event": "index"}]}},
+          {"label": "删除", "action": "delete_record"}
+        ]}
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "返回示例首页",
+          "open_page": "components_example:home"
+        }
+      ]
+    }
+  ]
+}

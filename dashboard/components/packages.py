@@ -18,6 +18,7 @@
 """Read declarative dashboard component packages without extracting archives."""
 
 import json
+import copy
 import math
 import os
 import re
@@ -185,8 +186,13 @@ def _data_defaults(value):
     defaults = {}
     for key, default in value.items():
         _identifier(key, "组件数据键")
-        if not isinstance(default, (str, int, float, bool)):
+        if not isinstance(default, (str, int, float, bool, list)):
             raise ValueError(f"无效的组件数据默认值：{key}")
+        if isinstance(default, list):
+            from dashboard.components.data import _validate_json_value
+            _validate_json_value(default)
+            if len(json.dumps(default, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
+                raise ValueError(f"组件数据默认值过大：{key}")
         if type(default) is float and not math.isfinite(default):
             raise ValueError(f"无效的组件数据默认值：{key}")
         if isinstance(default, str) and len(default.encode("utf-8")) > 8000:
@@ -304,6 +310,47 @@ def _validate_arguments(args, data_defaults, resource_names):
             raise ValueError("程序参数必须是文本或组件数据引用")
 
 
+def _validate_card_expression(value, name, expected):
+    if isinstance(value, dict):
+        _fields(value, {"field", "equals", "then", "else"})
+        _identifier(value.get("field"), "卡片字段")
+        if "then" not in value or "else" not in value:
+            raise ValueError(f"{name} 条件必须提供 then 和 else")
+        if "equals" in value and type(value["equals"]) not in (str, int, float, bool):
+            raise ValueError(f"{name} 条件值无效")
+        for branch in (value["then"], value["else"]):
+            if type(branch) is not expected:
+                raise ValueError(f"{name} 条件结果类型无效")
+            if expected is str:
+                _string(branch, name, 2000)
+    elif type(value) is not expected:
+        raise ValueError(f"{name} 类型无效")
+    elif expected is str:
+        _string(value, name, 2000)
+
+
+def _validate_card_callback(button, page_ids, data_defaults, used_data_keys, permissions,
+                            resource_names, runtime_enabled, popup_ids, package_id):
+    if not isinstance(button, dict):
+        raise ValueError("卡片回调必须是对象")
+    check = copy.deepcopy(button)
+    run = check.get("run")
+    if isinstance(run, dict) and isinstance(run.get("args"), list):
+        for index, arg in enumerate(run["args"]):
+            if isinstance(arg, dict) and ("record" in arg or "event" in arg):
+                _fields(arg, {"record", "event"})
+                if len(arg) != 1:
+                    raise ValueError("卡片回调参数必须指定一个来源")
+                if "record" in arg:
+                    _identifier(arg["record"], "卡片字段")
+                elif arg["event"] not in ("index", "order"):
+                    raise ValueError("不支持的卡片事件参数")
+                run["args"][index] = "event"
+    _entries([{"type": "actions", "buttons": [check]}], page_ids, data_defaults, used_data_keys,
+             permissions=permissions, resource_names=resource_names, runtime_enabled=runtime_enabled,
+             popup_ids=popup_ids, package_id=package_id)
+
+
 def _entries(
     value, page_ids, data_defaults, used_data_keys, depth=0,
     permissions=(), resource_names=(), runtime_enabled=False, popup_ids=(), package_id="",
@@ -330,6 +377,102 @@ def _entries(
         elif kind == "text":
             _fields(entry, {"type", "text"})
             _string(entry.get("text"), "text", 8000)
+        elif kind == "list":
+            _fields(entry, {"type", "schema", "data", "data_key"})
+            schema = entry.get("schema")
+            if not isinstance(schema, dict):
+                raise ValueError("卡片列表必须提供 schema 对象")
+            _fields(schema, {"item", "icon", "empty_text", "key", "reorder", "expandable", "add_entry", "add_title", "add_action", "selection", "on_select", "on_reorder"})
+            item = schema.get("item")
+            if not isinstance(item, dict) or not item:
+                raise ValueError("卡片列表必须声明卡片字段")
+            _fields(item, {"title", "subtitle"})
+            if "title" not in item:
+                raise ValueError("卡片列表必须声明标题字段")
+            fields = set()
+            for field_name in item.values():
+                fields.add(_identifier(field_name, "卡片字段名"))
+            if "key" in schema:
+                _identifier(schema["key"], "卡片标识字段")
+            if "icon" in schema:
+                icon = schema["icon"]
+                if isinstance(icon, dict):
+                    _fields(icon, {"field", "enabled", "disabled", "glyph_field"})
+                    if "glyph_field" in icon:
+                        if len(icon) != 1:
+                            raise ValueError("动态图标只能指定 glyph_field")
+                        _identifier(icon["glyph_field"], "图标字段")
+                    else:
+                        _identifier(icon.get("field"), "图标字段")
+                        for name in ("enabled", "disabled"):
+                            _string(icon.get(name), "卡片图标", 32)
+                else:
+                    _string(icon, "卡片图标", 32)
+            if "empty_text" in schema:
+                _string(schema["empty_text"], "卡片列表空状态")
+            key = entry.get("data_key")
+            if key is not None:
+                _identifier(key, "组件数据键")
+                if not isinstance(data_defaults.get(key), list) or "data" in entry:
+                    raise ValueError("卡片列表数据键必须引用列表默认值，且不能同时指定 data")
+            data = data_defaults[key] if key is not None else entry.get("data")
+            if not isinstance(data, list) or len(data) > 64:
+                raise ValueError("卡片列表数据无效")
+            for record in data:
+                if not isinstance(record, dict) or not fields.issubset(record):
+                    raise ValueError("卡片数据必须包含列表 schema 中的字段")
+                for value in record.values():
+                    if not isinstance(value, (str, int, float, bool)):
+                        raise ValueError("卡片字段值必须是简单文本或数字")
+                    _string(str(value), "卡片字段值", 2000)
+            if "reorder" in schema and type(schema["reorder"]) is not bool:
+                raise ValueError("卡片排序选项必须是布尔值")
+            if schema.get("reorder") and key is None:
+                raise ValueError("可排序列表必须绑定组件数据键")
+            if schema.get("selection") not in (None, "first"):
+                raise ValueError("卡片默认选择选项无效")
+            if "on_reorder" in schema and not schema.get("reorder"):
+                raise ValueError("排序回调必须启用拖动排序")
+            for event in ("on_select", "on_reorder"):
+                if event in schema:
+                    _validate_card_callback(schema[event], page_ids, data_defaults, used_data_keys,
+                                            permissions, resource_names, runtime_enabled, popup_ids, package_id)
+            if "add_entry" in schema and type(schema["add_entry"]) is not bool:
+                raise ValueError("添加入口选项必须是布尔值")
+            if "add_title" in schema:
+                _string(schema["add_title"], "添加入口标题")
+            expandable = schema.get("expandable", {})
+            _fields(expandable, {"actions"})
+            actions = expandable.get("actions", [])
+            if not isinstance(actions, list) or len(actions) > 8:
+                raise ValueError("卡片动作列表无效")
+            if "add_action" in schema:
+                actions = actions + [schema["add_action"]]
+            for action in actions:
+                if not isinstance(action, dict):
+                    raise ValueError("卡片动作必须是对象")
+                action = copy.deepcopy(action)
+                for name, expected in (("label", str), ("enabled", bool), ("visible", bool), ("tool_tip", str)):
+                    if name in action:
+                        _validate_card_expression(action[name], name, expected)
+                        if name == "label" and isinstance(action[name], dict):
+                            action[name] = "action"
+                        elif name != "label":
+                            action.pop(name)
+                if "menu_only" in action and type(action.pop("menu_only")) is not bool:
+                    raise ValueError("menu_only 必须是布尔值")
+                if action.get("action") in ("toggle_field", "delete_record"):
+                    _fields(action, {"label", "action", "field"})
+                    _string(action.get("label"), "label")
+                    if key is None:
+                        raise ValueError("卡片数据动作必须绑定组件数据键")
+                    if action["action"] == "toggle_field":
+                        _identifier(action.get("field"), "卡片字段")
+                    elif "field" in action:
+                        raise ValueError("删除卡片动作不能指定字段")
+                else:
+                    _validate_card_callback(action, page_ids, data_defaults, used_data_keys,
+                                            permissions, resource_names, runtime_enabled, popup_ids, package_id)
         elif kind == "item":
             _fields(entry, {
                 "type", "control_type", "data_key", "label", "note",
@@ -384,7 +527,7 @@ def _entries(
             if not isinstance(buttons, list) or not 1 <= len(buttons) <= 8:
                 raise ValueError("无效的按钮列表")
             for button in buttons:
-                _fields(button, {"label", "style", "open_page", "open_popup", "action", "run"})
+                _fields(button, {"label", "style", "open_page", "open_popup", "action", "run", "data_key", "record"})
                 _string(button.get("label"), "label")
                 if button.get("style", "secondary") not in ("primary", "secondary"):
                     raise ValueError("按钮样式必须是 primary 或 secondary")
@@ -400,11 +543,41 @@ def _entries(
                 elif "open_popup" in button:
                     if not isinstance(button["open_popup"], str) or button["open_popup"] not in popup_ids:
                         raise ValueError("按钮目标浮窗不存在")
+                elif button.get("action") == "add_record":
+                    key = _identifier(button.get("data_key"), "组件数据键")
+                    if not isinstance(data_defaults.get(key), list):
+                        raise ValueError("添加卡片必须引用列表数据键")
+                    record = button.get("record")
+                    if not isinstance(record, dict) or not record or len(record) > 32:
+                        raise ValueError("添加卡片字段无效")
+                    for field, source in record.items():
+                        _identifier(field, "卡片字段")
+                        if not isinstance(source, dict) or len(source) != 1:
+                            raise ValueError("卡片字段必须指定一个来源")
+                        _fields(source, {"data", "value", "uuid"})
+                        if "data" in source:
+                            source_key = _identifier(source["data"], "组件数据键")
+                            if source_key not in data_defaults or isinstance(data_defaults[source_key], list):
+                                raise ValueError("卡片字段引用了无效的组件数据键")
+                        elif "uuid" in source:
+                            if source["uuid"] is not True:
+                                raise ValueError("卡片标识生成选项无效")
+                        elif "value" in source:
+                            value = source["value"]
+                            if not isinstance(value, (str, int, float, bool)):
+                                raise ValueError("卡片字段值必须是简单文本或数字")
+                            if type(value) is float and not math.isfinite(value):
+                                raise ValueError("卡片字段数字无效")
+                            _string(str(value), "卡片字段值", 2000)
+                        else:
+                            raise ValueError("卡片字段来源无效")
                 elif "action" in button and (
                     button["action"] not in ("save_data", "close_popup")
                     or (button["action"] == "save_data" and not data_defaults)
                 ):
                     raise ValueError("不支持的组件动作")
+                if button.get("action") != "add_record" and ("data_key" in button or "record" in button):
+                    raise ValueError("只有添加卡片动作支持 data_key 和 record")
                 if "run" in button:
                     _validate_run_action(
                         button["run"], data_defaults, permissions, resource_names,

@@ -104,7 +104,7 @@ class DashboardSettingsPage(DashboardPage):
         },
         {
             "display_name": "仪表盘外观",
-            "content": "调整现代仪表盘的外观",
+            "content": "调整仪表盘的外观",
             "glyph": "\uE790",
             "id": "dashboard_appearance",
             "builder": "_build_dashboard_appearance_category",
@@ -112,7 +112,7 @@ class DashboardSettingsPage(DashboardPage):
     )
 
     OPEN_ACTIONS = (
-        ("fluent_dashboard", "现代仪表盘"),
+        ("fluent_dashboard", "仪表盘"),
         ("assignment_edit", "编辑作业"),
         ("assignment_editor", "作业编辑器（旧版）"),
     )

@@ -582,7 +582,7 @@ class SettingsColorButton(QPushButton):
     def _choose_color(self):
         dashboard = self.window()
         if not hasattr(dashboard, "show_color_picker"):
-            raise RuntimeError("颜色选择器需要由现代仪表盘弹窗承载")
+            raise RuntimeError("颜色选择器需要由仪表盘弹窗承载")
         dashboard.show_color_picker(self._color, self.setColor)
 
     def apply_scale(self, scale):

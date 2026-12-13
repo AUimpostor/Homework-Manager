@@ -151,6 +151,30 @@ class DashboardListTitle(_TapOnlyActivation, MarkdownLabel):
 class _CardLayout(QVBoxLayout):
     """Keep the header fixed while the action area is clipped during expansion."""
 
+    def _row_heights(self):
+        header = self.itemAt(0)
+        action = self.itemAt(1)
+        return (
+            max(header.sizeHint().height(), header.minimumSize().height()) if header else 0,
+            action.widget().maximumHeight() if action and not action.isEmpty() else 0,
+        )
+
+    def _content_height(self):
+        margins = self.contentsMargins()
+        return sum(self._row_heights()) + margins.top() + margins.bottom()
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self._content_height())
+
+    def minimumSize(self):
+        return QSize(super().minimumSize().width(), self._content_height())
+
+    def heightForWidth(self, _width):
+        return self._content_height()
+
+    def minimumHeightForWidth(self, _width):
+        return self._content_height()
+
     def setGeometry(self, rect):
         QLayout.setGeometry(self, rect)
         if not self.count():
@@ -159,14 +183,11 @@ class _CardLayout(QVBoxLayout):
         x = rect.x() + margins.left()
         y = rect.y() + margins.top()
         width = max(0, rect.width() - margins.left() - margins.right())
-        header = self.itemAt(0)
-        header_height = max(header.sizeHint().height(), header.minimumSize().height())
-        header.setGeometry(QRect(x, y, width, header_height))
-        if self.count() > 1:
-            action = self.itemAt(1)
-            widget = action.widget()
-            if widget is not None and not widget.isHidden():
-                action.setGeometry(QRect(x, y + header_height, width, widget.maximumHeight()))
+        header_height, action_height = self._row_heights()
+        self.itemAt(0).setGeometry(QRect(x, y, width, header_height))
+        action = self.itemAt(1)
+        if action and not action.isEmpty():
+            action.widget().setGeometry(x, y + header_height, width, action_height)
 
 
 class DashboardListCard(_TapOnlyActivation, QWidget):
@@ -292,7 +313,7 @@ class DashboardSchemaList(QWidget):
             self._clear_drag_state()
 
         if event.type() == QEvent.Type.MouseButtonPress:
-            if event.button() == Qt.MouseButton.LeftButton:
+            if event.button() == Qt.MouseButton.LeftButton and self.schema.get("draggable", True):
                 index = self._row_index_for_widget(watched)
                 if index is not None:
                     self._drag_source = index
@@ -707,8 +728,7 @@ class DashboardSchemaList(QWidget):
         if not add_entry and actions:
             action_host = _ActionFlowHost(host, header_layout.spacing())
             action_layout = action_host.flow
-            text_offset = (icon.width() + header_layout.spacing()) if icon else 0
-            action_layout.setContentsMargins(text_offset, text_gap * 3, 0, 0)
+            action_layout.setContentsMargins(0, text_gap * 3, 0, 0)
             action_layout.setSpacing(header_layout.spacing())
             for action in actions:
                 if action.get("menu_only"):
@@ -906,6 +926,8 @@ class DashboardSchemaList(QWidget):
             action_host.setFixedHeight(target)
             action_host.setVisible(target > 0)
         self._expansion_starts.clear()
+        self._layout.invalidate()
+        self.updateGeometry()
         self._notify_height_changed()
 
     def _action_layout_width(self, card):

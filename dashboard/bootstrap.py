@@ -38,7 +38,7 @@ from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.theme import ACCENT, DARK_MODE
 from dashboard.widgets.painting import _paint_pixel_border
-from dashboard.window import FluentDashboard
+from dashboard.window import Dashboard
 from runtime import (
     acquire_single_instance,
     activate_window,
@@ -328,13 +328,13 @@ def main():
         set_splash_event("fluent_dashboard")
 
     try:
-        window = FluentDashboard(initial_page=_open_page_from_args())
+        window = Dashboard(initial_page=_open_page_from_args())
     except (OSError, TypeError, ValueError) as error:
         if splash is not None:
             splash.close()
-        message = "加载现代仪表盘失败：{}".format(error)
+        message = "加载仪表盘失败：{}".format(error)
         print(message, file=sys.stderr)
-        show_windows_notification(message, "加载现代仪表盘失败")
+        show_windows_notification(message, "加载仪表盘失败")
         close_shutdown_event(shutdown_event)
         close_shutdown_event(page_event)
         return 1

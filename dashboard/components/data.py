@@ -18,6 +18,7 @@
 """Isolated JSON state storage for dashboard components."""
 
 import json
+import copy
 import math
 import os
 import re
@@ -77,10 +78,13 @@ def _validate_defaults(defaults):
     for key, value in defaults.items():
         if not isinstance(key, str) or not _DATA_KEY.fullmatch(key):
             raise ValueError(f"无效的组件数据键：{key!r}")
-        if not isinstance(value, (str, int, float, bool)) or (
+        if not isinstance(value, (str, int, float, bool, list)) or (
             type(value) is float and not math.isfinite(value)
         ):
             raise ValueError(f"无效的组件数据默认值：{key}")
+        _validate_json_value(value)
+        if isinstance(value, list) and len(json.dumps(value, ensure_ascii=False).encode('utf-8')) > _DATA_LIMIT:
+            raise ValueError(f"组件数据默认值过大：{key}")
         if isinstance(value, str) and len(value.encode("utf-8")) > _DATA_LIMIT:
             raise ValueError(f"组件数据默认值过大：{key}")
 
@@ -95,14 +99,14 @@ class ComponentDataStore:
         if defaults is None:
             defaults = {}
         _validate_defaults(defaults)
-        self.defaults = dict(defaults)
+        self.defaults = copy.deepcopy(defaults)
 
     def read(self):
         try:
             with self.path.open("rb") as source:
                 raw = source.read(_DATA_LIMIT + 1)
         except FileNotFoundError:
-            return dict(self.defaults)
+            return copy.deepcopy(self.defaults)
         if len(raw) > _DATA_LIMIT:
             raise ValueError("组件数据文件过大")
         try:
@@ -125,6 +129,8 @@ class ComponentDataStore:
             value = document[key]
             if isinstance(default, bool):
                 valid = type(value) is bool
+            elif isinstance(default, list):
+                valid = isinstance(value, list)
             elif isinstance(default, str):
                 valid = isinstance(value, str)
             else:
@@ -133,7 +139,7 @@ class ComponentDataStore:
                 )
             if not valid:
                 raise ValueError(f"组件数据类型与默认值不匹配：{key}")
-        result = dict(self.defaults)
+        result = copy.deepcopy(self.defaults)
         result.update(document)
         return result
 
@@ -146,6 +152,8 @@ class ComponentDataStore:
             default = self.defaults[key]
             if isinstance(default, bool):
                 valid = type(value) is bool
+            elif isinstance(default, list):
+                valid = isinstance(value, list)
             elif isinstance(default, str):
                 valid = isinstance(value, str)
             else:

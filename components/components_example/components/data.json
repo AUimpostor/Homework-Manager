@@ -1,5 +1,13 @@
 {
   "note": "在这里填写一条示例备注",
   "count": 1,
-  "enabled": false
+  "enabled": false,
+  "card_name": "",
+  "card_description": "",
+  "card_enabled": true,
+  "cards": [
+    {"id": "homework", "name": "作业清单", "description": "展示标题和补充说明", "enabled": true},
+    {"id": "tasks", "name": "待办事项", "description": "可拖动排序和切换状态", "enabled": false},
+    {"id": "plans", "name": "学习计划", "description": "点击卡片展开操作", "enabled": true}
+  ]
 }

@@ -477,7 +477,7 @@ class DashboardAppPage(DashboardPage):
         source_kind = "组件文件夹" if package.is_directory else "组件包"
         message = f"确定删除{source_kind}“{package.filename}”吗？此操作不可恢复"
         if package.id in self.dashboard._active_component_ids:
-            message += "\n当前已加载的页面将在重启现代仪表盘后移除"
+            message += "\n当前已加载的页面将在重启仪表盘后移除"
         entries = _load_dashboard_entries("popup/app/remove_component.json", {
             "message": message,
             "close": (lambda: self._show_component_details(package, replace=True))

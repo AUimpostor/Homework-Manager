@@ -332,18 +332,16 @@ class ComponentRuntimeManager(QObject):
                 state["store"].write(message.get("values"))
             except (OSError, ValueError, TypeError) as error:
                 self.dashboard.show_message_popup("组件数据未保存", str(error))
+            else:
+                for page in getattr(self.dashboard, "_page_instances", {}).values():
+                    package = getattr(page, "COMPONENT_PACKAGE", None)
+                    refresh = getattr(page, "refresh_component_data", None)
+                    if package is not None and package.id == state["package"].id and callable(refresh):
+                        refresh()
         elif kind == "open_web":
-            if not self.dashboard._component_permission_granted(
-                state["package"], "open_web"
-            ):
-                self.dashboard.show_message_popup("组件操作未获授权", "缺少权限：打开网页")
-                return
-            try:
-                self.run_action(state["package"], {
-                    "type": "open_web", "target": message.get("target", "")
-                }, state["store"])
-            except (OSError, ValueError) as error:
-                self.dashboard.show_message_popup("组件无法打开目标", str(error))
+            self.dashboard.run_component_action(state["package"], {
+                "type": "open_web", "target": message.get("target", "")
+            }, state["store"])
         elif kind == "page":
             page_id = message.get("id")
             if isinstance(page_id, str) and page_id in {page["id"] for page in state["package"].pages}:

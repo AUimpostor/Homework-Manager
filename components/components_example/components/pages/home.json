@@ -30,6 +30,10 @@
       "type": "actions",
       "buttons": [
         {
+          "label": "卡片列表示例",
+          "open_page": "components_example:cards"
+        },
+        {
           "label": "外部动作示例",
           "open_page": "components_example:actions"
         },

@@ -233,23 +233,53 @@ class DashboardComponentHost:
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     self.show_message_popup("组件运行失败", str(error))
 
-            def allow_once():
-                sensitive = [key for key in missing if key in SENSITIVE_COMPONENT_PERMISSIONS]
-                if not sensitive:
+            def execute_without_admin():
+                non_admin_action = dict(action)
+                non_admin_action.pop("admin", None)
+                self.close_popup_page()
+                try:
+                    self._component_runtime.run_action(package, non_admin_action, data_store)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    self.show_message_popup("组件运行失败", str(error))
+
+            def ask_admin_once():
+                if "admin" not in missing:
                     execute_once()
                     return
 
-                def confirm():
+                def confirm_admin():
                     self.close_popup_page()
                     execute_once()
 
+                confirmation = [
+                    {"type": "text", "text": f"{package.name}（{package.id}）已获准执行此操作，现请求本次以管理员身份运行"},
+                    {"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS["admin"][1]},
+                    {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
+                    {"type": "actions", "buttons": [
+                        {"label": "允许管理员运行", "callback": confirm_admin},
+                        {"label": "以普通权限运行", "callback": execute_without_admin, "color": ACCENT},
+                    ]},
+                ]
+                self.show_top_level_popup("授权一次敏感权限", entries=confirmation)
+
+            def allow_once():
+                operation_missing = [key for key in missing if key != "admin"]
+                sensitive = [key for key in operation_missing if key in SENSITIVE_COMPONENT_PERMISSIONS]
+                if not sensitive:
+                    ask_admin_once()
+                    return
+
+                def confirm_operation():
+                    self.close_popup_page()
+                    ask_admin_once()
+
                 labels = "、".join(SENSITIVE_COMPONENT_PERMISSIONS[key][0] for key in sensitive)
                 confirmation = [
-                    {"type": "text", "text": f"{package.name}（{package.id}）会被授权一次权限：{labels}"},
+                    {"type": "text", "text": f"{package.name}（{package.id}）会被授权一次操作权限：{labels}"},
                     *[{"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS[key][1]} for key in sensitive],
                     {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
                     {"type": "actions", "buttons": [
-                        {"label": "允许一次", "callback": confirm},
+                        {"label": "允许此操作", "callback": confirm_operation},
                         {"label": "取消", "callback": self.close_popup_page, "color": ACCENT},
                     ]},
                 ]

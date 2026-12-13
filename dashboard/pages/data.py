@@ -53,7 +53,7 @@ from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
-from dashboard.widgets.inputs import SettingsLineEdit
+from dashboard.widgets.inputs import SettingsLineEdit, SettingsSwitch
 from runtime import (
     notify_config_saved,
     show_export_completed_notification,
@@ -294,16 +294,24 @@ class DashboardDataPage(DashboardPage):
 
     def _restore_backup(self, record, index):
         backup_type = self._backup_type
+        automatic_backup = None
         message = f"确定应用{self._backup_type_label()}档案“{record['title']}”吗？"
         if backup_type == "custom":
             message += "档案中的文件会覆盖当前同路径的自定义数据"
         else:
-            message += "当前数据会先自动备份，然后被此档案覆盖"
+            message += "此档案会覆盖当前数据"
+        automatic_backup = SettingsSwitch(
+            "应用前，自动备份当前的档案", show_state_text=False
+        )
+        automatic_backup.setChecked(True)
 
         def confirm():
             try:
                 restore_backup(
-                    APPLICATION_DIR, backup_type, record["path"]
+                    APPLICATION_DIR, backup_type, record["path"],
+                    create_automatic_backup=(
+                        automatic_backup is None or automatic_backup.isChecked()
+                    ),
                 )
             except (
                 OSError, ValueError, tarfile.TarError, json.JSONDecodeError,
@@ -313,15 +321,18 @@ class DashboardDataPage(DashboardPage):
             self.dashboard.close_popup_page()
             self._after_restore()
 
-        self.dashboard.show_top_level_popup(
-            "应用档案",
-            entries=_load_dashboard_entries("popup/data/restore.json", {
+        entries = _load_dashboard_entries("popup/data/restore.json", {
                 "message": message,
                 "close_popup_page": self.dashboard.close_popup_page,
                 "confirm": confirm,
                 "accent": ACCENT,
-            }),
-        )
+            })
+        entries.insert(1, {
+            "type": "checkbox",
+            "label": "应用前，自动备份当前的档案",
+            "control": automatic_backup,
+        })
+        self.dashboard.show_top_level_popup("应用档案", entries=entries)
 
     def _delete_backup(self, record, index):
         def confirm():
