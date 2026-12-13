@@ -189,6 +189,9 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._scale = compute_ui_scale(_target_screen())
         self._screen_hooked = False
         self._build_ui()
+        self._tray_request_timer = QTimer(self)
+        self._tray_request_timer.timeout.connect(self._process_component_tray_requests)
+        self._tray_request_timer.start(500)
         self._input_guard = InputGuard(self)
         self._input_lock_timer = QTimer(self)
         self._input_lock_timer.setSingleShot(True)
@@ -1121,6 +1124,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         self._closing = True
         self._component_runtime.shutdown()
+        self._tray_request_timer.stop()
         QApplication.instance().removeEventFilter(self._global_search)
         self._global_search.popup.hide()
         self._resize_handler.sync_input_ring()

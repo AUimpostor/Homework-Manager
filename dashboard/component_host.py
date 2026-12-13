@@ -15,12 +15,12 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
@@ -35,6 +35,8 @@ from dashboard.components.packages import (
     discover_components,
     read_enabled_components,
     write_enabled_components,
+    component_fingerprint,
+    component_tray_decision,
 )
 
 
@@ -53,23 +55,26 @@ class DashboardComponentHost:
         return packages, enabled, ""
 
     def _component_package_fingerprint(self, package):
-        digest = hashlib.sha256()
-        package_path = self._component_directory / package.filename
-        if package.is_directory:
-            if package_path.is_symlink() or getattr(
-                package_path, "is_junction", lambda: False
-            )():
-                raise ValueError("文件夹组件不能是符号链接")
-            for path in package_path.rglob("*"):
-                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                    raise ValueError("文件夹组件不能包含符号链接")
-            digest.update(b"folder-component\0")
-            digest.update(str(package_path.resolve()).casefold().encode("utf-8"))
-        else:
-            with package_path.open("rb") as source:
-                for block in iter(lambda: source.read(128 * 1024), b""):
-                    digest.update(block)
-        return digest.hexdigest()
+        return component_fingerprint(self._component_directory, package)
+
+    def _component_tray_decision(self, package, item_id):
+        return component_tray_decision(self._component_directory, self._component_grants_path, package, item_id)
+
+    def _set_component_tray_permission(self, package, item_id, allowed):
+        if item_id not in {item['id'] for item in package.tray_items}:
+            raise ValueError("组件未声明此托盘选项")
+        grants = self._read_component_permission_grants()
+        fingerprint = self._component_package_fingerprint(package)
+        record = grants.get(package.id, {})
+        if not isinstance(record, dict) or record.get("sha256") != fingerprint:
+            record = {"sha256": fingerprint, "permissions": []}
+        decisions = record.get("tray_items", {})
+        if not isinstance(decisions, dict):
+            decisions = {}
+        decisions[item_id] = bool(allowed)
+        record["tray_items"] = decisions
+        grants[package.id] = record
+        self._write_component_permission_grants(grants)
 
     def _read_component_permission_grants(self):
         try:
@@ -125,11 +130,14 @@ class DashboardComponentHost:
             permissions.add(permission)
         else:
             permissions.discard(permission)
-        if permissions:
+        tray = current.get("tray_items") if isinstance(current, dict) and current.get("sha256") == fingerprint else None
+        if permissions or isinstance(tray, dict):
             grants[package.id] = {
                 "sha256": fingerprint,
                 "permissions": sorted(permissions),
             }
+            if isinstance(tray, dict):
+                grants[package.id]["tray_items"] = tray
         else:
             grants.pop(package.id, None)
         self._write_component_permission_grants(grants)
@@ -319,6 +327,39 @@ class DashboardComponentHost:
         app_page._show_component_details(
             package, replace=self._popup_layer is not None
         )
+
+    def _process_component_tray_requests(self):
+        directory = self._component_state_path.parent / "tray_requests"
+        try:
+            requests = sorted(directory.glob("*.json"))[:32]
+        except OSError:
+            return
+        for path in requests:
+            try:
+                if path.is_symlink() or path.stat().st_size > 4096:
+                    continue
+                request = json.loads(path.read_text(encoding="utf-8"))
+                timestamp = request.get("time")
+                if type(timestamp) not in (int, float) or not 0 <= time.time() - timestamp <= 30:
+                    continue
+                packages, enabled, error = self.scan_component_packages()
+                if error:
+                    raise ValueError(error)
+                package = next((item for item in packages if not item.error and item.id == request.get("package") and item.id in enabled), None)
+                if package is None or self._component_tray_decision(package, request.get("item")) is not True:
+                    continue
+                item = next((item for item in package.tray_items if item["id"] == request.get("item")), None)
+                if item is not None:
+                    self._component_runtime.run_action(package, item["run"], ComponentDataStore(
+                        APPLICATION_DIR, package.id, package.data_defaults
+                    ))
+            except (OSError, ValueError, TypeError, AttributeError) as error:
+                self.show_message_popup("组件托盘操作失败", str(error))
+            finally:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def set_component_enabled(self, package_id, enabled):
         packages, selected, error = self.scan_component_packages()

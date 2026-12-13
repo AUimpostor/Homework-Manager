@@ -87,6 +87,7 @@ from appIdentity import (
 )
 from appInfo import APP_VERSION
 from assignment_schedule import schedule_is_active
+from dashboard.components.packages import available_tray_items
 
 
 APPLICATION_DIR = (
@@ -951,9 +952,6 @@ def main():
     def on_icon_stop(_icon):
         close_main_control_events(main_control_events)
 
-    menu_config = load_config(CONFIG_FILE)
-    menu_order, visible_menu_actions = normalize_tray_menu_preferences(menu_config)
-    visible_menu_actions = set(visible_menu_actions)
     menu_action_handlers = {
         "fluent_dashboard": open_dashboard,
         "assignment_edit": open_assignment_edit,
@@ -965,17 +963,77 @@ def main():
         "fluent_dashboard": tray_click_action == "fluent_dashboard",
         "assignment_edit": tray_click_action == "assignment_edit",
     }
-    menu_labels = dict(TRAY_MENU_ACTIONS)
-    menu = pystray.Menu(*[
-        pystray.MenuItem(
-            menu_labels[action],
-            menu_action_handlers[action],
-            default=default_menu_actions.get(action, False),
-            visible=action in visible_menu_actions,
+    def invoke_component_tray(package_id, item_id):
+        path = None
+        try:
+            directory = DATA_DIR / "tray_requests"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / (uuid.uuid4().hex + ".json")
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"package": package_id, "item": item_id,
+                                             "time": time.time()}), encoding="utf-8")
+            os.replace(temporary, path)
+            open_dashboard_window()
+            def check_request():
+                time.sleep(30)
+                try:
+                    if path.exists():
+                        path.unlink()
+                        show_windows_notification("仪表盘未能及时处理组件托盘操作", "组件操作失败")
+                except OSError:
+                    pass
+            threading.Thread(target=check_request, daemon=True, name="tray-request-timeout").start()
+        except (OSError, ValueError) as error:
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                    path.with_suffix(".tmp").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
+
+    def build_tray_menu():
+        components = available_tray_items(
+            APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
+            DATA_DIR / "component_permissions.json",
         )
-        for action in menu_order
-    ])
+        order, visible = normalize_tray_menu_preferences(load_config(CONFIG_FILE), components)
+        labels = dict(TRAY_MENU_ACTIONS)
+        handlers = dict(menu_action_handlers)
+        def component_handler(package_id, item_id):
+            def handle(_icon, _item):
+                invoke_component_tray(package_id, item_id)
+            return handle
+        for key, package, item in components:
+            labels[key] = f"{package.name}：{item['name']}"
+            handlers[key] = component_handler(package.id, item["id"])
+        signature = tuple((key, labels[key], key in visible) for key in order)
+        menu = pystray.Menu(*[
+            pystray.MenuItem(labels[key], handlers[key],
+                             default=default_menu_actions.get(key, False),
+                             visible=key in visible)
+            for key in order
+        ])
+        return menu, signature
+
+    try:
+        menu, menu_signature = build_tray_menu()
+    except (OSError, ValueError, TypeError):
+        menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key]) for key, label in TRAY_MENU_ACTIONS])
+        menu_signature = None
     icon = pystray.Icon("HomeworkManager", create_tray_image(), "Homework Manager", menu)
+
+    def refresh_tray_menu():
+        nonlocal menu_signature
+        while icon.visible:
+            time.sleep(2)
+            try:
+                new_menu, signature = build_tray_menu()
+                if signature != menu_signature:
+                    icon.menu = new_menu
+                    menu_signature = signature
+            except (OSError, ValueError, TypeError):
+                continue
 
     if tray_click_action == "menu":
         try:
@@ -992,9 +1050,12 @@ def main():
             pass
 
     threading.Thread(target=wait_for_control_action, daemon=True).start()
+    def start_menu_refresh(_icon):
+        _icon.visible = True
+        threading.Thread(target=refresh_tray_menu, daemon=True, name="tray-menu-refresh").start()
     if "--autostart" not in sys.argv:
         open_default_window()
-    icon.run()
+    icon.run(setup=start_menu_refresh)
     on_icon_stop(icon)
     wait_for_children_exit()
 

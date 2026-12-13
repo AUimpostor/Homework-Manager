@@ -249,9 +249,9 @@ TITLE_THEME_DEFAULTS = {
 }
 
 
-def normalize_tray_menu_preferences(config):
+def normalize_tray_menu_preferences(config, component_items=()):
     """Return a complete, duplicate-free tray menu order and visibility list."""
-    keys = [key for key, _label in TRAY_MENU_ACTIONS]
+    keys = [key for key, _label in TRAY_MENU_ACTIONS] + [key for key, _package, _item in component_items]
     configured_order = config.get("tray_menu_action_order", keys)
     if not isinstance(configured_order, (list, tuple)):
         configured_order = keys
@@ -271,6 +271,12 @@ def normalize_tray_menu_preferences(config):
         key for key in configured_visible
         if isinstance(key, str) and key in keys
     }
+    saved_order = config.get("tray_menu_action_order", [])
+    if not isinstance(saved_order, (list, tuple)):
+        saved_order = []
+    for key, _package, item in component_items:
+        if key not in saved_order and item["default_enabled"]:
+            visible_set.add(key)
     visible = [key for key in keys if key in visible_set]
     return order, visible
 

@@ -18,6 +18,7 @@
 """Read declarative dashboard component packages without extracting archives."""
 
 import json
+import hashlib
 import copy
 import math
 import os
@@ -53,12 +54,58 @@ class ComponentPackage:
     home_cards: tuple = ()
     data_defaults: dict = field(default_factory=dict)
     permissions: tuple = ()
+    tray_items: tuple = ()
     runtime: dict = field(default_factory=dict)
     is_directory: bool = False
     error: str = ""
 
     def route(self, page_id):
         return page_id if ":" in page_id else f"{self.id}:{page_id}"
+
+
+def component_fingerprint(directory, package):
+    digest = hashlib.sha256()
+    path = Path(directory) / package.filename
+    if package.is_directory:
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise ValueError("文件夹组件不能是符号链接")
+        for child in path.rglob("*"):
+            if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                raise ValueError("文件夹组件不能包含符号链接")
+        digest.update(b"folder-component\0")
+        digest.update(str(path.resolve()).casefold().encode("utf-8"))
+    else:
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(128 * 1024), b""):
+                digest.update(block)
+    return digest.hexdigest()
+
+
+def component_tray_decision(directory, grants_path, package, item_id):
+    try:
+        raw = Path(grants_path).read_bytes()
+        if len(raw) > 256 * 1024:
+            return None
+        record = json.loads(raw.decode("utf-8-sig")).get(package.id, {})
+        decisions = record.get("tray_items", {})
+        decision = decisions.get(item_id) if isinstance(decisions, dict) else None
+        if record.get("sha256") == component_fingerprint(directory, package) and type(decision) is bool:
+            return decision
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def available_tray_items(directory, state_path, grants_path):
+    enabled = read_enabled_components(state_path)
+    result = []
+    for package in discover_components(directory):
+        if package.error or package.id not in enabled or not package.tray_items:
+            continue
+        for item in package.tray_items:
+            if component_tray_decision(directory, grants_path, package, item['id']) is True:
+                result.append((f"component:{package.id}:{item['id']}", package, item))
+    return result
 
 
 def _unique_keys(pairs):
@@ -154,7 +201,7 @@ def _fields(value, allowed):
 def parse_component_manifest(manifest, *, allow_builtin=False):
     """Parse the shared display metadata from a component pack manifest."""
     _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
-                       "icon", "permissions"})
+                       "icon", "permissions", "tray_items"})
     package_id = _identifier(manifest.get("id"), "组件 ID")
     if package_id == "hwm" and not allow_builtin:
         raise ValueError("组件 ID hwm 已保留")
@@ -175,6 +222,7 @@ def parse_component_manifest(manifest, *, allow_builtin=False):
         "website": _string(manifest["website"], "网站", 500) if "website" in manifest else "",
         "icon": _string(manifest["icon"], "卡片图标", 1) if "icon" in manifest else "",
         "permissions": tuple(permissions),
+        "tray_items": manifest.get("tray_items", []),
     }
 
 
@@ -653,6 +701,21 @@ def _read_package(path):
             if not _ROUTE.fullmatch(route):
                 raise ValueError(f"无效的页面路径：{route}")
         archive_files = set(names)
+        tray_items = metadata["tray_items"]
+        if not isinstance(tray_items, list) or len(tray_items) > 16:
+            raise ValueError("托盘选项必须是最多包含 16 项的列表")
+        tray_ids = set()
+        for item in tray_items:
+            _fields(item, {"id", "name", "run", "default_enabled"})
+            item_id = _identifier(item.get("id"), "托盘选项 ID")
+            if item_id in tray_ids:
+                raise ValueError("托盘选项 ID 重复")
+            tray_ids.add(item_id)
+            _string(item.get("name"), "托盘选项名称", 80)
+            if type(item.get("default_enabled")) is not bool:
+                raise ValueError("托盘选项默认状态必须是布尔值")
+            _validate_run_action(item.get("run"), data_defaults, permissions,
+                                 archive_files, runtime_enabled=bool(runtime))
         definitions = []
         for file in pages:
             member = PurePosixPath(file)
@@ -713,6 +776,7 @@ def _read_package(path):
         pages=tuple(definitions), popups=tuple(popups), home_cards=tuple(home_cards),
         data_defaults=data_defaults,
         permissions=tuple(permissions),
+        tray_items=tuple(tray_items),
         runtime=runtime,
         is_directory=is_directory,
     )

@@ -2,7 +2,31 @@
 
 组件可以是 ZIP 文件，也可以是展开的文件夹，两者都放在应用目录下的 `components` 文件夹。组件包根目录使用 `pack.json`，定义内容放在 `components/` 下，脚本和附加文件放在根目录的 `scripts/` 或 `assets/` 下。文件夹组件不能包含符号链接。旧格式不再受支持。
 
-`pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions` 和 `website`。`details` 会显示在组件详细信息中。
+`pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website` 和 `tray_items`。`details` 会显示在组件详细信息中。
+
+## 系统托盘选项
+
+组件可在 `pack.json` 中通过 `tray_items` 声明最多 16 个系统托盘选项：
+
+```json
+{
+  "id": "example",
+  "name": "示例组件",
+  "permissions": ["open_web"],
+  "tray_items": [
+    {
+      "id": "open_site",
+      "name": "打开网站",
+      "run": {"type": "open_web", "target": "https://example.com"},
+      "default_enabled": true
+    }
+  ]
+}
+```
+
+每项必须包含组件内唯一的 `id`、最长 80 个字符的显示名 `name`、动作 `run` 和布尔值 `default_enabled`。ID 使用小写字母开头，只能包含小写字母、数字和下划线，最长 32 个字符。`default_enabled` 决定用户首次看到该选项时是否显示，用户可以在设置中的托盘菜单编辑器更改显示状态和顺序。
+
+首次启用此类组件时，用户可分别授权每个托盘选项；拒绝不影响组件启用和其他权限。之后可在组件详细信息的“管理权限”中更改选择。托盘选项授权独立于其他权限，执行托盘动作时只检查该选项的授权；`run` 仍须在清单中声明对应权限。停用、删除组件或撤销对应授权后，托盘选项会移除。点击选项会打开或唤醒仪表盘，由仪表盘执行动作；仪表盘关闭时，组件运行的进程也会按正常流程结束。
 
 `components/data.json` 是数据键与默认值组成的对象，`components/pages/` 下的 JSON 页面包含 `title`、可选的 `description` 和 `entries`，不包含 `version`。`components/home_cards/` 下每个 JSON 文件定义一个首页卡片，使用 `page` 指定目标，可选 `title` 和 `description`。页面地址为 `组件ID:页面位置`，例如 `demo:settings/general` 对应 `components/pages/settings/general.json`，也可以使用 `hwm:app/about` 打开内置关于页面。
 

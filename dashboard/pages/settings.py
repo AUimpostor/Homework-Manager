@@ -409,19 +409,39 @@ class DashboardSettingsPage(DashboardPage):
         )
 
     def _edit_tray_menu(self, _link=None):
+        from dashboard.components.packages import available_tray_items
+        try:
+            component_items = available_tray_items(
+                self.dashboard._component_directory, self.dashboard._component_state_path,
+                self.dashboard._component_grants_path,
+            )
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("无法读取托盘选项", str(error))
+            return
         if self._tray_menu_prefs is not None:
-            order, visible = self._tray_menu_prefs
-            order = list(order)
-            visible = set(visible)
+            saved_order, saved_visible = self._tray_menu_prefs
+            order, visible = normalize_tray_menu_preferences({
+                "tray_menu_action_order": saved_order,
+                "tray_menu_visible_actions": saved_visible,
+            }, component_items)
+            order, visible = list(order), set(visible)
         else:
-            order, visible = normalize_tray_menu_preferences(self._config)
+            order, visible = normalize_tray_menu_preferences(self._config, component_items)
             order = list(order)
             visible = set(visible)
         action_labels = dict(TRAY_MENU_ACTIONS)
+        action_labels.update({key: f"{package.name}：{item['name']}" for key, package, item in component_items})
 
         def commit():
+            old_order = self._config.get("tray_menu_action_order", [])
+            old_visible = self._config.get("tray_menu_visible_actions", [])
+            if not isinstance(old_order, list):
+                old_order = []
+            if not isinstance(old_visible, list):
+                old_visible = []
+            hidden_keys = [key for key in old_order if isinstance(key, str) and key.startswith("component:") and key not in order]
             self._tray_menu_prefs = (
-                list(order), [key for key in order if key in visible]
+                list(order) + hidden_keys, [key for key in order if key in visible] + [key for key in hidden_keys if key in old_visible]
             )
             self._mark_dirty("tray_menu")
             self.dashboard.close_popup_page()

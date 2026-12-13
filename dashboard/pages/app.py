@@ -45,6 +45,7 @@ from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
 from dashboard.components.packages import parse_component_manifest
 from runtime import request_main_action
+from dashboard.widgets.lists import DashboardSchemaList
 
 
 class DashboardAppSignals(QObject):
@@ -324,9 +325,10 @@ class DashboardAppPage(DashboardPage):
                 ("组件来源", package.filename),
             ]
         def toggle_enabled():
-            if self._set_component_enabled(package.id, not selected):
+            def finish():
                 self._refresh_components()
-                self._show_component_details(package, replace=True)
+                self._show_component_details(package, replace=self.dashboard._popup_layer is not None)
+            self._request_component_enabled(package, not selected, finish)
 
         buttons = []
         if package is not None:
@@ -367,6 +369,84 @@ class DashboardAppPage(DashboardPage):
             return False
         return True
 
+    def _tray_action_description(self, item):
+        action = item["run"]
+        kind = action.get("type")
+        labels = {"open_web": "打开网页", "open_location": "打开或选中文件位置",
+                  "open_file": "打开文件或运行程序", "cmd": "运行 CMD 脚本",
+                  "powershell": "运行 PowerShell 脚本", "worker": "调用组件运行时"}
+        target = action.get("target", action.get("script", action.get("action", "")))
+        description = f"权限类型：{labels.get(kind, '组件操作')}\n操作目标：{target}"
+        if action.get("select"):
+            description += "\n操作方式：选中文件"
+        if action.get("admin"):
+            description += "\n使用管理员权限运行，需要系统确认"
+        if action.get("args"):
+            arguments = []
+            for value in action["args"]:
+                if isinstance(value, dict):
+                    arguments.append("组件数据：" + str(value["data"]) if "data" in value else "组件资源：" + str(value.get("resource", "未知")))
+                else:
+                    arguments.append(str(value))
+            description += "\n传递参数：" + "、".join(arguments)
+        return description
+
+    def _confirm_tray_permission(self, package, item, callback):
+        self.dashboard.show_top_level_popup("确认托盘选项授权", entries=[
+            {"type": "text", "text": f"允许 {package.name} 的托盘选项“{item['name']}”执行以下操作："},
+            {"type": "text", "text": self._tray_action_description(item)},
+            {"type": "text", "text": "从托盘执行此操作时，不再检查组件的其他权限"},
+            {"type": "actions", "buttons": [
+                {"label": "授权", "callback": callback},
+                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
+            ]},
+        ])
+
+    def _request_component_enabled(self, package, enabled, finished):
+        def apply():
+            if self._set_component_enabled(package.id, enabled):
+                if not enabled:
+                    self.dashboard._component_runtime.stop_component(package.id)
+                finished()
+
+        pending = [item for item in package.tray_items if self.dashboard._component_tray_decision(package, item['id']) is None]
+        if not enabled or not pending:
+            apply()
+            return
+
+        choices = {item['id']: False for item in pending}
+        def toggle_choice(record, index):
+            card_list = self.dashboard._popup_layer.findChild(DashboardSchemaList)
+            def update():
+                choices[record['id']] = not choices[record['id']]
+                card_list.refresh()
+            if choices[record['id']]:
+                update()
+                return
+            item = next(item for item in pending if item['id'] == record['id'])
+            def confirm():
+                self.dashboard.close_popup_page()
+                update()
+            self._confirm_tray_permission(package, item, confirm)
+        def decide():
+            try:
+                for item in pending:
+                    self.dashboard._set_component_tray_permission(package, item['id'], choices[item['id']])
+            except (OSError, ValueError) as error:
+                self.dashboard.show_message_popup("组件权限未保存", str(error))
+                return
+            self.dashboard.close_popup_page()
+            apply()
+
+        self.dashboard.show_top_level_popup("允许添加托盘选项", entries=[
+            {"type": "text", "text": f"{package.name}（{package.id}）请求在系统托盘中添加选项，请在列表中确认和授权："},
+            {"type": "list", "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销" if choices[record['id']] else "授权", "callback": toggle_choice}]}}, "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item)} for item in pending]},
+            {"type": "actions", "buttons": [
+                {"label": "不保存并不要启用此组件", "callback": self.dashboard.close_popup_page},
+                {"label": "保存并启用此组件", "callback": decide, "color": ACCENT},
+            ]},
+        ])
+
     def _component_permission_entries(self, package):
         labels = {
             "open_web": "打开网页",
@@ -381,9 +461,28 @@ class DashboardAppPage(DashboardPage):
             "type": "text",
             "text": f"{package.name}（{package.id}）声明了自己期望获得这些权限授权：",
         }]
-        if not package.permissions:
+        if not package.permissions and not package.tray_items:
             entries.append({"type": "text", "text": "组件未声明自己期望获得任何授权"})
             return entries
+        if package.tray_items:
+            def set_tray(record, index):
+                card_list = self.dashboard._popup_layer.findChild(DashboardSchemaList)
+                def save():
+                    try:
+                        self.dashboard._set_component_tray_permission(package, record['id'], not record['enabled'])
+                        record['enabled'] = not record['enabled']
+                        card_list.refresh()
+                    except (OSError, ValueError) as error:
+                        self.dashboard.show_message_popup("组件权限未保存", str(error))
+                if record['enabled']:
+                    save()
+                    return
+                item = next(item for item in package.tray_items if item['id'] == record['id'])
+                def confirm():
+                    self.dashboard.close_popup_page()
+                    save()
+                self._confirm_tray_permission(package, item, confirm)
+            entries.append({"type": "list", "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if record['enabled'] else "授权", "callback": set_tray}]}}, "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": self.dashboard._component_tray_decision(package, item['id']) is True} for item in package.tray_items]})
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
@@ -514,28 +613,9 @@ class DashboardAppPage(DashboardPage):
             message = error or "组件包已移除或无法加载，组件列表已刷新"
             self.dashboard.show_message_popup("组件列表已更新", message)
             return
-        if not self._set_component_enabled(package_id, enabled):
-            return
-        if not enabled:
-            self.dashboard._component_runtime.stop_component(package_id)
-        record["enabled"] = enabled
-        active = package_id in self.dashboard._active_component_ids
-        status = "已启用" if active else "已停用"
-        if enabled != active:
-            status = "重启后启用" if enabled else "重启后停用"
-        title = package.name
-        if status != "已启用":
-            title += f"（{status}）"
-        record["name"] = title
-        detail = package.description
-        if package.version:
-            detail += f" ({package.version})"
-        record["detail"] = detail
-        # Refresh the list so the updated subtitle and action label are rebuilt.
-        for widget in self._components_list:
-            if record in widget._data:
-                widget.refresh()
-                break
+        def finish():
+            self._refresh_components()
+        self._request_component_enabled(package, enabled, finish)
 
     def _build_about_category(self):
         page, _ = self._new_category()

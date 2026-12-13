@@ -6,6 +6,17 @@
   "version": "2.0.0",
   "author": "AUimpostor",
   "icon": "\uE74C",
+  "tray_items": [
+    {
+      "id": "open_project",
+      "name": "打开项目网站",
+      "run": {
+        "type": "open_web",
+        "target": "https://github.com/AUimpostor/Homework-Manager"
+      },
+      "default_enabled": true
+    }
+  ],
   "permissions": [
     "open_web",
     "open_location",
