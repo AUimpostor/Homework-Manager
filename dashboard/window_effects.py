@@ -15,8 +15,6 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import time
-
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
@@ -35,47 +33,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QPainter, QPixmap
-from PySide6.QtWidgets import QAbstractButton, QApplication, QGraphicsEffect, QWidget
-
-from dashboard.constants import CLICK_DEBOUNCE_MS
-
-
-class _ClickDebouncer(QObject):
-    """短时间内忽略对同一按钮的重复点击，避免双击或按钮将消失时的重复操作"""
-
-    def __init__(self, application):
-        super().__init__(application)
-        self._last_button = None
-        self._last_time = 0.0
-        application.installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        event_type = event.type()
-        if event_type == QEvent.Type.MouseButtonDblClick:
-            # QWidget 默认把双击转成按下，按钮会因此触发两次；直接吞掉整个双击
-            if self._resolve_button(watched) is not None:
-                return True
-        elif event_type == QEvent.Type.MouseButtonPress:
-            button = self._resolve_button(watched)
-            if button is not None:
-                now = time.monotonic()
-                if (
-                    button is self._last_button
-                    and (now - self._last_time) * 1000 < CLICK_DEBOUNCE_MS
-                ):
-                    return True
-                self._last_button = button
-                self._last_time = now
-        return super().eventFilter(watched, event)
-
-    @staticmethod
-    def _resolve_button(watched):
-        widget = watched if isinstance(watched, QWidget) else None
-        while widget is not None:
-            if isinstance(widget, QAbstractButton):
-                return widget
-            widget = widget.parentWidget()
-        return None
+from PySide6.QtWidgets import QApplication, QGraphicsEffect, QWidget
 
 
 class PressScaleEffect(QGraphicsEffect):
@@ -245,13 +203,45 @@ class PageRevealOverlay(QWidget):
 
 
 class InputGuard(QWidget):
-    """短时覆盖窗口的透明遮罩，只负责吞掉鼠标误触，不绘制任何内容"""
+    """在指定时段屏蔽仪表盘及其子控件的输入"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._locks = set()
+        QApplication.instance().installEventFilter(self)
         self.hide()
+
+    def acquire(self, reason):
+        self._locks.add(reason)
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+
+    def release(self, reason):
+        self._locks.discard(reason)
+        if not self._locks:
+            self.hide()
+
+    def eventFilter(self, watched, event):
+        if self._locks:
+            dashboard = self.parentWidget()
+            owner = watched
+            while owner is not None and owner is not dashboard:
+                owner = owner.parent()
+            if owner is dashboard:
+                if event.type() in (
+                    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                    QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove,
+                    QEvent.Type.Wheel, QEvent.Type.KeyPress, QEvent.Type.KeyRelease,
+                    QEvent.Type.Shortcut, QEvent.Type.ShortcutOverride,
+                    QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate,
+                    QEvent.Type.TouchEnd, QEvent.Type.ContextMenu,
+                    QEvent.Type.InputMethod,
+                ):
+                    return True
+        return super().eventFilter(watched, event)
 
     def paintEvent(self, event):
         pass

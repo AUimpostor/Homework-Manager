@@ -100,7 +100,6 @@ from dashboard.window_effects import (
     CloseSnapshot,
     InputGuard,
     PageRevealOverlay,
-    _ClickDebouncer,
 )
 from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
@@ -191,8 +190,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._input_guard = InputGuard(self)
         self._input_lock_timer = QTimer(self)
         self._input_lock_timer.setSingleShot(True)
-        self._input_lock_timer.timeout.connect(self._input_guard.hide)
-        self._click_debouncer = _ClickDebouncer(QApplication.instance())
+        self._input_lock_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._input_lock_timer.timeout.connect(
+            lambda: self._input_guard.release("page")
+        )
         if self._initial_page is not None:
             page = self._ensure_page(self._initial_page)
             self._select_registered_category(page, self._initial_category)
@@ -901,7 +902,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 title, entries, description, custom_content
             )
             self._popup_layer.raise_()
-            self._lock_input()
             return self._popup_layer
         popup = DashboardPopupLayer(
             self, title, entries, description, custom_content
@@ -909,7 +909,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         popup.closed.connect(self._popup_closed)
         self._popup_layer = popup
         popup.start()
-        self._lock_input()
         return popup
 
     def _new_action_menu(self):

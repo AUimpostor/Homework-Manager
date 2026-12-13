@@ -23,7 +23,7 @@ from PySide6.QtCore import QEasingCurve, QPoint, Qt
 from PySide6.QtGui import QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
-from dashboard.constants import INPUT_LOCK_MS
+from dashboard.constants import PAGE_TRANSITION_INPUT_LOCK_MS
 
 
 BUILTIN_PAGE_ROUTES = {
@@ -260,15 +260,11 @@ class DashboardNavigation:
             if self._closing or self._close_overlay is not None:
                 self._lazy_build_pending = False
                 return
-            self._input_guard.setGeometry(self.rect())
-            self._input_guard.show()
-            self._input_guard.raise_()
             page = None
             try:
                 page = self._ensure_page(page_id)
                 self._select_registered_category(page, category, row)
             finally:
-                self._input_guard.hide()
                 self._lazy_build_pending = False
             if page is not None and not self._closing and self._close_overlay is None:
                 self._switch_page(
@@ -295,16 +291,7 @@ class DashboardNavigation:
         self._title_bar._title.setText("仪表盘")
         self._sync_settings_titlebar()
 
-    def _lock_input(self, duration=INPUT_LOCK_MS):
-        """切换/呼出页面后短暂屏蔽鼠标，避免入口与页面按钮位置重叠造成误触"""
-        guard = self._input_guard
-        guard.setGeometry(self.rect())
-        guard.show()
-        guard.raise_()
-        self._input_lock_timer.start(duration)
-
     def _switch_page(self, page, entering, prepare=None, fade_only=False):
-        self._lock_input()
         outgoing = self._capture_page_transition_frame(self._stack.currentWidget())
         self._stack.layout().activate()
         if page is self._home_scroll_area:
@@ -378,6 +365,8 @@ class DashboardNavigation:
         self._reveal_fade.start()
 
     def _finish_reveal(self):
+        self._input_guard.acquire("page")
+        self._input_lock_timer.start(PAGE_TRANSITION_INPUT_LOCK_MS)
         self._reveal_overlay.hide()
         self._reveal_overlay.clear_images()
         callback = self._page_reveal_callback

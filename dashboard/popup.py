@@ -285,6 +285,9 @@ class DashboardPopupLayer(QWidget):
         self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
         self._shade_animation.setDuration(170)
         self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._shade_animation.finished.connect(
+            lambda: self.dashboard._input_guard.release("popup_open")
+        )
         self._close_animation = QPropertyAnimation(self.panel, b"pos", self)
         self._close_animation.setDuration(200)
         self._close_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -307,9 +310,11 @@ class DashboardPopupLayer(QWidget):
         self.update()
 
     def start(self):
+        self.dashboard._input_guard.acquire("popup_open")
         self.show()
         self.raise_()
         self.panel.raise_()
+        self.dashboard._input_guard.raise_()
         self.setFocus(Qt.FocusReason.PopupFocusReason)
         self.shadeOpacity = 0.0
         QTimer.singleShot(40, self._start_shade)
@@ -397,6 +402,7 @@ class DashboardPopupLayer(QWidget):
     def push_page(
         self, title, entries=None, description="", custom_content=None
     ):
+        self.dashboard._input_guard.acquire("popup_page")
         outgoing = self.stack.currentWidget().grab()
         self._push_page(title, entries, description, custom_content)
         incoming_page = self.stack.currentWidget()
@@ -431,6 +437,7 @@ class DashboardPopupLayer(QWidget):
 
     def go_back(self):
         if len(self._pages) > 1:
+            self.dashboard._input_guard.acquire("popup_page")
             outgoing = self.stack.currentWidget().grab()
             _title, page = self._pages.pop()
             self.stack.removeWidget(page)
@@ -477,6 +484,7 @@ class DashboardPopupLayer(QWidget):
         if self._page_transition is not layer:
             return
         self._clear_page_transition()
+        self.dashboard._input_guard.release("popup_page")
 
     def _clear_page_transition(self):
         animation = self._page_transition_animation
@@ -494,8 +502,7 @@ class DashboardPopupLayer(QWidget):
         if self._closing_popup:
             return
         self._closing_popup = True
-        # 关闭动画期间仍需屏蔽点击：面板滑出时按钮尚未消失，点击会造成重复操作
-        self.dashboard._lock_input()
+        self.dashboard._input_guard.acquire("popup_close")
         self.back_button.setProperty("popupClosing", True)
         self.back_button.style().unpolish(self.back_button)
         self.back_button.style().polish(self.back_button)
@@ -510,6 +517,9 @@ class DashboardPopupLayer(QWidget):
     def _finish_close(self):
         self._shade_animation.stop()
         self.hide()
+        self.dashboard._input_guard.release("popup_open")
+        self.dashboard._input_guard.release("popup_page")
+        self.dashboard._input_guard.release("popup_close")
         self.closed.emit()
         self.deleteLater()
 

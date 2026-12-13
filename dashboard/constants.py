@@ -43,12 +43,7 @@ MIN_UI_SCALE = 0.9
 
 MAX_UI_SCALE = 1.8
 
-# 页面切换或浮窗呼出后短暂屏蔽鼠标输入的时长入口与页面内部按钮可能位置重叠，
-# 若不屏蔽，切换瞬间的后续点击会落到新页面按钮上造成误触
-INPUT_LOCK_MS = 240
-
-# 同一按钮在该时长内的重复点击会被忽略，避免双击或按钮将消失时的重复操作
-CLICK_DEBOUNCE_MS = 150
+PAGE_TRANSITION_INPUT_LOCK_MS = 200
 
 ASSIGNMENT_SUBJECT_NAMES = {
     "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
