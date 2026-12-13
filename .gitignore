@@ -1,0 +1,20 @@
+# Caches & Temp
+__pycache__/
+tmp*/
+temp*/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Local data
+/build/
+/data/
+/release/
+/tests/
+
+# Files
+AGENTS.md
+build.log
+CHANGELOG.md
