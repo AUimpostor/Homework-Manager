@@ -232,7 +232,6 @@ def build_project(options: argparse.Namespace) -> None:
         "--add-data", f"{tk_runtime_dir / '_tk_data'}{separator}_tk_data",
         "--add-data", f"{license_dir}{separator}distribution-licenses",
         "--hidden-import", "display",
-        "--hidden-import", "editor",
         "--hidden-import", "dashboard_app",
         "--collect-submodules", "dashboard",
         "--hidden-import", "dashboard.components.elevated",

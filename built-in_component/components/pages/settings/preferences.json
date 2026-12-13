@@ -40,32 +40,6 @@
           }
         }
       ]
-    },
-    {
-      "type": "title",
-      "label": "窗口大小",
-      "children": [
-        {
-          "type": "item",
-          "key": "editor_width_percent",
-          "control_type": "slider",
-          "label": "编辑器宽度",
-          "note": "作业编辑器（旧版）的初始宽度",
-          "minimum": 10,
-          "maximum": 100,
-          "suffix": " %"
-        },
-        {
-          "type": "item",
-          "key": "editor_height_percent",
-          "control_type": "slider",
-          "label": "编辑器高度",
-          "note": "作业编辑器（旧版）的初始高度",
-          "minimum": 10,
-          "maximum": 100,
-          "suffix": " %"
-        }
-      ]
     }
   ]
 }

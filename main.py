@@ -250,7 +250,6 @@ def launch_component(component, extra_args=()):
         names = {
             "display": "display.py",
             "fluent_dashboard": "dashboard_app.py",
-            "assignment_editor": "editor.py",
             "assignment_preview": "preview.py",
             "main": "main.py",
         }
@@ -589,7 +588,7 @@ def load_tray_click_action():
     config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "fluent_dashboard")
     return action if action in (
-        "fluent_dashboard", "assignment_edit", "assignment_editor", "menu"
+        "fluent_dashboard", "assignment_edit", "menu"
     ) else "fluent_dashboard"
 
 
@@ -597,7 +596,7 @@ def load_open_action():
     config = load_config(CONFIG_FILE)
     action = config.get("open_action", "fluent_dashboard")
     return action if action in (
-        "fluent_dashboard", "assignment_edit", "assignment_editor"
+        "fluent_dashboard", "assignment_edit"
     ) else "fluent_dashboard"
 
 
@@ -769,7 +768,7 @@ def create_tray_image():
 
 def shutdown_components():
     for component in (
-        "fluent_dashboard", "assignment_editor",
+        "fluent_dashboard",
         "assignment_preview", "display"
     ):
         request_shutdown(component)
@@ -908,9 +907,6 @@ def main():
     def open_assignment_edit(_icon=None, _item=None):
         open_assignment_edit_page()
 
-    def open_assignment_editor(_icon=None, _item=None):
-        launch_component("assignment_editor")
-
     def open_assignment_preview(_icon=None, _item=None):
         launch_component("assignment_preview")
 
@@ -918,8 +914,6 @@ def main():
         action = load_open_action()
         if action == "assignment_edit":
             open_assignment_edit_page()
-        elif action == "assignment_editor":
-            open_assignment_editor()
         else:
             open_dashboard()
 
@@ -963,7 +957,6 @@ def main():
     menu_action_handlers = {
         "fluent_dashboard": open_dashboard,
         "assignment_edit": open_assignment_edit,
-        "assignment_editor": open_assignment_editor,
         "assignment_preview": open_assignment_preview,
         "restart": restart_hwm,
         "exit": exit_hwm,
@@ -971,7 +964,6 @@ def main():
     default_menu_actions = {
         "fluent_dashboard": tray_click_action == "fluent_dashboard",
         "assignment_edit": tray_click_action == "assignment_edit",
-        "assignment_editor": tray_click_action == "assignment_editor",
     }
     menu_labels = dict(TRAY_MENU_ACTIONS)
     menu = pystray.Menu(*[
@@ -1037,7 +1029,6 @@ def run_entry_point():
         component_modules = {
             "display": "display",
             "fluent_dashboard": "dashboard_app",
-            "assignment_editor": "editor",
             "assignment_preview": "preview",
         }
         if component not in component_modules:

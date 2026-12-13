@@ -114,7 +114,6 @@ class DashboardSettingsPage(DashboardPage):
     OPEN_ACTIONS = (
         ("fluent_dashboard", "仪表盘"),
         ("assignment_edit", "编辑作业"),
-        ("assignment_editor", "作业编辑器（旧版）"),
     )
     TRAY_ACTIONS = TRAY_MENU_ACTIONS + (("menu", "托盘菜单"),)
 

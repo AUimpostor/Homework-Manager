@@ -249,7 +249,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 component = f"internal_{route}"
             else:
                 component = card["component"]
-                if component not in ("assignment_preview", "assignment_editor"):
+                if component != "assignment_preview":
                     raise ValueError(f"未知的首页组件：{component}")
             features.append((card["title"], card["description"], card["glyph"], component))
         for entry in sorted(self._page_registry.values(), key=lambda entry: entry.home_order):
@@ -1054,7 +1054,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         try:
             names = {
                 "assignment_preview": "preview.py",
-                "assignment_editor": "editor.py",
             }
             if getattr(sys, "frozen", False):
                 command = [sys.executable, "--component", component]

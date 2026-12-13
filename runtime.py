@@ -33,12 +33,10 @@ from xml.etree import ElementTree as ET
 
 CONFIG_RELOAD_EVENTS = {
     "display": "Local\\displayconfigReload",
-    "assignment_editor": "Local\\editorReload",
 }
 SHUTDOWN_EVENTS = {
     "display": "Local\\displayShutdown",
     "fluent_dashboard": "Local\\fluentDashboardShutdown",
-    "assignment_editor": "Local\\editorShutdown",
     "assignment_preview": "Local\\previewShutdown",
 }
 SPLASH_EVENTS = {
@@ -46,7 +44,6 @@ SPLASH_EVENTS = {
 }
 INSTANCE_MUTEXES = {
     "fluent_dashboard": "Local\\fluentDashboardInstance",
-    "assignment_editor": "Local\\editorInstance",
 }
 DISPLAY_ASSIGNMENT_MAPPING = "Local\\HomeworkManagerDisplayAssignments"
 DISPLAY_ASSIGNMENT_MUTEX = "Local\\HomeworkManagerDisplayAssignmentsMutex"

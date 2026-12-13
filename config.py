@@ -147,17 +147,12 @@ DEFAULT_CONFIG = {
     "assignment_suffix": " -",
     "dashboard_full_acrylic": True,
     "dashboard_dark_mode": False,
-    "editor_width_percent": 50,
-    "editor_height_percent": 50,
-    "editor_visible_actions": ["add", "edit", "toggle", "delete", "up", "down"],
-    "editor_visible_management_actions": ["undo", "redo", "save"],
-    "editor_management_action_order": ["undo", "redo", "save"],
     "tray_menu_visible_actions": [
         "fluent_dashboard", "assignment_edit", "assignment_preview",
         "restart", "exit",
     ],
     "tray_menu_action_order": [
-        "fluent_dashboard", "assignment_edit", "assignment_editor",
+        "fluent_dashboard", "assignment_edit",
         "assignment_preview", "restart", "exit",
     ],
     "display_range_left_percent": 35,
@@ -171,7 +166,6 @@ DEFAULT_CONFIG = {
 TRAY_MENU_ACTIONS = (
     ("fluent_dashboard", "仪表盘"),
     ("assignment_edit", "编辑作业"),
-    ("assignment_editor", "作业编辑器（旧版）"),
     ("assignment_preview", "预览作业"),
     ("restart", "重启程序"),
     ("exit", "退出"),
@@ -480,6 +474,9 @@ def load_config_document(config_file):
                     "dashboard_width_percent", "dashboard_height_percent",
                     "editor_width",
                     "editor_height", "editor_subject_width",
+                    "editor_width_percent", "editor_height_percent",
+                    "editor_action_order", "editor_visible_actions",
+                    "editor_visible_management_actions", "editor_management_action_order",
                     "subject_list_width_percent",
                     "content_padding_x_permill", "content_padding_y_permill",
                     "scroll_start_delay", "scroll_step_interval", "scroll_step_size",
@@ -512,7 +509,7 @@ def load_config(config_file):
     for key in ("open_action", "tray_click_action"):
         if config.get(key) == "dashboard":
             config[key] = "fluent_dashboard"
-    # 旧配置首次升级时套用新的托盘默认项：显示“编辑作业”，隐藏旧版编辑器
+    # 旧配置首次升级时套用新的托盘默认项
     tray_order = config.get("tray_menu_action_order")
     tray_visible = config.get("tray_menu_visible_actions")
     if (
