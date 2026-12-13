@@ -120,6 +120,7 @@ class SettingsComboBox(QComboBox):
         font = QFont(self.font())
         font.setPixelSize(max(10, round(16 * scale)))
         self.setFont(font)
+        self.setFixedHeight(max(28, round(36 * scale)))
         self.view().setFont(font)
         self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
         self.view().setStyleSheet(theme_stylesheet(

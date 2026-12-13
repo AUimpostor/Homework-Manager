@@ -424,10 +424,6 @@ class DashboardDataPage(DashboardPage):
             return
         self._backup_type_combo.apply_scale(scale)
         self._backup_type_combo.setFixedWidth(round(260 * scale))
-        self._backup_type_combo.setFixedHeight(
-            max(24, self._backup_type_combo.fontMetrics().height()
-                + round(12 * scale))
-        )
         self._backup_type_combo.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )

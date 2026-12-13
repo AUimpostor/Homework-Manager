@@ -136,7 +136,6 @@ class DashboardPushPage(DashboardPage):
         elif isinstance(control, SettingsComboBox):
             control.apply_scale(scale)
             control.setFixedWidth(round(260 * scale))
-            control.setFixedHeight(max(28, round(36 * scale)))
             control.setSizePolicy(
                 QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
             )

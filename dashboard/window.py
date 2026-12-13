@@ -80,7 +80,6 @@ from dashboard.widgets.cards import FeatureCard
 from dashboard.widgets.inputs import (
     DashboardColorButton,
     NumberSlider,
-    SettingsComboBox,
     SettingsLineEdit,
 )
 from dashboard.widgets.layouts import FlowLayout
@@ -735,7 +734,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._shared_sidebar.search.configure_responsive(self._scale)
         if hasattr(self, "_settings_page"):
             for control in self._settings_page._controls.values():
-                if isinstance(control, (SettingsComboBox, SettingsLineEdit)):
+                if isinstance(control, SettingsLineEdit):
                     control.setFixedHeight(height)
                 elif isinstance(control, NumberSlider):
                     control._editor.setFixedHeight(height)

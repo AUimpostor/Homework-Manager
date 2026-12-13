@@ -314,7 +314,6 @@ class DashboardAssignmentPage(DashboardPage):
         selector.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        selector.setFixedHeight(max(28, round(36 * self._scale)))
         for key in targets:
             selector.addItem(ASSIGNMENT_SUBJECT_NAMES.get(key, key), key)
         form.addWidget(selector)
@@ -446,6 +445,7 @@ class DashboardAssignmentPage(DashboardPage):
                 and item["display_name"].strip()
                 and isinstance(item.get("content"), str)
                 and item["content"]
+                and item.get("subject", "global") in ("global", subject)
             ]
 
         def append_clipboard_content(value):
@@ -466,6 +466,25 @@ class DashboardAssignmentPage(DashboardPage):
             name_input.apply_scale(self._scale)
             name_input.setMaxLength(20)
             page_layout.addWidget(name_input)
+            subject_label = MarkdownLabel("科目")
+            subject_label.setObjectName("settingsRowLabel")
+            page_layout.addWidget(subject_label)
+            subject_input = SettingsComboBox()
+            subject_input.apply_scale(self._scale)
+            subject_input.addItem("全局", "global")
+            for option_subject in self._assignment_subjects:
+                subject_input.addItem(
+                    ASSIGNMENT_SUBJECT_NAMES.get(option_subject, option_subject),
+                    option_subject,
+                )
+            initial_subject = initial.get(
+                "subject", subject if button_index is None else "global"
+            )
+            subject_position = subject_input.findData(initial_subject)
+            subject_input.setCurrentIndex(
+                subject_position if subject_position >= 0 else 0
+            )
+            page_layout.addWidget(subject_input)
             content_label = MarkdownLabel("内容")
             content_label.setObjectName("settingsRowLabel")
             page_layout.addWidget(content_label)
@@ -508,7 +527,11 @@ class DashboardAssignmentPage(DashboardPage):
                 buttons = config.get("assignment_clipboard_buttons", [])
                 if not isinstance(buttons, list):
                     buttons = []
-                updated = {"display_name": display_name, "content": value}
+                updated = {
+                    "display_name": display_name,
+                    "content": value,
+                    "subject": subject_input.currentData(),
+                }
                 if button_index is None:
                     buttons.append(updated)
                 elif 0 <= button_index < len(buttons):
@@ -558,63 +581,107 @@ class DashboardAssignmentPage(DashboardPage):
             )
             self.dashboard._popup_action_menu(menu, button)
 
+        clipboard_button_widgets = []
+        clipboard_add_buttons = []
+
+        def create_clipboard_button(layout):
+            button = DashboardColorButton("")
+            button.apply_scale(self._scale)
+            button.setFixedHeight(button.sizeHint().height())
+            button.clicked.connect(
+                lambda _checked=False, target=button:
+                append_clipboard_content(
+                    target.property("clipboardContent") or ""
+                )
+            )
+            button.setContextMenuPolicy(
+                Qt.ContextMenuPolicy.CustomContextMenu
+            )
+
+            def open_menu(_position, target=button):
+                config = load_config(CONFIG_FILE)
+                configured = config.get("assignment_clipboard_buttons", [])
+                index = target.property("clipboardIndex")
+                if (isinstance(configured, list) and isinstance(index, int)
+                        and 0 <= index < len(configured)
+                        and isinstance(configured[index], dict)):
+                    show_clipboard_button_menu(
+                        target, index, configured[index]
+                    )
+
+            button.customContextMenuRequested.connect(open_menu)
+            if clipboard_add_buttons:
+                if layout is clipboard_layout:
+                    layout.insertWidget(
+                        layout.indexOf(clipboard_add_buttons[0]), button
+                    )
+                else:
+                    layout.removeWidget(clipboard_add_buttons[1])
+                    layout.addWidget(button)
+                    layout.addWidget(clipboard_add_buttons[1])
+            else:
+                layout.addWidget(button)
+            return button
+
         def refresh_clipboard_buttons():
-            for layout in (clipboard_layout, expanded_layout):
-                while layout.count():
-                    item = layout.takeAt(0)
-                    widget = item.widget()
-                    if widget is not None:
-                        widget.hide()
-                        widget.deleteLater()
+            visible_buttons = load_clipboard_buttons()
+            while len(clipboard_button_widgets) > len(visible_buttons):
+                buttons = clipboard_button_widgets.pop()
+                for layout, button in zip(
+                    (clipboard_layout, expanded_layout), buttons
+                ):
+                    layout.removeWidget(button)
+                    button.hide()
+                    button.deleteLater()
+            while len(clipboard_button_widgets) < len(visible_buttons):
+                clipboard_button_widgets.append((
+                    create_clipboard_button(clipboard_layout),
+                    create_clipboard_button(expanded_layout),
+                ))
+
             total_width = 0
             button_heights = []
-            for button_index, item in load_clipboard_buttons():
+            for position, (button_index, item) in enumerate(visible_buttons):
+                buttons = clipboard_button_widgets[position]
+                for button in buttons:
+                    if button.text() != item["display_name"]:
+                        button.setText(item["display_name"])
+                        button.setFixedWidth(
+                            button.fontMetrics().horizontalAdvance(button.text())
+                            + round(20 * self._scale)
+                        )
+                    if button.property("clipboardIndex") != button_index:
+                        button.setProperty("clipboardIndex", button_index)
+                    if button.property("clipboardContent") != item["content"]:
+                        button.setProperty("clipboardContent", item["content"])
+                button_heights.append(buttons[0].height())
+                total_width += buttons[0].width()
+
+            if not clipboard_add_buttons:
                 for layout in (clipboard_layout, expanded_layout):
-                    button = DashboardColorButton(item["display_name"])
-                    button.apply_scale(self._scale)
-                    button.setFixedHeight(button.sizeHint().height())
-                    button.setFixedWidth(
-                        button.fontMetrics().horizontalAdvance(button.text())
-                        + round(20 * self._scale)
+                    add_button = DashboardColorButton("+", ACCENT)
+                    add_button.apply_scale(self._scale)
+                    add_height = add_button.sizeHint().height()
+                    add_button.setFixedSize(
+                        max(round(36 * self._scale), add_button.sizeHint().width()),
+                        add_height,
                     )
-                    button.clicked.connect(
-                        lambda _checked=False, value=item["content"]:
-                        append_clipboard_content(value)
+                    add_button.clicked.connect(
+                        lambda _checked=False: open_clipboard_button_editor()
                     )
-                    button.setContextMenuPolicy(
-                        Qt.ContextMenuPolicy.CustomContextMenu
-                    )
-                    button.customContextMenuRequested.connect(
-                        lambda _position, target=button, index=button_index,
-                        record=item:
-                        show_clipboard_button_menu(target, index, record)
-                    )
-                    layout.addWidget(button)
-                button_heights.append(button.height())
-                total_width += button.width()
-            for layout in (clipboard_layout, expanded_layout):
-                add_button = DashboardColorButton("+", ACCENT)
-                add_button.apply_scale(self._scale)
-                add_height = add_button.sizeHint().height()
-                add_button.setFixedSize(
-                    max(round(36 * self._scale), add_button.sizeHint().width()),
-                    add_height,
+                    layout.addWidget(add_button)
+                    clipboard_add_buttons.append(add_button)
+                clipboard_layout.addStretch(1)
+                clipboard_layout.setSpacing(
+                    max(1, round(clipboard_add_buttons[0].fontMetrics().height() * 0.6))
                 )
-                add_button.clicked.connect(
-                    lambda _checked=False: open_clipboard_button_editor()
-                )
-                layout.addWidget(add_button)
-            button_heights.append(add_height)
-            total_width += add_button.width()
-            clipboard_layout.setSpacing(
-                max(1, round(add_button.fontMetrics().height() * 0.6))
-            )
-            expanded_layout.setSpacing(clipboard_layout.spacing())
-            if clipboard_layout.count() > 1:
-                total_width += clipboard_layout.spacing() * (
-                    clipboard_layout.count() - 1
-                )
-            clipboard_layout.addStretch(1)
+                expanded_layout.setSpacing(clipboard_layout.spacing())
+            for add_button in clipboard_add_buttons:
+                button_heights.append(add_button.height())
+                total_width += add_button.width()
+            item_count = len(visible_buttons) + 1
+            if item_count > 1:
+                total_width += clipboard_layout.spacing() * (item_count - 1)
             clipboard_host.setMinimumWidth(total_width)
             row_height = max(button_heights)
             clipboard_host.setFixedHeight(row_height)
@@ -683,7 +750,6 @@ class DashboardAssignmentPage(DashboardPage):
         schedule_type.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        schedule_type.setFixedHeight(max(28, round(36 * self._scale)))
         schedule_type.addItem("无计划", "none")
         schedule_type.addItem("每周", "weekly")
         schedule_type.addItem("日期区间", "date_time")
