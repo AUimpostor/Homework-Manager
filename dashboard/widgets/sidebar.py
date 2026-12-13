@@ -51,6 +51,31 @@ from dashboard.window_effects import PressScaleController
 from inline_markdown import draw_inline_text, inline_html
 
 
+SIDEBAR_MIN_WIDTH = 210
+SIDEBAR_MAX_WIDTH = 330
+SIDEBAR_WIDTH_RATIO = 0.36
+SIDEBAR_NARROW_MIN_WIDTH = 150
+
+
+def expanded_sidebar_width(available, scale, reserved_width=0):
+    """按可用宽度计算展开时的侧边栏宽度
+
+    窗口过窄时优先给内容区留出最小宽度，避免布局挤不下后内容压到侧边栏上
+    """
+    available = max(1, int(available))
+    width = max(
+        SIDEBAR_MIN_WIDTH,
+        min(
+            round(SIDEBAR_MAX_WIDTH * scale),
+            round(available * SIDEBAR_WIDTH_RATIO),
+        ),
+    )
+    room = available - max(0, int(reserved_width))
+    if room < width:
+        width = max(round(SIDEBAR_NARROW_MIN_WIDTH * scale), room)
+    return max(1, min(width, available))
+
+
 class SidebarButton(QToolButton):
     SELECTION_FADE_MS = 160
 
@@ -310,7 +335,11 @@ class AnimatedSidebar(QWidget):
 
     @animatedWidth.setter
     def animatedWidth(self, width):
-        self.setFixedWidth(max(1, width))
+        self.set_sidebar_width(width)
+
+    def set_sidebar_width(self, width):
+        """固定宽度并立即刷新父布局，避免调整窗口时内容区滞后于侧边栏"""
+        self.setFixedWidth(max(1, int(width)))
         parent = self.parentWidget()
         if parent is not None and parent.layout() is not None:
             parent.layout().activate()

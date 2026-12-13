@@ -55,6 +55,7 @@ from dashboard.widgets.inputs import (
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.sidebar import expanded_sidebar_width
 from dashboard.page_renderer import DashboardComponents
 
 
@@ -337,12 +338,8 @@ class DashboardPage(QWidget):
             slide_out = -start_width
             easing = QEasingCurve.Type.OutCubic
         else:
-            target_width = max(
-                210,
-                min(
-                    round(330 * self._scale),
-                    round(self.dashboard._stack.width() * 0.36),
-                ),
+            target_width = self._expanded_sidebar_width(
+                self.dashboard._stack.width()
             )
             slide_out = self.sidebar_toggle_slot.width()
             easing = QEasingCurve.Type.InCubic
@@ -486,13 +483,23 @@ class DashboardPage(QWidget):
                 row, 0, max(40, round(80 * self._scale))
             )
 
+    def _expanded_sidebar_width(self, available):
+        """展开宽度要兼顾内容区最小宽度，窗口过窄时先压缩侧边栏"""
+        page_stack = getattr(self.dashboard, "_page_stack", None)
+        reserved = (
+            page_stack.minimumSizeHint().width()
+            if page_stack is not None
+            else 0
+        )
+        return expanded_sidebar_width(available, self._scale, reserved)
+
     def apply_sidebar_width(self, width=None, force=False):
         if self.dashboard._sidebar_transitioning and not force:
             return
-        width = self.width() if width is None else width
+        width = self.dashboard._stack.width() if width is None else width
         if self.dashboard._sidebar_collapsed:
             width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
-            self.sidebar.setFixedWidth(width)
+            self.sidebar.set_sidebar_width(width)
             for slot in self.sidebar._button_slide_slots:
                 slot.setFixedHeight(width)
             for button, _title, _description in self._category_buttons:
@@ -504,9 +511,7 @@ class DashboardPage(QWidget):
         for slot in self.sidebar._button_slide_slots:
             slot.setMinimumHeight(0)
             slot.setMaximumHeight(16777215)
-        self.sidebar.setFixedWidth(
-            max(210, min(round(330 * self._scale), round(width * 0.36)))
-        )
+        self.sidebar.set_sidebar_width(self._expanded_sidebar_width(width))
         self._set_expanded_sidebar_button_widths()
         self._sync_selection_bar()
 

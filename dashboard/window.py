@@ -88,7 +88,10 @@ from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
 )
-from dashboard.widgets.sidebar import build_shared_dashboard_sidebar
+from dashboard.widgets.sidebar import (
+    build_shared_dashboard_sidebar,
+    expanded_sidebar_width,
+)
 from dashboard.window_chrome import (
     TitleBar,
     WindowResizeHandler,
@@ -458,14 +461,15 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         if self._sidebar_collapsed:
             width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
-            self._shared_sidebar.setFixedWidth(width)
+            self._shared_sidebar.set_sidebar_width(width)
             self._shared_sidebar.home_button.setFixedSize(width, width)
             self._shared_sidebar.sidebar_toggle.setFixedSize(width, width)
             return
-        self._shared_sidebar.setFixedWidth(
-            max(
-                210,
-                min(round(330 * self._scale), round(self._stack.width() * 0.36)),
+        self._shared_sidebar.set_sidebar_width(
+            expanded_sidebar_width(
+                self._stack.width(),
+                self._scale,
+                self._page_stack.minimumSizeHint().width(),
             )
         )
 
