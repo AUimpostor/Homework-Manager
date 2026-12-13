@@ -466,31 +466,42 @@ class DashboardAppPage(DashboardPage):
             return entries
         if package.tray_items:
             def show_tray_permissions():
-                tray_entries = [{"type": "text", "text": "逐项查看托盘操作并单独授权"}, {
-                    "type": "list",
-                    "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if record['enabled'] else "授权", "callback": set_tray}]}},
-                    "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": self.dashboard._component_tray_decision(package, item['id']) is True} for item in package.tray_items],
-                }]
-                self.dashboard.show_top_level_popup("托盘选项权限", entries=tray_entries)
-
-            def set_tray(record, index):
-                card_list = self.dashboard._popup_layer.findChild(DashboardSchemaList)
-                def save():
+                tray_choices = {item['id']: self.dashboard._component_tray_decision(package, item['id']) is True for item in package.tray_items}
+                def refresh_tray(list_widget):
+                    for record in list_widget._data:
+                        record['enabled'] = tray_choices[record['id']]
+                    list_widget.refresh()
+                def set_tray(record, index):
+                    item = next(item for item in package.tray_items if item['id'] == record['id'])
+                    def toggle():
+                        tray_choices[record['id']] = not tray_choices[record['id']]
+                        refresh_tray(self.dashboard._popup_layer.findChild(DashboardSchemaList))
+                    if tray_choices[record['id']]:
+                        toggle()
+                    else:
+                        def confirm():
+                            self.dashboard._popup_layer.go_back()
+                            toggle()
+                        self._confirm_tray_permission(package, item, confirm)
+                def commit_tray():
                     try:
-                        self.dashboard._set_component_tray_permission(package, record['id'], not record['enabled'])
-                        record['enabled'] = not record['enabled']
-                        card_list.refresh()
+                        for item in package.tray_items:
+                            self.dashboard._set_component_tray_permission(package, item['id'], tray_choices[item['id']])
                     except (OSError, ValueError) as error:
                         self.dashboard.show_message_popup("组件权限未保存", str(error))
-                if record['enabled']:
-                    save()
-                    return
-                item = next(item for item in package.tray_items if item['id'] == record['id'])
-                def confirm():
+                        return
                     self.dashboard.close_popup_page()
-                    save()
-                self._confirm_tray_permission(package, item, confirm)
-            entries.append({"type": "actions", "buttons": [{"label": "管理托盘选项权限", "callback": show_tray_permissions, "color": ACCENT}]})
+                tray_entries = [{"type": "text", "text": "逐项查看托盘操作并单独授权"}, {
+                    "type": "list",
+                    "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if tray_choices[record['id']] else "授权", "callback": set_tray}]}},
+                    "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": tray_choices[item['id']]} for item in package.tray_items],
+                }, {"type": "actions", "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                    {"label": "确定", "callback": commit_tray, "color": ACCENT},
+                ]}]
+                self.dashboard._popup_layer.push_page("托盘选项权限", tray_entries)
+            entries.append({"type": "actions", "buttons": [{"label": "管理托盘选项权限", "callback": show_tray_permissions}]})
+        permission_choices = {}
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
@@ -498,22 +509,58 @@ class DashboardAppPage(DashboardPage):
             control.setChecked(
                 self.dashboard._component_permission_granted(package, permission)
             )
+            permission_choices[permission] = control.isChecked()
             control.blockSignals(False)
             control.sync_checked_visual()
             control.toggled.connect(
-                lambda checked, item=package, key=permission, widget=control:
-                    self._request_component_permission(item, key, checked, widget)
+                lambda checked, key=permission, widget=control:
+                    self._stage_component_permission(package, key, checked, widget, permission_choices)
             )
             entries.append({"type": "checkbox", "label": label, "control": control})
-        entries.append({
-            "type": "text",
-            "text": (
-                "此文件夹位置获授权，后续编辑内容仍保留授权"
-                if package.is_directory else
-                "授权记录绑定 ZIP 文件指纹，组件包更改后需要重新授权"
-            ),
-        })
+        if package.permissions:
+            def commit_permissions():
+                try:
+                    for permission, allowed in permission_choices.items():
+                        self.dashboard._set_component_permission(package, permission, allowed)
+                        if not allowed:
+                            self.dashboard._component_runtime.stop_permission(package.id, permission)
+                except (OSError, ValueError) as error:
+                    self.dashboard.show_message_popup("组件权限未保存", str(error))
+                    return
+                self._refresh_components()
+                self.dashboard.close_popup_page()
+            controls = {entry['label']: entry['control'] for entry in entries if entry.get('type') == 'checkbox'}
+            entries.append({"type": "actions", "buttons": [
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "确定", "callback": commit_permissions, "color": ACCENT},
+            ]})
         return entries
+
+    def _stage_component_permission(self, package, permission, allowed, control, choices):
+        if not allowed or permission not in SENSITIVE_COMPONENT_PERMISSIONS:
+            choices[permission] = allowed
+            return
+        label, explanation = SENSITIVE_COMPONENT_PERMISSIONS[permission]
+        control.blockSignals(True)
+        control.setChecked(False)
+        control.blockSignals(False)
+        control.sync_checked_visual()
+        def confirm():
+            choices[permission] = True
+            control.blockSignals(True)
+            control.setChecked(True)
+            control.blockSignals(False)
+            control.sync_checked_visual()
+            self.dashboard._popup_layer.go_back()
+        self.dashboard.show_top_level_popup("授权敏感权限", entries=[
+            {"type": "text", "text": f"{package.name}（{package.id}）请求启用权限：{label}"},
+            {"type": "text", "text": explanation},
+            {"type": "text", "text": "请确认信任此组件后再授权"},
+            {"type": "actions", "buttons": [
+                {"label": "允许", "callback": confirm},
+                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
+            ]},
+        ])
 
     def _show_component_permissions(self, package):
         dashboard = self.dashboard
