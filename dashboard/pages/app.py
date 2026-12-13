@@ -465,6 +465,14 @@ class DashboardAppPage(DashboardPage):
             entries.append({"type": "text", "text": "组件未声明自己期望获得任何授权"})
             return entries
         if package.tray_items:
+            def show_tray_permissions():
+                tray_entries = [{"type": "text", "text": "逐项查看托盘操作并单独授权"}, {
+                    "type": "list",
+                    "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if record['enabled'] else "授权", "callback": set_tray}]}},
+                    "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": self.dashboard._component_tray_decision(package, item['id']) is True} for item in package.tray_items],
+                }]
+                self.dashboard.show_top_level_popup("托盘选项权限", entries=tray_entries)
+
             def set_tray(record, index):
                 card_list = self.dashboard._popup_layer.findChild(DashboardSchemaList)
                 def save():
@@ -482,7 +490,7 @@ class DashboardAppPage(DashboardPage):
                     self.dashboard.close_popup_page()
                     save()
                 self._confirm_tray_permission(package, item, confirm)
-            entries.append({"type": "list", "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if record['enabled'] else "授权", "callback": set_tray}]}}, "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": self.dashboard._component_tray_decision(package, item['id']) is True} for item in package.tray_items]})
+            entries.append({"type": "actions", "buttons": [{"label": "管理托盘选项权限", "callback": show_tray_permissions, "color": ACCENT}]})
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
