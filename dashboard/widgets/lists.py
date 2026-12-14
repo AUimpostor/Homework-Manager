@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QScrollArea,
+    QScroller,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -273,6 +274,8 @@ class DashboardSchemaList(QWidget):
         self._drag_scroll_timer = QTimer(self)
         self._drag_scroll_timer.setInterval(45)
         self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
+        self._touch_scroll_locked = False
+        self._locked_scroll_viewport = None
         self._action_refresh_timer = QTimer(self)
         self._action_refresh_timer.setSingleShot(True)
         self._action_refresh_timer.setInterval(0)
@@ -321,6 +324,8 @@ class DashboardSchemaList(QWidget):
                     self._drag_start_position = event.globalPosition().toPoint()
                     self._drag_global_position = self._drag_start_position
                     self._drag_active = False
+                    if event.source() != Qt.MouseEventSource.MouseEventNotSynthesized:
+                        self._lock_touch_scrolling()
             return super().eventFilter(watched, event)
 
         if event.type() == QEvent.Type.MouseMove and self._drag_source is not None:
@@ -374,6 +379,34 @@ class DashboardSchemaList(QWidget):
                 return widget
             widget = widget.parentWidget()
         return None
+
+    def _lock_touch_scrolling(self):
+        """触屏按住卡片时暂停外层滚动区的手势，避免拖卡片同时滚动容器"""
+        if self._touch_scroll_locked:
+            return
+        area = self._find_scroll_area()
+        if area is None:
+            return
+        viewport = area.viewport()
+        scroller = QScroller.scroller(viewport)
+        if scroller is not None:
+            scroller.stop()
+        QScroller.ungrabGesture(
+            viewport, QScroller.ScrollerGestureType.TouchGesture
+        )
+        self._touch_scroll_locked = True
+        self._locked_scroll_viewport = viewport
+
+    def _unlock_touch_scrolling(self):
+        if not self._touch_scroll_locked:
+            return
+        self._touch_scroll_locked = False
+        viewport = self._locked_scroll_viewport
+        self._locked_scroll_viewport = None
+        if viewport is not None and isValid(viewport):
+            QScroller.grabGesture(
+                viewport, QScroller.ScrollerGestureType.TouchGesture
+            )
 
     def _update_drop_target(self, global_position):
         if not self._data:
@@ -437,6 +470,7 @@ class DashboardSchemaList(QWidget):
 
     def _clear_drag_state(self, keep_order=False):
         self._drag_scroll_timer.stop()
+        self._unlock_touch_scrolling()
         if self._drag_active:
             QApplication.instance().removeEventFilter(self)
         if self._drag_source in self._row_widgets:
