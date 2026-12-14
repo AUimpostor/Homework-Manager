@@ -100,7 +100,7 @@ def build_standard_dashboard_page(page, categories):
         glyph = category.get("glyph", "")
         page._current_category_glyph = glyph
         page._current_category_index = len(page._categories)
-        button = SidebarButton()
+        button = SidebarButton(mouse_navigation_only=True)
         button.setObjectName("settingsNav")
         button.setText("\u00a0\u00a0" + display_name)
         button.setIcon(_font_glyph_icon(glyph, "#25252a", 22))

@@ -29,6 +29,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QScrollArea,
@@ -79,8 +80,12 @@ def expanded_sidebar_width(available, scale, reserved_width=0):
 class SidebarButton(QToolButton):
     SELECTION_FADE_MS = 160
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, mouse_navigation_only=False):
         super().__init__(parent)
+        self._mouse_navigation_only = mouse_navigation_only
+        self._navigation_press_position = None
+        self._navigation_scroll_value = None
+        self._navigation_dragged = False
         self._press_scale = PressScaleController(self)
         self._selection_progress = 0.0
         self._selection_animation = QVariantAnimation(self)
@@ -90,6 +95,44 @@ class SidebarButton(QToolButton):
             self._apply_selection_progress
         )
         self.toggled.connect(self._animate_selection)
+
+    def mousePressEvent(self, event):
+        if self._mouse_navigation_only:
+            if event.button() != Qt.MouseButton.LeftButton:
+                event.ignore()
+                return
+            self._navigation_press_position = event.globalPosition().toPoint()
+            self._navigation_dragged = False
+            scroll = _sidebar_scroll_area(self)
+            self._navigation_scroll_value = (
+                scroll.verticalScrollBar().value() if scroll else None
+            )
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._mouse_navigation_only and self._navigation_press_position is not None:
+            if (event.globalPosition().toPoint() - self._navigation_press_position).manhattanLength() >= QApplication.startDragDistance():
+                self._navigation_dragged = True
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._mouse_navigation_only:
+            scroll = _sidebar_scroll_area(self)
+            moved = (
+                self._navigation_press_position is not None
+                and (event.globalPosition().toPoint() - self._navigation_press_position).manhattanLength() >= QApplication.startDragDistance()
+            )
+            scrolled = (
+                scroll is not None
+                and self._navigation_scroll_value is not None
+                and scroll.verticalScrollBar().value() != self._navigation_scroll_value
+            )
+            self._navigation_press_position = None
+            if event.button() != Qt.MouseButton.LeftButton or self._navigation_dragged or moved or scrolled:
+                self.setDown(False)
+                event.ignore()
+                return
+        super().mouseReleaseEvent(event)
 
     def _animate_selection(self, checked):
         target = 1.0 if checked else 0.0
@@ -479,7 +522,7 @@ def build_shared_dashboard_sidebar(dashboard):
     sidebar.sidebar_toggle_slot = SidebarButtonSlideSlot(sidebar.sidebar_toggle)
     sidebar._button_slide_slots = [sidebar.sidebar_toggle_slot]
 
-    sidebar.home_button = SidebarButton()
+    sidebar.home_button = SidebarButton(mouse_navigation_only=True)
     sidebar.home_button.setObjectName("settingsNav")
     sidebar.home_button.setText("\u00a0\u00a0主页")
     sidebar.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
