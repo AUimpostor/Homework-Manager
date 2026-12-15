@@ -1085,15 +1085,22 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             daemon=True,
             name="dashboard-page",
         ).start()
+        from runtime import create_dashboard_page_event
+        self._archive_page_event = create_dashboard_page_event("archive")
+        threading.Thread(target=self._wait_for_archive_request, daemon=True).start()
+
+    def _wait_for_archive_request(self):
+        while wait_for_dashboard_page(self._archive_page_event):
+            self._page_bridge.requested.emit("archive")
 
     def _wait_for_page_request(self):
         while wait_for_dashboard_page(self._page_event):
             self._page_bridge.requested.emit("assignment")
 
     def _open_requested_page(self, page):
-        if page != "assignment" or self._lazy_build_pending:
+        if page not in ("assignment", "archive") or self._lazy_build_pending:
             return
-        self.open_page(page)
+        self.open_page("hwm:data/backup" if page == "archive" else page)
 
     def set_shutdown_event(self, event):
         self._shutdown_event = event
@@ -1153,6 +1160,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 )
         if self._shutdown_event is not None:
             close_shutdown_event(self._shutdown_event)
+            close_shutdown_event(getattr(self, "_archive_page_event", None))
             self._shutdown_event = None
         event.accept()
 

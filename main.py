@@ -465,8 +465,8 @@ def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
     if component_running("fluent_dashboard"):
         activate_window("Homework Manager 仪表盘", raise_on_denied=True)
-        if page == "assignment":
-            request_dashboard_page(page)
+        if page in ("assignment", "hwm:data/backup"):
+            request_dashboard_page("archive" if page == "hwm:data/backup" else page)
         return
     page_args = ["--open-page", page] if page else []
     spec = dashboard_splash_spec()
@@ -1061,6 +1061,22 @@ def main():
 
 
 def run_entry_point():
+    archive_actions = {APP_ID.lower() + ":archive-open": "open", APP_ID.lower() + ":archive-ack": "ack", APP_ID.lower() + ":archive-restart": "restart", APP_ID.lower() + ":archive-later": "later"}
+    for argument in sys.argv[1:]:
+        action = argument.lower().rstrip("/")
+        if action in archive_actions:
+            if archive_actions[action] in ("open", "ack"):
+                try:
+                    storage = load_storage(STORAGE_FILE)
+                    storage["settings_archive_notice_shown"] = True
+                    save_storage(STORAGE_FILE, storage)
+                except (OSError, TypeError, ValueError):
+                    pass
+            if archive_actions[action] == "open":
+                open_dashboard_window(page="hwm:data/backup")
+            elif archive_actions[action] == "restart":
+                request_main_action("restart")
+            return
     if len(sys.argv) == 4 and sys.argv[1] == "--component-elevated":
         from dashboard.components.elevated import run_elevated
         raise SystemExit(run_elevated(sys.argv[2], sys.argv[3]))

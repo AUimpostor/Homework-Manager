@@ -29,11 +29,13 @@ from config import (
     create_custom_backup,
     ensure_backup_layout,
     load_config,
+    load_storage,
     load_display_animation_params,
     load_title_theme_params,
     next_backup_path,
     normalize_tray_menu_preferences,
     save_config,
+    save_storage,
     save_display_animation_params,
     save_title_theme_params,
     update_stats,
@@ -64,6 +66,7 @@ from runtime import (
     notify_config_saved,
     show_restart_notification,
     show_windows_notification,
+    show_archive_notice,
     update_display_startup,
 )
 
@@ -590,10 +593,24 @@ class DashboardSettingsPage(DashboardPage):
         except OSError:
             pass
         notify_config_saved()
+        if self._show_archive_notice_once(restart_required):
+            return
         if restart_required:
             show_restart_notification()
         else:
             show_windows_notification("已保存 Homework Manager 配置", "保存完成")
+
+    def _show_archive_notice_once(self, restart_required=False):
+        storage_file = CONFIG_FILE.parent / "storage.json"
+        try:
+            storage = load_storage(storage_file)
+            if storage.get("settings_archive_notice_shown"):
+                return False
+        except (OSError, TypeError, ValueError):
+            return False
+
+        show_archive_notice(restart_required)
+        return True
 
     def _show_validation_error(self, message):
         self.dashboard.show_message_popup("设置无效", message)

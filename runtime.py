@@ -97,6 +97,7 @@ MAIN_CONTROL_EVENTS = {
 }
 DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\fluentDashboardPageAssignment",
+    "archive": "Local\\fluentDashboardPageArchive",
 }
 
 def allow_foreground_window(process_id):
@@ -669,6 +670,27 @@ def show_restart_notification():
             '<action activationType="system" content="稍后" arguments="dismiss" />'
         )
         notification.show()
+    except Exception:
+        pass
+
+
+def show_archive_notice(restart_required=False):
+    if sys.platform != "win32":
+        return
+    try:
+        from winotify import Notification
+        from appIdentity import APP_ID, notification_action_url
+        message = "每次保存设置时，Homework Manager 都会备份一份自动档案\n如果你误更改了某些设置，可在仪表盘:\\数据\\档案回滚你的设置"
+        if restart_required:
+            message = "你刚刚修改了一些需要重启程序才能生效的设置\n\n另外，每次保存设置时，Homework Manager 都会备份一份自动档案，你可以按需恢复"
+        notice = Notification(app_id=APP_ID, title="现在重启程序吗？" if restart_required else "恢复旧档案", msg=message, duration="long")
+        notice.add_actions("转到档案", notification_action_url("archive-open"))
+        if restart_required:
+            notice.add_actions("现在重启", notification_action_url("archive-restart"))
+            notice.add_actions("稍后", notification_action_url("archive-later"))
+        else:
+            notice.add_actions("确定", notification_action_url("archive-ack"))
+        notice.show()
     except Exception:
         pass
 
