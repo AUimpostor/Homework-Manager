@@ -262,10 +262,6 @@ RESTART_REQUIRED_CONFIG_KEYS = (
 
 # 动画参数的界面元数据：标签、滑块范围、单位后缀、行说明
 ANIMATION_PARAMETER_UI = {
-    "scroll_start_delay": (
-        "首次滚动前停顿", 1, 5000, " ms",
-        "开始滚动前的等待时长，数值越大启动越慢",
-    ),
     "scroll_step_interval": (
         "滚动间隔", 1, 200, " ms",
         "两步滚动之间的时间间隔，数值越小滚动越流畅",
@@ -289,10 +285,6 @@ ANIMATION_PARAMETER_UI = {
     "fade_step": (
         "淡入淡出步长", 1, 100, " %",
         "每一步变化的不透明度，数值越大过渡越快",
-    ),
-    "seamless_start_delay": (
-        "首次滚动前停顿", 1, 5000, " ms",
-        "开始滚动前的等待时长，数值越大启动越慢",
     ),
     "seamless_step_interval": (
         "滚动间隔", 1, 200, " ms",

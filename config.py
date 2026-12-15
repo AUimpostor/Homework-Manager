@@ -178,7 +178,6 @@ DISPLAY_ANIMATION_REGISTRY = {
     "fade-out": {
         "label": "淡出循环（默认）",
         "defaults": {
-            "scroll_start_delay": 1200,
             "scroll_step_interval": 30,
             "scroll_step_size": 1,
             "scroll_end_pause": 1200,
@@ -187,7 +186,6 @@ DISPLAY_ANIMATION_REGISTRY = {
             "fade_step": 3,
         },
         "parameters": (
-            "scroll_start_delay",
             "scroll_step_interval",
             "scroll_step_size",
             "scroll_end_pause",
@@ -199,14 +197,12 @@ DISPLAY_ANIMATION_REGISTRY = {
     "seamless_scroll": {
         "label": "无缝滚动",
         "defaults": {
-            "seamless_start_delay": 1200,
             "seamless_step_interval": 20,
             "seamless_step_size": 1,
             "seamless_loop_pause": 0,
             "seamless_loop_gap_permill": 80,
         },
         "parameters": (
-            "seamless_start_delay",
             "seamless_step_interval",
             "seamless_step_size",
             "seamless_loop_pause",
@@ -485,7 +481,7 @@ def load_config_document(config_file):
                     "editor_visible_management_actions", "editor_management_action_order",
                     "subject_list_width_percent",
                     "content_padding_x_permill", "content_padding_y_permill",
-                    "scroll_start_delay", "scroll_step_interval", "scroll_step_size",
+                    "scroll_step_interval", "scroll_step_size",
                     "scroll_end_pause", "restart_pause", "fade_interval", "fade_step",
                     "title_font_color", "title_primary_color", "title_secondary_color",
                     "title_outline_opacity", "title_guide_line_width",

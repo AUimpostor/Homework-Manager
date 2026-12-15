@@ -170,10 +170,10 @@ def load_document(assignment_data=None):
         "title_guide_line_width_permill",
         "display_range_left_percent", "display_range_right_percent", "display_range_top_percent",
         "display_range_bottom_percent",
-        "section_spacing_permill", "scroll_start_delay", "scroll_step_interval",
+        "section_spacing_permill", "scroll_step_interval",
         "scroll_step_size",
         "scroll_end_pause", "restart_pause", "fade_interval",
-        "seamless_start_delay", "seamless_step_interval",
+        "seamless_step_interval",
         "seamless_step_size",
     ):
         try:
@@ -604,11 +604,6 @@ class AssignmentDisplay(QWidget):
             callback, args = pending
             callback(*args)
 
-    def start_delay(self):
-        if self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll":
-            return self.config["seamless_start_delay"]
-        return self.config["scroll_start_delay"]
-
     def scroll_limit(self):
         viewport = self.height()
         if self.block_height <= viewport:
@@ -670,13 +665,13 @@ class AssignmentDisplay(QWidget):
             if alpha >= self.max_alpha:
                 self.alpha = self.max_alpha
                 self.update()
-                self.schedule(self.config["scroll_start_delay"], scroll_step)
+                self.schedule(0, scroll_step)
                 return
             self.alpha = alpha
             self.update()
             self.schedule(self.config["fade_interval"], fade_in, alpha)
 
-        self.schedule(self.config["scroll_start_delay"], scroll_step)
+        self.schedule(0, scroll_step)
 
     def run_seamless_scroll(self, generation):
         if self.block_height <= 0 or self.block_height <= self.height():
@@ -708,7 +703,7 @@ class AssignmentDisplay(QWidget):
             self.update()
             self.schedule(self.config["seamless_step_interval"], scroll_step)
 
-        self.schedule(self.config["seamless_start_delay"], scroll_step)
+        self.schedule(0, scroll_step)
 
     # --- 绘制 ---------------------------------------------------------
     def paintEvent(self, _event):
@@ -769,7 +764,7 @@ class AssignmentDisplay(QWidget):
             min(self.offset + steps * unit, self.scroll_limit()),
         )
         self.update()
-        self.schedule(self.start_delay(), self.auto_scroll)
+        self.schedule(0, self.auto_scroll)
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
@@ -825,7 +820,7 @@ class AssignmentDisplay(QWidget):
             self._drag_last_y = None
             self._dragging = False
             if was_dragged:
-                self.schedule(self.start_delay(), self.auto_scroll)
+                self.schedule(0, self.auto_scroll)
             event.accept()
             return
         super().mouseReleaseEvent(event)
