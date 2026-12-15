@@ -75,6 +75,7 @@ class DashboardSettingsPage(DashboardPage):
     """设置页以内嵌双栏布局呈现，并直接编辑应用配置"""
 
     SIDEBAR_GROUP_LABEL = "设置"
+    SEARCH_DIRECTORY = "settings"
 
     CATEGORY_DEFINITIONS = (
         {
@@ -133,6 +134,24 @@ class DashboardSettingsPage(DashboardPage):
     def _build_ui(self):
         super()._build_ui()
         self._load_values()
+
+    def _ensure_category(self, index):
+        creating = self._categories[index][2] is None
+        page = super()._ensure_category(index)
+        if creating and not self._loading:
+            self.dashboard._resize_search()
+        return page
+
+    def _create_page_control(self, spec):
+        control = super()._create_page_control(spec)
+        if not self._loading and spec.get("key"):
+            self._loading = True
+            try:
+                self._set_control_value(control, self._config.get(spec["key"]))
+                self._scale_control(control, self._scale)
+            finally:
+                self._loading = False
+        return control
 
     def _build_footer(self, layout):
         entries = _load_dashboard_entries("settings/footer.json", {
@@ -503,33 +522,6 @@ class DashboardSettingsPage(DashboardPage):
             entries=build_entries(),
             description="调整托盘菜单项的顺序和显示状态",
         )
-
-    def global_search_entries(self):
-        entries = []
-        for index, (title, description, _page) in enumerate(self._categories):
-            entries.append(
-                {
-                    "title": title,
-                    "description": description,
-                    "glyph": self._category_glyphs[index],
-                    "target": ("settings", index, None),
-                }
-            )
-        for item in self._search_items:
-            category_title = self._categories[item["category_index"]][0]
-            entries.append(
-                {
-                    "title": item["title"],
-                    "description": f'{category_title} {item["description"]}',
-                    "glyph": item["glyph"],
-                    "target": (
-                        "settings",
-                        item["category_index"],
-                        item["row"],
-                    ),
-                }
-            )
-        return entries
 
     def _save(self):
         updated = dict(self._config)

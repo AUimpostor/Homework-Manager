@@ -24,6 +24,7 @@ import threading
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QFileSystemWatcher,
     QObject,
     QPoint,
     QPropertyAnimation,
@@ -66,11 +67,6 @@ from dashboard.page_layout import (
     populate_dashboard_action_menu,
     standard_dashboard_page_chrome_style,
 )
-from dashboard.pages.app import DashboardAppPage
-from dashboard.pages.assignments import DashboardAssignmentPage
-from dashboard.pages.data import DashboardDataPage
-from dashboard.pages.push import DashboardPushPage
-from dashboard.pages.settings import DashboardSettingsPage
 from dashboard.popup import AnimatedActionMenu, DashboardPopupLayer
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
@@ -191,7 +187,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._build_ui()
         self._tray_request_timer = QTimer(self)
         self._tray_request_timer.timeout.connect(self._process_component_tray_requests)
-        self._tray_request_timer.start(500)
+        self._tray_request_timer.setInterval(500)
+        self._tray_watcher = QFileSystemWatcher(self)
+        self._tray_watcher.directoryChanged.connect(self._watch_tray_requests)
+        self._watch_tray_requests()
         self._input_guard = InputGuard(self)
         self._input_lock_timer = QTimer(self)
         self._input_lock_timer.setSingleShot(True)
@@ -200,7 +199,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             lambda: self._input_guard.release("page")
         )
         if self._initial_page is not None:
-            page = self._ensure_page(self._initial_page)
+            page = self._ensure_page(self._initial_page, self._initial_category)
             self._select_registered_category(page, self._initial_category)
             self._active_page = page
             self._shared_sidebar.category_nav_stack.setCurrentWidget(
@@ -219,11 +218,11 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             if "page" in spec
         }
         factories = {
-            "settings": DashboardSettingsPage,
-            "assignment": DashboardAssignmentPage,
-            "push": DashboardPushPage,
-            "data": DashboardDataPage,
-            "app": DashboardAppPage,
+            "settings": "settings.DashboardSettingsPage",
+            "assignment": "assignments.DashboardAssignmentPage",
+            "push": "push.DashboardPushPage",
+            "data": "data.DashboardDataPage",
+            "app": "app.DashboardAppPage",
         }
         for page_id in factories:
             factory = factories[page_id]
@@ -1132,6 +1131,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._closing = True
         self._component_runtime.shutdown()
         self._tray_request_timer.stop()
+        self._tray_watcher.blockSignals(True)
         QApplication.instance().removeEventFilter(self._global_search)
         self._global_search.popup.hide()
         self._resize_handler.sync_input_ring()

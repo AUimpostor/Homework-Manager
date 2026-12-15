@@ -75,7 +75,7 @@ class DashboardPushPage(DashboardPage):
     )
     SALUTATIONS = ("无", "同学", "妈妈", "爸爸", "爷爷", "奶奶", "家长", "老师", "自定义")
 
-    def __init__(self, dashboard):
+    def __init__(self, dashboard, *, initial_category=None):
         self._animation_link_gap = QSpacerItem(
             0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
@@ -91,7 +91,7 @@ class DashboardPushPage(DashboardPage):
         self._component_controls = []
         self._smtp_check_generation = 0
         self._push_in_progress = False
-        super().__init__(dashboard)
+        super().__init__(dashboard, initial_category=initial_category)
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         entries = _load_dashboard_entries("push/footer.json", {
@@ -1048,32 +1048,35 @@ class DashboardPushPage(DashboardPage):
                     )
                     return
 
-                self.subscriber_list.set_data(
-                    self.push_settings.get("subscribers", [])
-                )
-                self.dingtalk_list.set_data(
-                    self.push_settings.get("dingtalk_subscribers", [])
-                )
+                if hasattr(self, "subscriber_list"):
+                    self.subscriber_list.set_data(
+                        self.push_settings.get("subscribers", [])
+                    )
+                if hasattr(self, "dingtalk_list"):
+                    self.dingtalk_list.set_data(
+                        self.push_settings.get("dingtalk_subscribers", [])
+                    )
                 self._update_send_push_button()
-                self.schedule_enabled.setChecked(
-                    bool(self.push_settings.get("schedule_enabled"))
-                )
-                self.schedule_notification.setChecked(
-                    bool(self.push_settings.get("schedule_notification_enabled", True))
-                )
-                self.schedule_time.setText(
-                    str(self.push_settings.get("schedule_time", "18:00:00"))
-                )
-                schedule_channels = self.push_settings.get(
-                    "schedule_channels", ["email"]
-                )
-                self.schedule_email_enabled.setChecked(
-                    "email" in schedule_channels
-                )
-                self.schedule_dingtalk_enabled.setChecked(
-                    "dingtalk" in schedule_channels
-                )
-                self._update_schedule_controls_enabled()
+                if hasattr(self, "schedule_enabled"):
+                    self.schedule_enabled.setChecked(
+                        bool(self.push_settings.get("schedule_enabled"))
+                    )
+                    self.schedule_notification.setChecked(
+                        bool(self.push_settings.get("schedule_notification_enabled", True))
+                    )
+                    self.schedule_time.setText(
+                        str(self.push_settings.get("schedule_time", "18:00:00"))
+                    )
+                    schedule_channels = self.push_settings.get(
+                        "schedule_channels", ["email"]
+                    )
+                    self.schedule_email_enabled.setChecked(
+                        "email" in schedule_channels
+                    )
+                    self.schedule_dingtalk_enabled.setChecked(
+                        "dingtalk" in schedule_channels
+                    )
+                    self._update_schedule_controls_enabled()
                 if self._source_vars and self.security is not None:
                     for key, field in self._source_vars.items():
                         field.setText(
@@ -1088,15 +1091,16 @@ class DashboardPushPage(DashboardPage):
                             )
                         )
                     )
-                self.title_template.setText(
-                    self.push_settings.get("title_template", "")
-                )
-                self.body_template.setPlainText(
-                    self.push_settings.get("body_template", "")
-                )
-                self.dingtalk_template.setPlainText(
-                    self.push_settings.get("dingtalk_template", "")
-                )
+                if hasattr(self, "title_template"):
+                    self.title_template.setText(
+                        self.push_settings.get("title_template", "")
+                    )
+                    self.body_template.setPlainText(
+                        self.push_settings.get("body_template", "")
+                    )
+                    self.dingtalk_template.setPlainText(
+                        self.push_settings.get("dingtalk_template", "")
+                    )
                 self.status.setText("推送配置文件已保存")
                 self.dashboard.close_popup_page()
 
@@ -1119,7 +1123,7 @@ class DashboardPushPage(DashboardPage):
 
     def _open_push_preview(self):
         from subscriptionService import render_push_content
-        person = self.subscriber_list.selected_data()
+        person = self.subscriber_list.selected_data() if hasattr(self, "subscriber_list") else None
         if person is None:
             person = next(
                 (
@@ -1189,6 +1193,7 @@ class DashboardPushPage(DashboardPage):
         ]
 
     def apply_scale(self, scale):
+        changed = self._scale != scale
         super().apply_scale(scale)
         for control in self._component_controls:
             self._configure_component(control, track=False)
@@ -1203,4 +1208,5 @@ class DashboardPushPage(DashboardPage):
                 margins.left(), margins.top(), margins.right(), margins.bottom()
             )
             self.apply_sidebar_width(self.dashboard._stack.width())
-        self.subscriber_list.refresh()
+        if changed and hasattr(self, "subscriber_list"):
+            self.subscriber_list.refresh()

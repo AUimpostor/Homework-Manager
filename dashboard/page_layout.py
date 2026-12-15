@@ -92,14 +92,12 @@ def build_standard_dashboard_page(page, categories):
         QSizePolicy.Policy.Preferred,
     )
 
-    # Create category controls/pages once, then place schema slots.
+    # Keep stable navigation indices while deferring the category contents.
     category_widgets = []
     for category in categories:
         display_name = category["display_name"]
         content = category["content"]
         glyph = category.get("glyph", "")
-        page._current_category_glyph = glyph
-        page._current_category_index = len(page._categories)
         button = SidebarButton(mouse_navigation_only=True)
         button.setObjectName("settingsNav")
         button.setText("\u00a0\u00a0" + display_name)
@@ -115,9 +113,8 @@ def build_standard_dashboard_page(page, categories):
         page._nav_icons.append((button, glyph))
         page._category_buttons.append((button, display_name, content))
         category_widgets.append(button)
-        category_page = getattr(page, category["builder"])()
-        page.category_stack.addWidget(category_page)
-        page._categories.append((display_name, content, category_page))
+        page.category_stack.addWidget(QWidget())
+        page._categories.append((display_name, content, None))
         page._category_glyphs.append(glyph)
 
     page.category_nav_scroll = QScrollArea()

@@ -321,12 +321,28 @@ class DashboardComponentHost:
             self.show_message_popup("组件运行失败", str(error))
 
     def _open_component_details_from_permission(self, package):
-        app_page = self._ensure_page("app")
+        app_page = self._ensure_page("app", "components")
         self._select_registered_category(app_page, "components")
         self.open_page("app", "components")
         app_page._show_component_details(
             package, replace=self._popup_layer is not None
         )
+
+    def _watch_tray_requests(self):
+        # The tray creates the directory on first use and publishes by rename.
+        directory = self._component_state_path.parent / "tray_requests"
+        target = str(directory if directory.is_dir() else directory.parent)
+        watched = self._tray_watcher.directories()
+        if target not in watched:
+            if watched:
+                self._tray_watcher.removePaths(watched)
+            if not self._tray_watcher.addPath(target):
+                self._tray_request_timer.setSingleShot(False)
+                self._tray_request_timer.start()
+                return
+        self._tray_request_timer.setSingleShot(True)
+        if directory.is_dir() and not self._tray_request_timer.isActive():
+            self._tray_request_timer.start()
 
     def _process_component_tray_requests(self):
         directory = self._component_state_path.parent / "tray_requests"
@@ -334,6 +350,9 @@ class DashboardComponentHost:
             requests = sorted(directory.glob("*.json"))[:32]
         except OSError:
             return
+        scan = None
+        if len(requests) == 32:
+            self._tray_request_timer.start()
         for path in requests:
             try:
                 if path.is_symlink() or path.stat().st_size > 4096:
@@ -342,7 +361,9 @@ class DashboardComponentHost:
                 timestamp = request.get("time")
                 if type(timestamp) not in (int, float) or not 0 <= time.time() - timestamp <= 30:
                     continue
-                packages, enabled, error = self.scan_component_packages()
+                if scan is None:
+                    scan = self.scan_component_packages()
+                packages, enabled, error = scan
                 if error:
                     raise ValueError(error)
                 package = next((item for item in packages if not item.error and item.id == request.get("package") and item.id in enabled), None)

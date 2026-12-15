@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+from bisect import bisect_left, bisect_right
 import time
 
 from shiboken6 import isValid
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
-from inline_markdown import inline_tooltip
+from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import _ActionFlowHost
 
@@ -239,6 +240,8 @@ class DashboardSchemaList(QWidget):
     """
 
     selectionChanged = Signal(object)
+    VIRTUAL_THRESHOLD = 64
+    INITIAL_ROWS = 20
 
     def __init__(self, schema, data=(), parent=None):
         super().__init__(parent)
@@ -248,6 +251,11 @@ class DashboardSchemaList(QWidget):
         self._selected_index = None
         self._expanded_index = None
         self._row_widgets = {}
+        self._virtual = False
+        self._viewport = None
+        self._syncing_rows = False
+        self._spacer_height = None
+        self._live_indices = set()
         self._add_widget = None
         self._placeholder = None
         self._refreshing_height = False
@@ -308,6 +316,10 @@ class DashboardSchemaList(QWidget):
         return str(data.get(field, "") or "")
 
     def eventFilter(self, watched, event):
+        if watched is self._viewport:
+            if event.type() == QEvent.Type.Resize:
+                QTimer.singleShot(0, self, self._sync_visible_rows)
+            return False
         if self._drag_active and event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Escape:
                 self._clear_drag_state()
@@ -367,9 +379,12 @@ class DashboardSchemaList(QWidget):
         return super().eventFilter(watched, event)
 
     def _row_index_for_widget(self, widget):
-        for index, (card, _action_host) in self._row_widgets.items():
-            if widget is card or card.isAncestorOf(widget):
-                return index
+        while widget is not None and widget is not self:
+            if isinstance(widget, DashboardListCard):
+                index = widget.property("rowIndex")
+                if self._row_widgets.get(index, (None,))[0] is widget:
+                    return index
+            widget = widget.parentWidget()
         return None
 
     def _find_scroll_area(self):
@@ -556,6 +571,8 @@ class DashboardSchemaList(QWidget):
             new_index: self._row_widgets[old_index]
             for new_index, old_index in enumerate(order)
         }
+        if self._virtual:
+            self._live_indices = {i for i, old in enumerate(order) if old in self._live_indices}
         for index, (card, _action_host) in self._row_widgets.items():
             card.setProperty("rowIndex", index)
         if self._selected_index is not None:
@@ -622,6 +639,18 @@ class DashboardSchemaList(QWidget):
     def selected_index(self):
         return self._selected_index if self._selected_index is not None else -1
 
+    def view_state(self):
+        return self._selected_index, self._expanded_index
+
+    def restore_view_state(self, state):
+        selected, expanded = state
+        if selected is not None:
+            self.select(selected)
+        if expanded is not None and 0 <= expanded < len(self._data):
+            card = self._materialize(expanded)
+            self._expanded_index = expanded
+            self._row_widgets[expanded] = (card, self._make_actions(card, expanded))
+
     def select(self, index):
         if not (0 <= index < len(self._data)):
             self.clear_selection()
@@ -642,7 +671,8 @@ class DashboardSchemaList(QWidget):
         self.selectionChanged.emit(None)
 
     def _refresh_selection_styles(self):
-        for index, (card, _action_host) in self._row_widgets.items():
+        for index in self._live_indices if self._virtual else self._row_widgets:
+            card = self._row_widgets[index][0]
             selected = index == self._selected_index
             if card.property("selected") == selected:
                 continue
@@ -697,6 +727,73 @@ class DashboardSchemaList(QWidget):
             font.setPixelSize(max(1, round(size * 0.55)))
             label.setFont(font)
         return icon_host
+
+    def _make_actions(self, host, index):
+        record = host._record
+        expandable = self.schema.get("expandable") or {}
+        actions = expandable.get("actions", [])
+        if callable(actions):
+            actions = actions(record)
+        if not actions:
+            return None
+        action_host = _ActionFlowHost(host, host._action_spacing)
+        action_layout = action_host.flow
+        action_layout.setContentsMargins(0, host._action_margin, 0, 0)
+        action_layout.setSpacing(host._action_spacing)
+        for action in actions:
+            if action.get("menu_only"):
+                continue
+            action_label = action.get("label", "操作")
+            if callable(action_label):
+                action_label = action_label(record)
+            btn = DashboardColorButton(str(action_label), parent=action_host)
+            if action.get("color"):
+                btn.setColor(action["color"])
+            btn.setObjectName("dashboardActionButton")
+            btn.apply_scale(getattr(self.window(), "_scale", 1.0))
+            callback = action.get("callback")
+            enabled = action.get("enabled")
+            if callable(enabled):
+                enabled = enabled(record)
+            if enabled is not None:
+                btn.setEnabled(bool(enabled))
+            tool_tip = action.get("tool_tip", "")
+            if callable(tool_tip):
+                tool_tip = tool_tip(record)
+            if tool_tip:
+                btn.setToolTip(inline_tooltip(str(tool_tip)))
+            if action.get("pass_button"):
+                btn.clicked.connect(
+                    lambda checked=False, cb=callback,
+                    card=host, button=btn:
+                    cb(card._record, card.property("rowIndex"), button) if callable(cb) else None
+                )
+            else:
+                btn.clicked.connect(
+                    lambda checked=False, cb=callback, card=host:
+                    cb(card._record, card.property("rowIndex")) if callable(cb) else None
+                )
+            action_layout.addWidget(btn)
+        host.layout().addWidget(action_host)
+        # 展开/收起动画：动作区高度在 0（收起）与自然高度（展开）之间过渡
+        action_host.setMinimumHeight(0)
+        # 必须按列表当前可用宽度测量换行后的真实高度；宽度未知时
+        # 先按自然 sizeHint 记录，随后由尺寸变化重新测量
+        action_host._expanded_height = self._measure_action_height(
+            host, action_host
+        )
+        action_host.setFixedHeight(
+            action_host._expanded_height if self._expanded_index == index else 0
+        )
+        action_host.setVisible(self._expanded_index == index)
+        action_host.setHeightRefreshCallback(
+            lambda card=host: self._refresh_card_action_height(card)
+        )
+        action_host.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        action_host.customContextMenuRequested.connect(
+            lambda position: self._show_options(host.property("rowIndex"), action_host.mapToGlobal(position))
+        )
+        return action_host
 
     def _make_row(self, record, index, add_entry=False):
         spec = self.schema
@@ -754,62 +851,10 @@ class DashboardSchemaList(QWidget):
         header_layout.addWidget(text_host, 1, Qt.AlignmentFlag.AlignVCenter)
         host_layout.addLayout(header_layout)
 
-        action_host = None
-        expandable = spec.get("expandable") or {}
-        actions = expandable.get("actions", [])
-        if callable(actions):
-            actions = actions(record)
-        if not add_entry and actions:
-            action_host = _ActionFlowHost(host, header_layout.spacing())
-            action_layout = action_host.flow
-            action_layout.setContentsMargins(0, text_gap * 3, 0, 0)
-            action_layout.setSpacing(header_layout.spacing())
-            for action in actions:
-                if action.get("menu_only"):
-                    continue
-                action_label = action.get("label", "操作")
-                if callable(action_label):
-                    action_label = action_label(record)
-                btn = DashboardColorButton(str(action_label), parent=action_host)
-                if action.get("color"):
-                    btn.setColor(action["color"])
-                btn.setObjectName("dashboardActionButton")
-                btn.apply_scale(getattr(self.window(), "_scale", 1.0))
-                callback = action.get("callback")
-                enabled = action.get("enabled")
-                if callable(enabled):
-                    enabled = enabled(record)
-                if enabled is not None:
-                    btn.setEnabled(bool(enabled))
-                tool_tip = action.get("tool_tip", "")
-                if callable(tool_tip):
-                    tool_tip = tool_tip(record)
-                if tool_tip:
-                    btn.setToolTip(inline_tooltip(str(tool_tip)))
-                if action.get("pass_button"):
-                    btn.clicked.connect(
-                        lambda checked=False, cb=callback, rec=record,
-                        card=host, button=btn:
-                        cb(rec, card.property("rowIndex"), button) if callable(cb) else None
-                    )
-                else:
-                    btn.clicked.connect(
-                        lambda checked=False, cb=callback, rec=record, card=host:
-                        cb(rec, card.property("rowIndex")) if callable(cb) else None
-                    )
-                action_layout.addWidget(btn)
-            host_layout.addWidget(action_host)
-            # 展开/收起动画：动作区高度在 0（收起）与自然高度（展开）之间过渡
-            action_host.setMinimumHeight(0)
-            # 必须按列表当前可用宽度测量换行后的真实高度；宽度未知时
-            # 先按自然 sizeHint 记录，随后由尺寸变化重新测量
-            action_host._expanded_height = self._measure_action_height(
-                host, action_host
-            )
-            action_host.setFixedHeight(
-                action_host._expanded_height if self._expanded_index == index else 0
-            )
-            action_host.setVisible(self._expanded_index == index)
+        host._record = record
+        host._snapshot = dict(record)
+        host._action_spacing = header_layout.spacing()
+        host._action_margin = text_gap * 3
         if add_entry:
             callback = self.schema.get("add_callback")
             if callable(callback):
@@ -826,22 +871,14 @@ class DashboardSchemaList(QWidget):
                     lambda position, widget=watched, card=host:
                     self._show_options(card.property("rowIndex"), widget.mapToGlobal(position))
                 )
-                if (
-                    action_host is None
-                    or watched is not action_host
-                    and not action_host.isAncestorOf(watched)
-                ):
-                    watched.installEventFilter(self)
+                watched.installEventFilter(self)
 
         self._layout.addWidget(host)
         if add_entry:
             self._add_widget = host
         else:
-            self._row_widgets[index] = (host, action_host)
-            if action_host is not None:
-                action_host.setHeightRefreshCallback(
-                    lambda card=host: self._refresh_card_action_height(card)
-                )
+            actions = self._make_actions(host, index) if self._expanded_index == index else None
+            self._row_widgets[index] = (host, actions)
         return host
 
     def _refresh_card_action_height(self, card):
@@ -851,7 +888,146 @@ class DashboardSchemaList(QWidget):
         if self._row_widgets.get(index, (None,))[0] is card:
             self._refresh_action_height(index)
 
-    def set_data(self, data):
+    def _can_defer(self, record):
+        # Multi-line and formatted labels can have different natural heights.
+        item = self.schema.get("item", {})
+        for field in ("title", "subtitle"):
+            text = self._value(record, item.get(field))
+            if "\n" in text or "\r" in text or inline_html(text) is not None:
+                return False
+        return True
+
+    def _make_spacer(self, record, index, height):
+        spacer = QWidget()
+        spacer.setFixedHeight(height)
+        spacer.setProperty("rowIndex", index)
+        spacer._snapshot = dict(record)
+        self._layout.addWidget(spacer)
+        self._row_widgets[index] = (spacer, None)
+        return spacer
+
+    def _replace_card(self, old, new):
+        position = self._layout.indexOf(old)
+        self._layout.removeWidget(old)
+        old.hide()
+        old.deleteLater()
+        self._layout.insertWidget(position, new)
+        new.show()
+
+    def _materialize(self, index):
+        card, _ = self._row_widgets[index]
+        if isinstance(card, DashboardListCard):
+            return card
+        new = self._make_row(self._data[index], index)
+        self._live_indices.add(index)
+        self._replace_card(card, new)
+        return new
+
+    def _sync_visible_rows(self):
+        if not self._virtual or self._syncing_rows or not self.isVisible() or not self._row_widgets:
+            return
+        if self._viewport is None:
+            area = self._find_scroll_area()
+            if area is None:
+                for index in self._row_widgets:
+                    self._materialize(index)
+                self._virtual = False
+                return
+            self._viewport = area.viewport()
+            self._viewport.installEventFilter(self)
+            area.verticalScrollBar().valueChanged.connect(self._sync_visible_rows)
+        self._syncing_rows = True
+        try:
+            # Styles can change the header font when the list is first shown.
+            sample = self._materialize(0)
+            header = sample.layout()
+            margins = header.contentsMargins()
+            row_height = header._row_heights()[0] + margins.top() + margins.bottom()
+            if row_height != self._spacer_height:
+                self._spacer_height = row_height
+                for card, _ in self._row_widgets.values():
+                    if not isinstance(card, DashboardListCard):
+                        card.setFixedHeight(row_height)
+            self._layout.activate()
+            top = self.mapFrom(self._viewport, self._viewport.rect().topLeft()).y()
+            height = self._viewport.height()
+            changed = False
+            # During drag the layout order temporarily differs from record order.
+            indices = range(len(self._row_widgets))
+            if not self._drag_active:
+                def row_y(index):
+                    return self._row_widgets[index][0].y()
+
+                first = bisect_left(indices, top - height, key=row_y)
+                last = bisect_right(indices, top + 2 * height, key=row_y)
+                indices = self._live_indices.union(range(first, last))
+            for index in indices:
+                card, actions = self._row_widgets[index]
+                if top - height <= card.y() <= top + 2 * height:
+                    if not isinstance(card, DashboardListCard):
+                        self._materialize(index)
+                        changed = True
+                elif (isinstance(card, DashboardListCard) and index != 0
+                      and index not in self._expansion_starts
+                      and index not in (self._expanded_index, self._drag_source)
+                      and card is not self._drop_card):
+                    if actions is not None:
+                        actions.setHeightRefreshCallback(None)
+                    spacer = self._make_spacer(self._data[index], index, row_height)
+                    self._live_indices.discard(index)
+                    self._replace_card(card, spacer)
+                    changed = True
+            if changed:
+                self._refresh_selection_styles()
+                self._layout.activate()
+        finally:
+            self._syncing_rows = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_visible_rows()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self._virtual:
+            QTimer.singleShot(0, self, self._sync_visible_rows)
+
+    def _update_rows(self):
+        # Keep unchanged cards, including their current focus and signal bindings.
+        # Compare snapshots because subscriber records can be edited in place.
+        previous = self._row_widgets
+        by_key = {}
+        for old_index, (card, actions) in previous.items():
+            key = self._key(card._snapshot, old_index)
+            if isinstance(key, (str, int)):
+                by_key[key] = old_index
+        self._row_widgets = {}
+        offset = int(self._add_widget is not None)
+        for index, record in enumerate(self._data):
+            key = self._key(record, index)
+            old_index = by_key.get(key) if isinstance(key, (str, int)) else index
+            card, actions = previous.get(old_index, (None, None))
+            if (card is not None and (index != 0 or isinstance(card, DashboardListCard))
+                    and card._snapshot == record
+                    and (actions is not None and not actions.isHidden()) == (index == self._expanded_index)):
+                self._row_widgets[index] = previous.pop(old_index)
+                card._record = record
+                card.setProperty("rowIndex", index)
+            elif self._virtual and index >= self.INITIAL_ROWS and index != self._expanded_index:
+                height = self._spacer_height or self._row_widgets[0][0].sizeHint().height()
+                card = self._make_spacer(record, index, height)
+            else:
+                card = self._make_row(record, index)
+            if self._layout.itemAt(index + offset).widget() is not card:
+                self._layout.insertWidget(index + offset, card)
+        for card, actions in previous.values():
+            if actions is not None:
+                actions.setHeightRefreshCallback(None)
+            self._layout.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+
+    def set_data(self, data, *, force=False):
         self._finish_drop_animation()
         if self._drag_source is not None:
             self._clear_drag_state()
@@ -859,16 +1035,30 @@ class DashboardSchemaList(QWidget):
         previous_expanded = self._expanded_index
         self._data = list(data or [])
         self._expanded_index = previous_expanded if previous_expanded is not None and previous_expanded < len(self._data) else None
-        self._clear_rows()
-        if self.schema.get("add_entry"):
+        if not force and len(self._data) == len(self._row_widgets) and (
+            self._placeholder is not None or self._data
+        ) and all(self._row_widgets[i][0]._snapshot == record
+                  for i, record in enumerate(self._data)):
+            for i, record in enumerate(self._data):
+                self._row_widgets[i][0]._record = record
+            return
+        virtual = len(self._data) >= self.VIRTUAL_THRESHOLD and all(map(self._can_defer, self._data))
+        if force or virtual != self._virtual or not self._data or self._placeholder is not None or self._expansion_starts:
+            self._clear_rows()
+        self._virtual = virtual
+        if self.schema.get("add_entry") and self._add_widget is None:
             self._make_row({}, -1, add_entry=True)
         self._selected_index = None
         if not self._data:
             self._make_placeholder()
             self._selected_key = None
         else:
-            for index, record in enumerate(self._data):
-                self._make_row(record, index)
+            self._update_rows()
+            if self._virtual:
+                self._live_indices = {
+                    i for i, (card, _) in self._row_widgets.items()
+                    if isinstance(card, DashboardListCard)
+                }
             if previous_key is not None:
                 for index, record in enumerate(self._data):
                     if self._key(record, index) == previous_key:
@@ -883,6 +1073,7 @@ class DashboardSchemaList(QWidget):
             else:
                 self._selected_key = None
             self._refresh_selection_styles()
+            self._sync_visible_rows()
         self._layout.activate()
         self.updateGeometry()
         self._notify_height_changed()
@@ -890,6 +1081,8 @@ class DashboardSchemaList(QWidget):
         self._action_refresh_timer.start()
 
     def _clear_rows(self):
+        self._live_indices.clear()
+        self._spacer_height = None
         self._expand_animation.stop()
         self._expansion_starts.clear()
         for _card, action_host in self._row_widgets.values():
@@ -913,13 +1106,18 @@ class DashboardSchemaList(QWidget):
         self._placeholder = placeholder
 
     def refresh(self):
-        self.set_data(self._data)
+        self.set_data(self._data, force=True)
 
     def toggle_expanded(self, index):
         if not (0 <= index < len(self._data)):
             return
-        if self._row_widgets.get(index, (None, None))[1] is None:
-            return
+        card = self._materialize(index)
+        _, actions = self._row_widgets[index]
+        if actions is None:
+            actions = self._make_actions(card, index)
+            if actions is None:
+                return
+            self._row_widgets[index] = (card, actions)
         self._expand_animation.stop()
         self._expanded_index = None if self._expanded_index == index else index
         self._expansion_starts = {}
@@ -1018,6 +1216,8 @@ class DashboardSchemaList(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self._virtual and not self._syncing_rows:
+            QTimer.singleShot(0, self, self._sync_visible_rows)
         width = event.size().width()
         if width == self._last_flow_width:
             return
@@ -1038,7 +1238,7 @@ class DashboardSchemaList(QWidget):
         if self._height_notify_pending:
             return
         self._height_notify_pending = True
-        QTimer.singleShot(0, self._apply_height_notify)
+        QTimer.singleShot(0, self, self._apply_height_notify)
 
     def _apply_height_notify(self):
         self._height_notify_pending = False

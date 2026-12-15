@@ -66,6 +66,7 @@ class DashboardDataPage(DashboardPage):
     """数据页：使用统计与档案管理"""
 
     SIDEBAR_GROUP_LABEL = "数据"
+    SEARCH_DIRECTORY = "data"
     BACKUP_TYPES = (
         ("config", "配置"),
         ("custom", "自定义数据"),
@@ -88,14 +89,13 @@ class DashboardDataPage(DashboardPage):
         },
     )
 
-    def __init__(self, dashboard):
+    def __init__(self, dashboard, *, initial_category=None):
         self._backup_type = "config"
         self._backup_type_combo = None
         self._backup_list = None
-        super().__init__(dashboard)
+        super().__init__(dashboard, initial_category=initial_category)
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
-        self._select_category(self.category_stack.currentIndex(), record=False)
 
     def _backup_type_label(self):
         return dict(self.BACKUP_TYPES)[self._backup_type]
@@ -135,7 +135,6 @@ class DashboardDataPage(DashboardPage):
         self._backup_type_combo = components["backup_type"]
         self._configure_backup_combo(self._scale)
         self._backup_type_combo.currentIndexChanged.connect(self._on_backup_type_changed)
-        self._refresh_backups()
         return page
 
     def _export_backup(self, record, index):
@@ -416,7 +415,7 @@ class DashboardDataPage(DashboardPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if index == 1:
+        if index == 1 and self.dashboard._active_page is self:
             self._refresh_backups()
 
     def _configure_backup_combo(self, scale):
@@ -429,7 +428,8 @@ class DashboardDataPage(DashboardPage):
         )
 
     def apply_scale(self, scale):
+        changed = self._scale != scale
         super().apply_scale(scale)
         self._configure_backup_combo(scale)
-        if self._backup_list is not None:
+        if changed and self._backup_list is not None:
             self._backup_list.refresh()

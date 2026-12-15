@@ -83,14 +83,15 @@ class DashboardAppPage(DashboardPage):
     REQUEST_TIMEOUT = 15
     MAX_RELEASE_NOTES = 2000
 
-    def __init__(self, dashboard):
+    def __init__(self, dashboard, *, initial_category=None):
         self._updating = False
         self._releases_loaded = False
         self._releases = []
         self._stable_host = None
         self._prerelease_host = None
         self._status_label = None
-        super().__init__(dashboard)
+        self._components_page = None
+        super().__init__(dashboard, initial_category=initial_category)
         self._signals = DashboardAppSignals(self)
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
@@ -976,6 +977,8 @@ class DashboardAppPage(DashboardPage):
 
     def apply_scale(self, scale):
         super().apply_scale(scale)
+        if self._stable_host is None:
+            return
         if self._releases_loaded:
             self._render_release(
                 self._stable_host, self._latest_release(prerelease=False), False

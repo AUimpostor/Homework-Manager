@@ -17,6 +17,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
 import re
 
 from PySide6.QtCore import QEasingCurve, QPoint, Qt
@@ -47,7 +48,7 @@ BUILTIN_PAGE_ROUTES = {
 @dataclass(frozen=True)
 class DashboardPageRegistration:
     id: str
-    factory: type
+    factory: type | str
     title: str
     description: str
     glyph: str
@@ -56,6 +57,12 @@ class DashboardPageRegistration:
     lazy_search: tuple = ()
     legacy_attribute: str | None = None
     home_card: bool = True
+
+    def page_class(self):
+        if isinstance(self.factory, str):
+            module, name = self.factory.split(".")
+            return getattr(import_module(f"dashboard.pages.{module}"), name)
+        return self.factory
 
     def search_entries(self):
         if self.lazy_search:
@@ -70,7 +77,7 @@ class DashboardPageRegistration:
             "description": category["content"],
             "glyph": category["glyph"],
             "target": (self.id, category["id"], None),
-        } for category in self.factory.CATEGORY_DEFINITIONS]
+        } for category in self.page_class().CATEGORY_DEFINITIONS]
 
 
 class DashboardNavigation:
@@ -97,14 +104,21 @@ class DashboardNavigation:
         self._build_home_page()
         self._apply_scale(self._scale)
 
-    def _ensure_page(self, page_id):
+    def _ensure_page(self, page_id, category=None):
         """首次进入时构建页面，避免拖慢窗口启动"""
         registration = self._page_registry[page_id]
         page = self._page_instances.get(page_id)
         if page is not None:
             return page
-        page = registration.factory(self)
+        factory = registration.page_class()
+        if isinstance(registration.factory, str):
+            page = factory(self, initial_category=category)
+        else:
+            page = factory(self)
         self._page_stack.addWidget(page)
+        # Reparenting a styled QFrame may reset its contents margins.
+        if hasattr(page, "_apply_category_margins"):
+            page._apply_category_margins()
         self._page_instances[page_id] = page
         if registration.legacy_attribute is not None:
             setattr(self, registration.legacy_attribute, page)
@@ -114,7 +128,6 @@ class DashboardNavigation:
         if page.layout() is not None:
             page.layout().activate()
         page.apply_sidebar_width(self._stack.width())
-        page.grab()
         self._global_search.register_source(page.search)
         self._resize_search()
         return page
@@ -137,7 +150,14 @@ class DashboardNavigation:
         if page is None:
             return
         self._assignment_page = None
-        self._global_search.unregister_source(page.search)
+        # Pages share the search field, but each owns separate navigation slots.
+        sidebar = self._shared_sidebar
+        nav = page.category_nav_scroll
+        sidebar._button_slide_slots[:] = [
+            slot for slot in sidebar._button_slide_slots if not nav.isAncestorOf(slot)
+        ]
+        sidebar.category_nav_stack.removeWidget(nav)
+        nav.deleteLater()
         self._page_stack.removeWidget(page)
         page.deleteLater()
 
@@ -183,7 +203,7 @@ class DashboardNavigation:
             self._show_home()
             return
         page_id, category = target
-        page = self._ensure_page(page_id)
+        page = self._ensure_page(page_id, category)
         self._select_registered_category(page, category)
         if self._active_page is not page:
             self._switch_page(
@@ -247,7 +267,7 @@ class DashboardNavigation:
         self._lazy_build_pending = True
         self._remember_view()
         self._apply_shared_sidebar_width()
-        page_factory = self._page_registry[page_id].factory
+        page_factory = self._page_registry[page_id].page_class()
         self._shared_sidebar.group_label.setText(
             page_factory.SIDEBAR_GROUP_LABEL
         )
@@ -262,7 +282,7 @@ class DashboardNavigation:
                 return
             page = None
             try:
-                page = self._ensure_page(page_id)
+                page = self._ensure_page(page_id, category)
                 self._select_registered_category(page, category, row)
             finally:
                 self._lazy_build_pending = False
@@ -280,8 +300,10 @@ class DashboardNavigation:
 
     @staticmethod
     def _refresh_data_page(page):
-        page.refresh_category(0)
-        page._refresh_backups()
+        if page.category_stack.currentIndex() == 1:
+            page._refresh_backups()
+        else:
+            page.refresh_category(0)
 
     def _prepare_registered_page(self, page_id, page):
         page.apply_sidebar_width(self._stack.width())
@@ -289,6 +311,8 @@ class DashboardNavigation:
         prepare = self._page_registry[page_id].prepare
         if prepare is not None:
             prepare(page)
+        if getattr(page, "_pending_search_row", None) is not None:
+            page._scroll_to_search_row()
         self._title_bar._title.setText("仪表盘")
         self._sync_settings_titlebar()
 

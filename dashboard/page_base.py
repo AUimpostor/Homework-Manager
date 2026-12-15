@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.builtin_pages import category_search_items
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.theme import theme_stylesheet
 from dashboard.constants import (
@@ -62,9 +63,13 @@ from dashboard.page_renderer import DashboardComponents
 class DashboardPage(QWidget):
     """Shared layout and controls for dashboard pages."""
 
-    def __init__(self, dashboard):
+    def __init__(self, dashboard, *, initial_category=None):
         super().__init__(dashboard)
         self.dashboard = dashboard
+        self._initial_category = next((
+            i for i, spec in enumerate(self.CATEGORY_DEFINITIONS)
+            if initial_category in (i, spec["id"])
+        ), 0)
         self._scale = max(
             MIN_UI_SCALE,
             min(MAX_UI_SCALE, getattr(dashboard, "_scale", 1.0)),
@@ -97,7 +102,22 @@ class DashboardPage(QWidget):
         self._footer_layout = right_layout
         self._build_footer(right_layout)
         layout.addWidget(right, 1)
-        self._select_category(0)
+        self._select_category(self._initial_category, record=False)
+
+    def _ensure_category(self, index):
+        title, description, page = self._categories[index]
+        if page is not None:
+            return page
+        self._current_category_index = index
+        self._current_category_glyph = self._category_glyphs[index]
+        definition = self.CATEGORY_DEFINITIONS[index]
+        page = getattr(self, definition["builder"])()
+        placeholder = self.category_stack.widget(index)
+        self.category_stack.insertWidget(index, page)
+        self.category_stack.removeWidget(placeholder)
+        placeholder.deleteLater()
+        self._categories[index] = (title, description, page)
+        return page
 
     def _build_footer(self, layout):
         """Add page-specific footer widgets when needed."""
@@ -210,6 +230,18 @@ class DashboardPage(QWidget):
             }
             for index, (title, description, _page) in enumerate(self._categories)
         ]
+        directory = getattr(self, "SEARCH_DIRECTORY", None)
+        if directory:
+            for index, category in enumerate(self.CATEGORY_DEFINITIONS):
+                filename = f'{directory}/{category["id"]}.json'
+                for row, (title, note) in enumerate(category_search_items(filename)):
+                    entries.append({
+                        "title": title,
+                        "description": f'{category["display_name"]} {note}',
+                        "glyph": self._category_glyphs[index],
+                        "target": (None, index, row),
+                    })
+            return entries
         for item in self._search_items:
             category_title = self._categories[item["category_index"]][0]
             entries.append(
@@ -261,7 +293,7 @@ class DashboardPage(QWidget):
             and event.type() == QEvent.Type.LayoutRequest
         ):
             # 长文本框在首轮布局后可能调整高度，滚动范围也需要跟进
-            QTimer.singleShot(0, self._refresh_category_stack_height)
+            QTimer.singleShot(0, self, self._refresh_category_stack_height)
         return super().eventFilter(watched, event)
 
     def _refresh_category_stack_height(self):
@@ -283,6 +315,7 @@ class DashboardPage(QWidget):
             self.category_stack.setFixedHeight(height)
 
     def _select_category(self, index, record=True):
+        self._pending_search_row = None
         current = self.category_stack.currentIndex()
         if (
             record
@@ -290,6 +323,7 @@ class DashboardPage(QWidget):
             and self.dashboard._active_page is self
         ):
             self.dashboard._remember_view()
+        self._ensure_category(index)
         self.category_stack.setCurrentIndex(index)
         self.refresh_category(index)
         self._refresh_category_stack_height()
@@ -477,7 +511,23 @@ class DashboardPage(QWidget):
 
     def show_search_result(self, index, row=None):
         self._select_category(index, record=False)
+        if isinstance(row, int):
+            rows = [item["row"] for item in self._search_items
+                    if item["category_index"] == index]
+            row = rows[row] if 0 <= row < len(rows) else None
         if row is not None:
+            self._pending_search_row = row
+            self._scroll_to_search_row()
+            # A newly built category can still be hidden or awaiting layout.
+            QTimer.singleShot(0, self, self._finish_search_scroll)
+
+    def _finish_search_scroll(self):
+        self._scroll_to_search_row()
+        self._pending_search_row = None
+
+    def _scroll_to_search_row(self):
+        row = self._pending_search_row
+        if row is not None and self.isVisible():
             self.category_stack.layout().activate()
             self.category_scroll.ensureWidgetVisible(
                 row, 0, max(40, round(80 * self._scale))
@@ -515,21 +565,22 @@ class DashboardPage(QWidget):
         self._set_expanded_sidebar_button_widths()
         self._sync_selection_bar()
 
+    @staticmethod
+    def _scale_control(control, scale):
+        if isinstance(control, (SettingsComboBox, SettingsLineEdit)):
+            control.setFixedWidth(round(260 * scale))
+        if isinstance(control, SettingsLineEdit):
+            control.set_border_width(control.BORDER_WIDTH * scale)
+        elif isinstance(control, (SettingsComboBox, SettingsColorButton, NumberSlider, SettingsSwitch)):
+            control.apply_scale(scale)
+
     def apply_scale(self, scale):
         self._scale = scale
         self.apply_sidebar_width(self.dashboard._stack.width())
         for card_list in self.findChildren(DashboardSchemaList):
             card_list.apply_scale(scale)
-        combo_width = round(260 * scale)
         for control in self._controls.values():
-            if isinstance(control, SettingsComboBox):
-                control.setFixedWidth(combo_width)
-                control.apply_scale(scale)
-            elif isinstance(control, SettingsLineEdit):
-                control.setFixedWidth(round(260 * scale))
-                control.set_border_width(control.BORDER_WIDTH * scale)
-            elif isinstance(control, SettingsColorButton):
-                control.apply_scale(scale)
+            self._scale_control(control, scale)
         self._scale_footer(scale)
         for button in self._additional_footer_buttons:
             button.apply_scale(scale)
@@ -550,12 +601,6 @@ class DashboardPage(QWidget):
             round(14 * scale),
         )
         self.category_header.layout().setSpacing(round(8 * scale))
-        self.category_stack.setContentsMargins(
-            round(24 * scale),
-            round(4 * scale),
-            round(30 * scale),
-            round(22 * scale),
-        )
         icon_size = max(14, round(22 * scale))
         search_size = max(10, round(16 * scale))
         card_description_size = max(9, round(14 * scale))
@@ -569,9 +614,6 @@ class DashboardPage(QWidget):
         row_padding = round(12 * scale)
         for row_layout in self._row_layouts:
             row_layout.setContentsMargins(0, row_padding, 0, row_padding)
-        for control in self._controls.values():
-            if isinstance(control, (NumberSlider, SettingsSwitch)):
-                control.apply_scale(scale)
         self.category_stack.setStyleSheet(theme_stylesheet(
             f"""
             QStackedWidget#settingsCategoryStack {{
@@ -669,9 +711,15 @@ class DashboardPage(QWidget):
             }}
             """
         ))
-        # scale 改变后 margins / 字号都变了，等事件循环空闲后 layout 重算完
-        # 再按新的 sizeHint 锁定 category_stack 高度
-        QTimer.singleShot(0, self._refresh_category_stack_height)
+        self._apply_category_margins()
+        QTimer.singleShot(0, self, self._refresh_category_stack_height)
+
+    def _apply_category_margins(self):
+        scale = self._scale
+        self.category_stack.setContentsMargins(
+            round(24 * scale), round(4 * scale),
+            round(30 * scale), round(22 * scale),
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

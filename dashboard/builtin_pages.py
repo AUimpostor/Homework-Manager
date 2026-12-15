@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+from functools import lru_cache
 import json
 import sys
 
@@ -42,12 +43,29 @@ def _load_builtin_home_cards():
     return [_load_builtin_document(name) for name in names]
 
 
+@lru_cache(maxsize=128)
+def _page_template(location):
+    # Only cache unbound built-in documents. resolve() copies every container.
+    return _load_builtin_document(location)
+
+
+@lru_cache(maxsize=32)
+def category_search_items(filename):
+    document = _page_template(f"components/pages/{filename}")
+    return tuple(
+        (item.get("label", ""), item.get("note", ""))
+        for entry in document["entries"]
+        for item in (entry, *entry.get("children", ()))
+        if item.get("type") == "item"
+    )
+
+
 def _load_dashboard_entries(filename, bindings=None):
     if bindings is None:
         bindings = {}
     path = DASHBOARD_PAGE_DIR / filename
     location = f"components/popups/{filename[6:]}" if filename.startswith("popup/") else f"components/pages/{filename}"
-    document = _load_builtin_document(location)
+    document = _page_template(location)
     entries = document.get("entries")
     if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
         raise ValueError(f"{path.name}：entries 必须是对象列表")

@@ -71,10 +71,12 @@ class DashboardAssignmentPage(DashboardPage):
 
     SIDEBAR_GROUP_LABEL = "编辑"
 
-    def __init__(self, dashboard):
+    def __init__(self, dashboard, *, initial_category=None):
         self.assignments = self._load_assignments()
         self._assignment_lists = {}
-        self._assignment_cards_scale = 1.0
+        self._recent_subjects = []
+        self._subject_view_state = {}
+        self._assignment_cards_scale = dashboard._scale
         self._assignment_subjects = list(DEFAULT_SUBJECTS)
         for subject in self.assignments:
             if subject not in self._assignment_subjects:
@@ -100,7 +102,7 @@ class DashboardAssignmentPage(DashboardPage):
                 for subject in self._assignment_subjects
             ),
         )
-        super().__init__(dashboard)
+        super().__init__(dashboard, initial_category=initial_category)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self.search.setPlaceholderText("查找项目和功能")
         self.status = MarkdownLabel("更改会立即保存", self)
@@ -142,6 +144,25 @@ class DashboardAssignmentPage(DashboardPage):
                         raise ValueError("作业项必须是非空字符串")
                 assignments[subject] = normalized
         return assignments
+
+    def _select_category(self, index, record=True):
+        super()._select_category(index, record)
+        if not index:
+            return
+        if index in self._recent_subjects:
+            self._recent_subjects.remove(index)
+        self._recent_subjects.append(index)
+        # The overview retains every subject. Bound duplicate, inactive views.
+        if len(self._recent_subjects) > 3:
+            expired = self._recent_subjects.pop(0)
+            subject = self._assignment_subjects[expired - 1]
+            view = self._assignment_lists.pop((expired, subject))
+            self._subject_view_state[subject] = view.view_state()
+            title, description, old = self._categories[expired]
+            self.category_stack.insertWidget(expired, QWidget())
+            self.category_stack.removeWidget(old)
+            self._categories[expired] = (title, description, None)
+            old.deleteLater()
 
     def _build_assignment_category(self):
         index = self._current_category_index
@@ -211,8 +232,10 @@ class DashboardAssignmentPage(DashboardPage):
                 "label": ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
             })
         components = DashboardComponents()
-        build_page_content(layout, entries, components=components)
+        build_page_content(layout, entries, self, components=components)
         assignment_list = components["assignments"]
+        if category_index and subject in self._subject_view_state:
+            assignment_list.restore_view_state(self._subject_view_state.pop(subject))
         self._assignment_lists[(category_index, subject)] = assignment_list
 
     def _assignment_card_data(self, subject):

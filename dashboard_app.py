@@ -21,8 +21,6 @@ from dashboard.archives import export_uaf_pdf
 from dashboard.bootstrap import main
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.navigation import DashboardPageRegistration
-from dashboard.pages.app import DashboardAppPage
-from dashboard.pages.settings import DashboardSettingsPage
 from dashboard.resources import DASHBOARD_PAGE_DIR
 from dashboard.widgets.inputs import (
     LongTextEdit,
@@ -32,6 +30,16 @@ from dashboard.widgets.inputs import (
     SettingsSwitch,
 )
 from dashboard.window import Dashboard
+
+
+def __getattr__(name):
+    if name == "DashboardAppPage":
+        from dashboard.pages.app import DashboardAppPage
+        return DashboardAppPage
+    if name == "DashboardSettingsPage":
+        from dashboard.pages.settings import DashboardSettingsPage
+        return DashboardSettingsPage
+    raise AttributeError(name)
 
 
 if __name__ == "__main__":

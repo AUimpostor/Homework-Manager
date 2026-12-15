@@ -122,7 +122,8 @@ class SettingsComboBox(QComboBox):
         self.setFont(font)
         self.setFixedHeight(max(28, round(36 * scale)))
         self.view().setFont(font)
-        self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
+        if not isinstance(self.view().itemDelegate(), TouchComboBoxItemDelegate):
+            self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
         self.view().setStyleSheet(theme_stylesheet(
             f"""
             QAbstractItemView {{
