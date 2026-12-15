@@ -67,14 +67,14 @@ class DashboardAppPage(DashboardPage):
         },
         {
             "display_name": "更新",
-            "content": "检查正式版本和预发布版本",
+            "content": "检查版本更新",
             "glyph": "\uE896",
             "id": "update",
             "builder": "_build_update_category",
         },
         {
             "display_name": "组件",
-            "content": "查看内置组件和管理第三方组件包",
+            "content": "管理 Homework Manager 组件",
             "glyph": "\uE74C",
             "id": "components",
             "builder": "_build_components_category",

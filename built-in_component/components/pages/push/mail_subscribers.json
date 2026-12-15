@@ -66,8 +66,7 @@
     },
     {
       "type": "title",
-      "label": "发件",
-      "note": "配置 SMTP 发件服务"
+      "label": "发件"
     },
     {
       "type": "actions",

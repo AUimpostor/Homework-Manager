@@ -811,7 +811,6 @@ class DashboardPushPage(DashboardPage):
         })
         popup = self.dashboard.show_top_level_popup(
             "邮件发件服务",
-            description="配置并检测 SMTP 发件服务",
             entries=entries,
         )
         popup.closed.connect(self._reset_smtp_popup)
@@ -1170,7 +1169,6 @@ class DashboardPushPage(DashboardPage):
             return
         self.dashboard.show_top_level_popup(
             "钉钉消息预览",
-            description="以下为钉钉消息的 Markdown 原文",
             entries=_load_dashboard_entries("popup/push/dingtalk_preview.json", {
                 "text": text or '（消息为空）',
                 "close_popup_page": self.dashboard.close_popup_page,

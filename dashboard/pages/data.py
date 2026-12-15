@@ -81,7 +81,7 @@ class DashboardDataPage(DashboardPage):
         },
         {
             "display_name": "档案",
-            "content": "创建、导入、应用或删除档案",
+            "content": "管理档案",
             "glyph": "\uE777",
             "id": "backup",
             "builder": "_build_backup_category",

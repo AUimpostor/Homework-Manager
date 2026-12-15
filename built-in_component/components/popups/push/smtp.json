@@ -3,7 +3,7 @@
     {
       "type": "title",
       "label": "发件服务器",
-      "note": "填写发件服务器和账户，并检查连接状态",
+      "note": "从哪里发出邮件推送",
       "children": [
         {
           "type": "item",
