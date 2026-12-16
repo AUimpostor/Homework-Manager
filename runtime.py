@@ -35,6 +35,7 @@ CONFIG_RELOAD_EVENTS = {
     "display": "Local\\displayconfigReload",
 }
 SHUTDOWN_EVENTS = {
+    "component_lifecycle": "Local\\HomeworkManagerComponentLifecycleShutdown",
     "display": "Local\\displayShutdown",
     "fluent_dashboard": "Local\\fluentDashboardShutdown",
     "assignment_preview": "Local\\previewShutdown",

@@ -87,7 +87,7 @@ from appIdentity import (
 )
 from appInfo import APP_VERSION
 from assignment_schedule import schedule_is_active
-from dashboard.components.packages import available_tray_items
+from dashboard.components.packages import available_tray_items, builtin_enabled, lifecycle_actions, log_lifecycle
 
 
 APPLICATION_DIR = (
@@ -109,6 +109,7 @@ MAIN_MUTEX_NAME = "Local\\HomeworkManagerMainInstance"
 STORAGE_FILE = DATA_DIR / "storage.json"
 STORAGE_WRITE_INTERVAL_SECONDS = 15 * 60
 COMPONENT_PROCESSES = []
+WORKER_SESSION = uuid.uuid4().hex
 
 # 启动画面与仪表盘保持一致：底色、标题、图片落盘位置与缩放基准。
 SPLASH_BACKGROUND = "#315E7D"
@@ -243,6 +244,8 @@ def python_executable():
 
 
 def launch_component(component, extra_args=()):
+    if component == "assignment_preview" and not builtin_enabled(load_config(CONFIG_FILE), "hwm_preview"):
+        return None
     if getattr(sys, "frozen", False):
         command = [sys.executable] if component == "main" else [
             sys.executable, "--component", component
@@ -259,8 +262,11 @@ def launch_component(component, extra_args=()):
     command = list(command) + list(extra_args)
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    environment = None
+    if component == "fluent_dashboard" or extra_args[:1] == ("--component-lifecycle",):
+        environment = dict(os.environ, HWM_WORKER_SESSION=WORKER_SESSION)
     process = subprocess.Popen(
-        command, cwd=str(APPLICATION_DIR), creationflags=creation_flags
+        command, cwd=str(APPLICATION_DIR), creationflags=creation_flags, env=environment
     )
     if component == "fluent_dashboard":
         allow_foreground_window(process.pid)
@@ -463,6 +469,10 @@ def _run_splash_window(spec, image_path, splash_event, process):
 
 def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
+    if page in ("assignment", "hwm:data/backup"):
+        key = "hwm_assignment" if page == "assignment" else "hwm_data"
+        if not builtin_enabled(load_config(CONFIG_FILE), key):
+            page = None
     if component_running("fluent_dashboard"):
         activate_window("Homework Manager 仪表盘", raise_on_denied=True)
         if page in ("assignment", "hwm:data/backup"):
@@ -602,6 +612,13 @@ def load_open_action():
 
 
 def show_school_class_prompt(force_show=False):
+    if CONFIG_FILE.is_file():
+        saved_config = load_config(CONFIG_FILE)
+        if all(
+            isinstance(saved_config.get(key), str) and saved_config[key].strip()
+            for key in ("school", "class")
+        ):
+            return True, False
     config_file = CONFIG_FILE if CONFIG_FILE.is_file() else RESOURCE_DIR / "config.json"
     config = load_config(config_file)
     if is_app_registered() and not force_show:
@@ -767,7 +784,32 @@ def create_tray_image():
     return image
 
 
-def shutdown_components():
+def launch_lifecycle_host(group):
+    def report(*fields):
+        log_lifecycle(APPLICATION_DIR, *fields)
+    try:
+        if next(lifecycle_actions(APPLICATION_DIR, group, report), None):
+            return launch_component("main", ("--component-lifecycle", str(os.getpid()), group))
+    except Exception as error:
+        report("-", group, "-", type(error).__name__)
+    return None
+
+
+def shutdown_components(host=None):
+    if host is None or host.poll() is not None:
+        host = launch_lifecycle_host("shutdown_items")
+    if host is not None:
+        # A cold Qt host may still be initializing its named event.
+        deadline = time.monotonic() + 13
+        while host.poll() is None:
+            request_shutdown("component_lifecycle")
+            try:
+                host.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    log_lifecycle(APPLICATION_DIR, "-", "shutdown_items", "-", "host_timeout")
+                    host.kill()
+                    break
     for component in (
         "fluent_dashboard",
         "assignment_preview", "display"
@@ -781,7 +823,9 @@ _SCHEDULE_SERVICE_STOP = None
 
 def scheduled_push_enabled():
     try:
-        return bool(load_settings(RESOURCE_DIR).get("schedule_enabled"))
+        return builtin_enabled(load_config(CONFIG_FILE), "hwm_push") and bool(
+            load_settings(RESOURCE_DIR).get("schedule_enabled")
+        )
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return False
 
@@ -902,6 +946,9 @@ def main():
     threading.Thread(target=housekeeping_loop, daemon=True).start()
     apply_scheduled_push_service()
 
+    lifecycle_host = launch_lifecycle_host("startup_items")
+    stopping = threading.Lock()
+
     def open_dashboard(_icon=None, _item=None):
         open_dashboard_window()
 
@@ -919,10 +966,12 @@ def main():
             open_dashboard()
 
     def stop_hwm(icon, restart=False):
+        if not stopping.acquire(blocking=False):
+            return
         if restart:
             start_restart_helper()
         stop_scheduled_push_service()
-        shutdown_components()
+        shutdown_components(lifecycle_host)
         try:
             write_storage_timestamp()
         except OSError:
@@ -997,7 +1046,15 @@ def main():
             APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
             DATA_DIR / "component_permissions.json",
         )
-        order, visible = normalize_tray_menu_preferences(load_config(CONFIG_FILE), components)
+        config = load_config(CONFIG_FILE)
+        order, visible = normalize_tray_menu_preferences(config, components)
+        defaults = default_menu_actions.copy()
+        if not builtin_enabled(config, "hwm_assignment"):
+            order = [key for key in order if key != "assignment_edit"]
+            if defaults["assignment_edit"]:
+                defaults["fluent_dashboard"] = True
+        if not builtin_enabled(config, "hwm_preview"):
+            order = [key for key in order if key != "assignment_preview"]
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
         def component_handler(package_id, item_id):
@@ -1010,7 +1067,7 @@ def main():
         signature = tuple((key, labels[key], key in visible) for key in order)
         menu = pystray.Menu(*[
             pystray.MenuItem(labels[key], handlers[key],
-                             default=default_menu_actions.get(key, False),
+                             default=defaults.get(key, False),
                              visible=key in visible)
             for key in order
         ])
@@ -1061,6 +1118,12 @@ def main():
 
 
 def run_entry_point():
+    if len(sys.argv) == 4 and sys.argv[1] == "--component-lifecycle":
+        if sys.argv[3] not in ("startup_items", "shutdown_items") or not os.environ.get("HWM_WORKER_SESSION"):
+            return
+        from dashboard.components.lifecycle import run_host
+        run_host(APPLICATION_DIR, int(sys.argv[2]), sys.argv[3] == "shutdown_items", wait_for_process_exit)
+        return
     archive_actions = {APP_ID.lower() + ":archive-open": "open", APP_ID.lower() + ":archive-ack": "ack", APP_ID.lower() + ":archive-restart": "restart", APP_ID.lower() + ":archive-later": "later"}
     for argument in sys.argv[1:]:
         action = argument.lower().rstrip("/")

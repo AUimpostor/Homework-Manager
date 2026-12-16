@@ -127,6 +127,7 @@ def ensure_backup_layout(application_dir):
 
 
 DEFAULT_CONFIG = {
+    "builtin_components": {},
     "title_width_permill": 55,
     "title_length_permill": 55,
     "title_font_size": 24,

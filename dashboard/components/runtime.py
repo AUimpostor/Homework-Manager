@@ -19,6 +19,8 @@
 
 import json
 import base64
+import hashlib
+import hmac
 import locale
 import stat
 import os
@@ -30,21 +32,40 @@ import time
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal, QLockFile
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 
 
 _OUTPUT_LIMIT = 64 * 1024
+_SESSION = os.environ.pop("HWM_WORKER_SESSION", "")
+
+
+def _peer_packet(name, message):
+    data = json.dumps(message, ensure_ascii=False).encode("utf-8")
+    signature = hmac.digest(_SESSION.encode(), name.encode() + data, "sha256")
+    return signature.hex().encode() + b" " + data + b"\n"
+
+
+def _peer_message(name, line):
+    signature, _, data = line.rstrip(b"\n").partition(b" ")
+    expected = hmac.digest(_SESSION.encode(), name.encode() + data, "sha256")
+    if not hmac.compare_digest(signature, expected.hex().encode()):
+        raise ValueError("组件运行时连接校验失败")
+    return json.loads(data)
 
 
 class ComponentRuntimeManager(QObject):
+    completed = Signal(str, bool)
+
     def __init__(self, dashboard, component_directory):
         super().__init__(dashboard)
         self.dashboard = dashboard
         self.component_directory = Path(component_directory)
         self._processes = {}
         self._workers = {}
+        self._peers = {}
 
     @staticmethod
     def open_target(target):
@@ -61,7 +82,7 @@ class ComponentRuntimeManager(QObject):
         if not QDesktopServices.openUrl(url):
             raise OSError("系统无法打开组件指定的目标")
 
-    def run_action(self, package, action, data_store):
+    def run_action(self, package, action, data_store, *, request_id=None):
         if action["type"] == "open_web":
             url = QUrl(action["target"])
             if not url.isValid() or url.scheme().lower() not in {"http", "https"} or not url.host():
@@ -79,19 +100,17 @@ class ComponentRuntimeManager(QObject):
                 if not target.is_dir():
                     raise ValueError("目录不存在")
                 arguments = [str(target.resolve())]
-            self._start_process(package.id, "explorer.exe", arguments,
+            return self._start_process(package.id, "explorer.exe", arguments,
                                 QProcessEnvironment.systemEnvironment(), None,
                                 worker=False, data_store=data_store, package=package,
                                 permission="open_location")
-            return
         if action["type"] == "open_file" and Path(action["target"]).suffix.lower() not in {".exe", ".com"}:
             target = Path(action["target"])
             if not target.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve()))):
                 raise OSError("系统无法打开文件")
             return
         if action["type"] == "worker":
-            self._invoke_worker(package, action, data_store)
-            return
+            return self._invoke_worker(package, action, data_store, request_id)
 
         state = data_store.read()
         temp_dir = (
@@ -138,7 +157,7 @@ class ComponentRuntimeManager(QObject):
                 native_arguments=native_arguments,
             )
             native_arguments = None
-        self._start_process(
+        return self._start_process(
             package.id, program, arguments, env, temp_dir,
             worker=False, data_store=data_store, package=package,
             permission=action["type"], admin=action.get("admin", False),
@@ -219,9 +238,95 @@ class ComponentRuntimeManager(QObject):
                     output.write(source.read(8 * 1024 * 1024 + 1))
         return target
 
-    def _invoke_worker(self, package, action, data_store):
+    def _share_worker(self, package, process, lock, name):
+        # Both hosts belong to the same launch session. Only the owner may
+        # start a process. Its peer can invoke this existing worker only.
+        server = QLocalServer(self)
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        state = self._processes[process]
+        state["server"] = server
+        state["lock"] = lock
+        state["clients"] = set()
+
+        def receive(client):
+            if client.bytesAvailable() > 512 * 1024:
+                client.abort()
+                return
+            while client.canReadLine() and process in self._processes:
+                try:
+                    request = _peer_message(name, bytes(client.readLine()))
+                    token = request.get("request_id")
+                    if token is not None and (not isinstance(token, str) or len(token) != 32):
+                        raise ValueError
+                    action = request["action"]
+                    if action["type"] != "worker" or not isinstance(action["action"], str):
+                        raise ValueError
+                    self._write_worker(process, package, action, state["store"], token)
+                    state["clients"].add(client)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    client.abort()
+                    return
+
+        def accept():
+            while server.hasPendingConnections():
+                client = server.nextPendingConnection()
+                client.setReadBufferSize(512 * 1024 + 1)
+                client.disconnected.connect(lambda c=client: state["clients"].discard(c))
+                client.disconnected.connect(client.deleteLater)
+                client.readyRead.connect(lambda c=client: receive(c))
+                receive(client)
+
+        server.newConnection.connect(accept)
+        if not server.listen(name):
+            process.kill()
+            raise OSError("无法共享组件运行时")
+
+    def _forward_worker(self, package, action, store, token, name):
+        if name not in self._peers:
+            socket = QLocalSocket(self)
+            socket.connectToServer(name)
+            if not socket.waitForConnected(500):
+                socket.deleteLater()
+                raise OSError("组件运行时连接失败")
+            state = {"package": package, "store": store, "requests": set()}
+            self._peers[name] = (socket, state)
+
+            def read():
+                try:
+                    while socket.canReadLine():
+                        message = _peer_message(name, bytes(socket.readLine()))
+                        if message.get("type") == "data_changed":
+                            self._refresh_data(package)
+                        else:
+                            self._handle_worker_message(state, message)
+                except (ValueError, AttributeError):
+                    socket.abort()
+
+            def disconnected():
+                self._peers.pop(name, None)
+                for pending in state["requests"]:
+                    self.completed.emit(pending, False)
+                socket.deleteLater()
+
+            socket.readyRead.connect(read)
+            socket.disconnected.connect(disconnected)
+        socket, state = self._peers[name]
+        if token:
+            state["requests"].add(token)
+        socket.write(_peer_packet(name, {"action": action, "request_id": token}))
+        return socket
+
+    def _invoke_worker(self, package, action, data_store, request_id):
         process = self._workers.get(package.id)
         if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            lock = None
+            if _SESSION and any(item["run"]["type"] == "worker"
+                                for item in package.startup_items + package.shutdown_items):
+                name = "hwm-" + hashlib.sha256(f"{_SESSION}-{package.id}".encode()).hexdigest()
+                lock = QLockFile(str(Path(tempfile.gettempdir()) / (name + ".lock")))
+                lock.setStaleLockTime(0)
+                if not lock.tryLock(0):
+                    return self._forward_worker(package, action, data_store, request_id, name)
             state = data_store.read()
             temp_dir = tempfile.TemporaryDirectory(prefix="hwm-component-worker-")
             args = self._resolve_arguments(
@@ -238,6 +343,12 @@ class ComponentRuntimeManager(QObject):
                 permission="worker",
             )
             self._workers[package.id] = process
+            if lock is not None:
+                self._share_worker(package, process, lock, name)
+        self._write_worker(process, package, action, data_store, request_id)
+        return process
+
+    def _write_worker(self, process, package, action, data_store, request_id):
         payload = {
             "type": "invoke",
             "action": action["action"],
@@ -247,6 +358,9 @@ class ComponentRuntimeManager(QObject):
             ),
             "data": data_store.read(),
         }
+        if request_id:
+            payload["request_id"] = request_id
+            self._processes[process].setdefault("requests", set()).add(request_id)
         process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
     def _start_process(self, package_id, program, arguments, environment,
@@ -282,7 +396,12 @@ class ComponentRuntimeManager(QObject):
             lambda code, status, current=process:
                 self._process_finished(current, code, status)
         )
+        state["starting"] = True
         process.start()
+        state["starting"] = False
+        # On Windows FailedToStart can be emitted before start() returns.
+        if process not in self._processes:
+            raise OSError("组件程序无法启动")
         return process
 
     def _read_stderr(self, process):
@@ -319,11 +438,28 @@ class ComponentRuntimeManager(QObject):
                 continue
             self._handle_worker_message(state, message)
 
+    def _refresh_data(self, component):
+        for page in getattr(self.dashboard, "_page_instances", {}).values():
+            package = getattr(page, "COMPONENT_PACKAGE", None)
+            refresh = getattr(page, "refresh_component_data", None)
+            if package is not None and package.id == component.id and callable(refresh):
+                refresh()
+
     def _handle_worker_message(self, state, message):
         if not isinstance(message, dict):
             return
         kind = message.get("type")
-        if kind == "message":
+        if state.get("clients") and kind in ("completed", "message", "page", "open_web"):
+            for client in tuple(state["clients"]):
+                client.write(_peer_packet(state["server"].serverName(), message))
+            if kind != "completed" and not hasattr(self.dashboard, "_page_instances"):
+                return
+        if kind == "completed":
+            request_id = message.get("request_id")
+            if isinstance(request_id, str) and request_id in state.get("requests", ()):
+                state["requests"].remove(request_id)
+                self.completed.emit(request_id, message.get("success", True) is True)
+        elif kind == "message":
             title = str(message.get("title", "组件消息"))[:100]
             text = str(message.get("text", ""))[:2000]
             self.dashboard.show_message_popup(title, text)
@@ -333,11 +469,9 @@ class ComponentRuntimeManager(QObject):
             except (OSError, ValueError, TypeError) as error:
                 self.dashboard.show_message_popup("组件数据未保存", str(error))
             else:
-                for page in getattr(self.dashboard, "_page_instances", {}).values():
-                    package = getattr(page, "COMPONENT_PACKAGE", None)
-                    refresh = getattr(page, "refresh_component_data", None)
-                    if package is not None and package.id == state["package"].id and callable(refresh):
-                        refresh()
+                self._refresh_data(state["package"])
+                for client in tuple(state.get("clients", ())):
+                    client.write(_peer_packet(state["server"].serverName(), {"type": "data_changed"}))
         elif kind == "open_web":
             self.dashboard.run_component_action(state["package"], {
                 "type": "open_web", "target": message.get("target", "")
@@ -354,18 +488,26 @@ class ComponentRuntimeManager(QObject):
         state = self._processes.get(process)
         if state is None or error != QProcess.ProcessError.FailedToStart:
             return
-        self.dashboard.show_message_popup(
-            "组件程序无法启动", process.errorString()[:1000]
-        )
+        self._process_finished(process, 1, QProcess.ExitStatus.CrashExit, failed_start=True)
+        if not state["starting"]:
+            self.dashboard.show_message_popup("组件程序无法启动", process.errorString()[:1000])
 
-    def _process_finished(self, process, code, _status):
+    def _process_finished(self, process, code, _status, failed_start=False):
         state = self._processes.pop(process, None)
         if state is None:
             return
         if state["worker"]:
+            if "server" in state:
+                state["server"].close()
+                state["server"].deleteLater()
+                state["lock"].unlock()
+            for request_id in state.get("requests", ()):
+                self.completed.emit(request_id, False)
             package = state["package"]
             if self._workers.get(package.id) is process:
                 self._workers.pop(package.id, None)
+        elif failed_start:
+            pass
         elif code or _status == QProcess.ExitStatus.CrashExit:
             output = bytes(state["output"])
             try:
@@ -384,6 +526,7 @@ class ComponentRuntimeManager(QObject):
         process.deleteLater()
 
     def stop_component(self, package_id):
+        self._disconnect_peers(package_id)
         pending = [
             (process, state) for process, state in tuple(self._processes.items())
             if state["package"].id == package_id
@@ -391,6 +534,8 @@ class ComponentRuntimeManager(QObject):
         self._stop_pending(pending)
 
     def stop_permission(self, package_id, permission):
+        if permission == "worker":
+            self._disconnect_peers(package_id)
         pending = [
             (process, state) for process, state in tuple(self._processes.items())
             if state["package"].id == package_id
@@ -407,7 +552,13 @@ class ComponentRuntimeManager(QObject):
                 process.terminate()
         self._finish_processes(pending)
 
+    def _disconnect_peers(self, package_id=None):
+        for socket, state in tuple(self._peers.values()):
+            if package_id is None or state["package"].id == package_id:
+                socket.abort()
+
     def shutdown(self):
+        self._disconnect_peers()
         pending = list(self._processes.items())
         for process, state in pending:
             if process.state() == QProcess.ProcessState.NotRunning:

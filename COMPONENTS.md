@@ -2,7 +2,34 @@
 
 组件可以是 ZIP 文件，也可以是展开的文件夹，两者都放在应用目录下的 `components` 文件夹。组件包根目录使用 `pack.json`，定义内容放在 `components/` 下，脚本和附加文件放在根目录的 `scripts/` 或 `assets/` 下。文件夹组件不能包含符号链接。旧格式不再受支持。
 
-`pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website` 和 `tray_items`。`details` 会显示在组件详细信息中。
+`pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
+
+## 随 Homework Manager 启动和退出运行
+
+在 ZIP 或文件夹组件的 `pack.json` 中按需声明两个列表。每个列表最多 16 项，每项必须包含组内唯一的 `id`、显示名称 `name` 和普通的 `run` 动作，不支持 `default_enabled`。示例需要在包内提供两个脚本。
+
+```json
+{
+  "id": "sync_demo",
+  "name": "同步示例",
+  "permissions": ["powershell", "cmd", "admin"],
+  "startup_items": [
+    {"id": "prepare", "name": "准备同步目录",
+     "run": {"type": "powershell", "script": "scripts/prepare.ps1", "admin": true}}
+  ],
+  "shutdown_items": [
+    {"id": "save", "name": "保存同步记录",
+     "run": {"type": "cmd", "script": "scripts/save.cmd"}}
+  ]
+}
+```
+
+启用时可逐项授权，默认全部拒绝。未授权也可以启用组件。用户可以在「组件详细信息 → 管理权限」中单独调整启动项、退出项和外部权限。执行时必须同时具备该项授权及对应操作权限。可执行程序、CMD 和 PowerShell 可声明 `admin: true`，还需要声明并获得 `admin` 权限及通过 Windows 的提权确认。拒绝提权不会降级运行。
+
+- 手动启动和随 Windows 启动都会触发启动项。重复打开程序、打开或关闭仪表盘、启用组件均不触发。新授权的启动项从下一次启动生效。
+- 托盘退出和仪表盘退出都按当时的授权执行退出项。重启时先执行退出项，再在新进程中执行启动项。强制结束、崩溃或系统强制关机时无法保证执行。
+- 每个阶段按声明顺序派发，动作可并行完成。退出时各项最多等待 5 秒，整个阶段最多等待 10 秒，系统确认也计入等待时间。请避免让退出动作依赖交互。
+- 后台宿主不会打开仪表盘。组件停用、删除或撤权时会清理相关后台进程。运行结果记录在 `data/logs/component_runtime.log`，不记录参数和脚本输出。
 
 ## 系统托盘选项
 
@@ -122,8 +149,11 @@ Worker 逐行向标准输出返回 JSON 对象，可用的消息类型如下
 {"type":"save_data","values":{"note":"更新后的内容"}}
 {"type":"open_web","target":"https://example.com"}
 {"type":"page","id":"demo:home"}
+{"type":"completed","request_id":"原样返回本次调用的 request_id","success":true}
 ```
 
 `save_data` 只写入该组件清单声明的数据键，`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。每行必须是 UTF-8 JSON，单行上限 64 KiB。
 
-组件停用或删除、仪表盘关闭时，HWM 会向 worker 发送 `{"type":"shutdown"}`，关闭标准输入并等待最多 1.2 秒，然后结束仍在运行的进程。普通外部程序和脚本进程也由 HWM 跟踪和清理。修改文件夹组件后，重新打开仪表盘以重新读取页面定义；运行时脚本和资源按调用时从磁盘读取。
+自动运行的 `invoke` 消息额外包含 `request_id`。完成数据写入后，worker 应逐次返回同一标识的 `completed`，失败时将 `success` 设为 `false`。退出动作没有回执时会等待至超时。后台没有连接仪表盘时，worker 可以保存组件数据，交互消息不会唤起界面。
+
+同一会话的后台宿主和仪表盘复用已运行的自动运行组件 worker。关闭仪表盘时只清理仪表盘持有的进程，后台宿主持有的 worker 可以继续处理退出动作。组件停用、删除或所属宿主关闭时，HWM 会向 worker 发送 `{"type":"shutdown"}`，关闭标准输入并等待最多 1.2 秒，然后结束仍在运行的进程。普通外部程序和脚本进程也由 HWM 跟踪和清理。修改文件夹组件后，重新打开仪表盘以重新读取页面定义；运行时脚本和资源按调用时从磁盘读取。

@@ -30,9 +30,6 @@ APPLICATION_DIR = (
 
 CONFIG_FILE = data_directory(APPLICATION_DIR) / "config.json"
 
-DASHBOARD_BUILTIN_DIR = DASHBOARD_ROOT / "built-in_component"
-
-DASHBOARD_PAGE_DIR = DASHBOARD_BUILTIN_DIR / "components" / "pages"
 
 LICENSE_BUNDLE_DIR = (
     Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "distribution-licenses"

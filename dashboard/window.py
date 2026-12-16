@@ -52,7 +52,8 @@ from PySide6.QtWidgets import (
 
 from config import data_directory, load_config, load_storage, save_config, save_storage
 from dashboard.widgets.text import MarkdownLabel
-from dashboard.builtin_pages import _load_builtin_document, _load_builtin_home_cards, _load_dashboard_entries
+from dashboard.components.packages import builtin_packages, builtin_enabled
+from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.component_host import DashboardComponentHost
 from dashboard.constants import (
     ACCENT,
@@ -103,6 +104,7 @@ from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
     close_shutdown_event,
     request_main_action,
+    request_shutdown,
     show_windows_notification,
     wait_for_dashboard_page,
     wait_for_shutdown,
@@ -122,16 +124,19 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         super().__init__()
         self._page_registry = {}
         self._page_instances = {}
-        self._builtin_component = _load_builtin_document("pack.json")
-        self._home_card_specs = _load_builtin_home_cards()
+        self._builtin_packages = builtin_packages()
+        config = load_config(CONFIG_FILE)
+        self._active_component_ids = {key for key in self._builtin_packages if builtin_enabled(config, key)}
+        self._builtin_cards = [card for package in self._builtin_packages.values() for card in package.home_cards]
         self._register_builtin_pages()
-        self._builtin_page_registrations = tuple(self._page_registry.values())
+        self._builtin_page_registrations = dict(self._page_registry)
+        self._filter_builtin_pages()
         self._component_directory = APPLICATION_DIR / "components"
         self._component_state_path = data_directory(APPLICATION_DIR) / "components_enabled.json"
         self._component_grants_path = data_directory(APPLICATION_DIR) / "component_permissions.json"
         self._component_runtime = ComponentRuntimeManager(self, self._component_directory)
         self._component_startup_error = ""
-        self._active_component_ids = set()
+
         self._component_home_cards = []
         self._register_component_packages()
         for registration in page_registrations:
@@ -211,10 +216,83 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self._prepare_registered_page(self._initial_page, page)
         self._apply_scale(self._scale)
 
+    def _set_builtin_enabled(self, key, enabled):
+        package = self._builtin_packages[key]
+        if package.required:
+            raise ValueError("必要组件不可停用")
+        config = load_config(CONFIG_FILE)
+        states = config.get("builtin_components")
+        config["builtin_components"] = {**(states if isinstance(states, dict) else {}), key: enabled}
+        save_config(CONFIG_FILE, config)
+        page_id = key.removeprefix("hwm_")
+        if enabled:
+            self._active_component_ids.add(key)
+        else:
+            self._active_component_ids.discard(key)
+            if self._current_view()[0] == page_id:
+                self._show_home()
+            self._page_history[:] = [view for view in self._page_history if view[0] != page_id]
+
+        if key == "hwm_push":
+            request_main_action("schedule")
+        if key == "hwm_preview" and not enabled:
+            request_shutdown("assignment_preview")
+        self._filter_builtin_pages()
+        self._refresh_home_features()
+        if self._home_initialized:
+            while self._flow.count():
+                item = self._flow.takeAt(0)
+                item.widget().hide()
+                item.widget().deleteLater()
+            self._cards.clear()
+            self._populate_home_cards()
+        self._apply_scale(self._scale)
+
+    def _refresh_home_features(self):
+        features = self._build_home_features()
+        self._home_features = features
+        self._feature_search_entries = [
+            {
+                "title": title,
+                "description": description,
+                "glyph": glyph,
+                "target": ("component", component),
+            }
+            for title, description, glyph, component in features
+        ]
+        self._feature_search_entries.insert(
+            0,
+            {
+                "title": "主页",
+                "description": "仪表盘功能入口",
+                "glyph": "\uE80F",
+                "target": ("home",),
+            },
+        )
+
+    def _populate_home_cards(self):
+        for title, description, glyph, component in self._home_features:
+            card = FeatureCard(title, description, glyph)
+            card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
+            self._cards.append((card, title, description))
+            self._flow.addWidget(card)
+
+    def _filter_builtin_pages(self):
+        for page_id, registration in self._builtin_page_registrations.items():
+            if f"hwm_{page_id}" in self._active_component_ids:
+                self._page_registry[page_id] = registration
+            else:
+                self._page_registry.pop(page_id, None)
+        self._home_card_specs = [
+            card for key, package in self._builtin_packages.items()
+            if key in self._active_component_ids
+            for card in package.home_cards
+        ]
+
     def _register_builtin_pages(self):
         cards = {
             BUILTIN_PAGE_ROUTES[spec["page"][4:]][0]: (index, spec)
-            for index, spec in enumerate(self._home_card_specs)
+            for index, spec in enumerate(self._builtin_cards)
             if "page" in spec
         }
         factories = {
@@ -327,26 +405,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         shell.raise_border()
         self._content = central
 
-        features = self._build_home_features()
-        self._home_features = features
-        self._feature_search_entries = [
-            {
-                "title": title,
-                "description": description,
-                "glyph": glyph,
-                "target": ("component", component),
-            }
-            for title, description, glyph, component in features
-        ]
-        self._feature_search_entries.insert(
-            0,
-            {
-                "title": "主页",
-                "description": "仪表盘功能入口",
-                "glyph": "\uE80F",
-                "target": ("home",),
-            },
-        )
+        self._refresh_home_features()
 
         if self._initial_page is None:
             self._build_home_page()
@@ -414,11 +473,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         page.addItem(self._search_gap)
 
         self._flow = FlowLayout()
-        for title, description, glyph, component in self._home_features:
-            card = FeatureCard(title, description, glyph)
-            card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
-            self._cards.append((card, title, description))
-            self._flow.addWidget(card)
+        self._populate_home_cards()
 
         page.addLayout(self._flow)
         page.addStretch(1)
@@ -1045,6 +1100,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
 
     def _open_component(self, component):
         if self._lazy_build_pending:
+            return
+        if component == "assignment_preview" and "hwm_preview" not in self._active_component_ids:
             return
         page_id = component.removeprefix("internal_")
         if page_id != component and page_id.startswith("hwm:"):

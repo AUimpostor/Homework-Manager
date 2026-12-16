@@ -1033,8 +1033,17 @@ class DashboardSchemaList(QWidget):
             self._clear_drag_state()
         previous_key = self._selected_key
         previous_expanded = self._expanded_index
+        expanded_key = (
+            self._key(self._data[previous_expanded], previous_expanded)
+            if previous_expanded is not None and previous_expanded < len(self._data)
+            else None
+        )
         self._data = list(data or [])
-        self._expanded_index = previous_expanded if previous_expanded is not None and previous_expanded < len(self._data) else None
+        self._expanded_index = next(
+            (index for index, record in enumerate(self._data)
+             if expanded_key is not None and self._key(record, index) == expanded_key),
+            None,
+        )
         if not force and len(self._data) == len(self._row_widgets) and (
             self._placeholder is not None or self._data
         ) and all(self._row_widgets[i][0]._snapshot == record

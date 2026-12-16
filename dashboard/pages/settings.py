@@ -525,6 +525,7 @@ class DashboardSettingsPage(DashboardPage):
 
     def _save(self):
         updated = dict(self._config)
+        updated["builtin_components"] = load_config(CONFIG_FILE).get("builtin_components", {})
         for key, control in self._controls.items():
             updated[key] = self._control_value(control)
 

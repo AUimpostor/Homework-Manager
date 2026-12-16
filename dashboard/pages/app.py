@@ -43,7 +43,7 @@ from dashboard.releases import (
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
-from dashboard.components.packages import parse_component_manifest
+from dashboard.components.packages import ITEM_GROUPS
 from runtime import request_main_action
 from dashboard.widgets.lists import DashboardSchemaList
 
@@ -119,31 +119,13 @@ class DashboardAppPage(DashboardPage):
     def _build_components_category(self):
         page, _ = self._new_category()
         self._components_page = page
-        builtin = self.dashboard._builtin_component
-        entries = [
-            {"type": "title", "label": "内置组件"},
-            {"type": "list", "schema": {
-                "item": {"title": "name", "subtitle": "detail"},
-                "icon": "\uE74C",
-                "expandable": {"actions": [{
-                    "label": "详细信息",
-                    "callback": lambda *_args: self._show_component_details(),
-                }]},
-            }, "data": [{"name": builtin["name"], "detail": builtin["description"]}]},
-            {"type": "title", "label": "第三方组件"},
-            {"type": "actions", "buttons": [
-                {"label": "添加组件", "callback": self._add_component},
-                {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
-                {"label": "重新扫描", "callback": self._refresh_components},
-            ]},
-        ]
         content = page.layout()
-        build_page_content(content, entries, self)
         self._third_party_layout = QVBoxLayout()
         self._third_party_layout.setContentsMargins(0, 0, 0, 0)
         self._third_party_layout.setSpacing(content.spacing())
         content.addLayout(self._third_party_layout)
         content.addStretch(1)
+        self._components_list = None
         self._refresh_components()
         return page
 
@@ -204,32 +186,55 @@ class DashboardAppPage(DashboardPage):
         self._refresh_components()
 
     def _refresh_components(self):
-        self._components_list = None
         content = self._third_party_layout
-        while content.count():
-            item = content.takeAt(0)
-            if item.widget() is not None:
-                item.widget().hide()
-                item.widget().deleteLater()
         dashboard = self.dashboard
+        entries = [{"type": "title", "label": "内置组件"}]
+        builtin_order = ("hwm", "hwm_settings", "hwm_app", "hwm_assignment", "hwm_push", "hwm_data")
+        packages = dashboard._builtin_packages
+        ordered = [packages[key] for key in builtin_order if key in packages]
+        ordered.extend(package for key, package in packages.items() if key not in builtin_order)
+        self._append_component_list(entries, ordered,
+                                    dashboard._active_component_ids, "")
+        entries.extend([
+            {"type": "title", "label": "第三方组件"},
+            {"type": "actions", "buttons": [
+                {"label": "添加组件", "callback": self._add_component},
+                {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
+                {"label": "重新扫描", "callback": self._refresh_components},
+            ]},
+        ])
         packages, enabled, error = dashboard.scan_component_packages()
-        entries = []
-        if error:
-            entries.append({"type": "text", "text": error})
-        elif not packages:
-            entries.append({"type": "text", "text": "未发现第三方组件包"})
+        self._append_component_list(entries, packages, enabled, error)
+        lists = [entry for entry in entries if entry.get("type") == "list"]
+        lists[1]["schema"]["empty_text"] = "未发现第三方组件包"
+        if self._components_list is None:
+            status = {"type": "text", "text": " "}
+            entries.insert(-1, status)
+            build_page_content(content, entries, self)
+            self._components_status = status["widget"]
+            self._components_list = [entry["widget"] for entry in lists]
+        else:
+            for widget, entry in zip(self._components_list, lists):
+                widget.set_data(entry["data"])
+        self._components_status.setText(error or "")
+        self._components_status.parentWidget().setVisible(bool(error))
+        self._components_list[1].setVisible(not error)
+        if self.category_stack.currentWidget() is self._components_page:
+            self._refresh_category_stack_height()
+
+    def _append_component_list(self, entries, packages, enabled, error):
+        dashboard = self.dashboard
         component_records = []
         for package in packages:
-            actions = [
-                {
-                    "label": "详细信息",
-                    "callback": lambda *_args, item=package: self._show_component_details(item),
-                },
-                {
+            actions = [{
+                "label": "详细信息",
+                "callback": self._component_details_action,
+            }]
+            if not package.builtin:
+                actions.append({
                     "label": "删除",
-                    "callback": lambda *_args, item=package: self._confirm_component_removal(item),
-                },
-            ]
+                    "callback": self._component_remove_action,
+                })
             if package.error:
                 detail = package.error.replace("<", "‹").replace(">", "›")
                 if "不支持" in package.error or "无法识别" in package.error:
@@ -239,6 +244,7 @@ class DashboardAppPage(DashboardPage):
                 component_records.append({
                     "name": package.filename, "detail": f"{status}：{detail}",
                     "icon": "\uE74C", "actions": actions,
+                    "key": package.filename, "package": package,
                 })
                 continue
             selected = package.id in enabled
@@ -246,67 +252,57 @@ class DashboardAppPage(DashboardPage):
             status = "已启用" if active else "已停用"
             if selected != active:
                 status = "重启后启用" if selected else "重启后停用"
-            title = package.name
+            title = package.name + ("（必要）" if package.required else "")
             if status != "已启用":
                 title += f"（{status}）"
             description = package.description
             if package.version:
                 description += f" ({package.version})"
             record = {"name": title, "detail": description, "enabled": selected,
-                      "icon": package.icon or "\uE74C", "actions": actions}
+                      "icon": package.icon or "\uE74C", "actions": actions,
+                      "key": package.id, "package": package}
             component_records.append(record)
-            if not error:
+            if not error and not package.required:
                 actions.insert(0, {
-                    "label": lambda current: (
-                        "停用" if current.get("enabled") else "启用"
-                    ),
-                    "callback": lambda current, _index, key=package.id:
-                        self._toggle_component_enabled(key, current),
+                    "label": self._component_toggle_label,
+                    "callback": self._component_toggle_action,
                 })
-        if component_records:
-            entries.append({
+        entries.append({
                 "type": "list",
                 "schema": {
+                    "key": "key",
                     "item": {"title": "name", "subtitle": "detail"},
                     "icon": lambda record: record["icon"],
                     "expandable": {"actions": lambda record: record["actions"]},
                 },
                 "data": component_records,
             })
-        build_page_content(content, entries, self)
-        lists = [entry["widget"] for entry in entries if entry.get("type") == "list"]
-        self._components_list = lists
-        self._component_records = {
-            record["name"]: record for record in component_records
-        }
-        if self.category_stack.currentWidget() is self._components_page:
-            self._refresh_category_stack_height()
 
-    def _show_component_details(self, package=None, *, replace=False):
+    @staticmethod
+    def _component_toggle_label(record):
+        return "停用" if record.get("enabled") else "启用"
+
+    def _component_toggle_action(self, record, _index):
+        self._toggle_component_enabled(record["package"].id, record)
+
+    def _component_details_action(self, record, _index):
+        self._show_component_details(record["package"])
+
+    def _component_remove_action(self, record, _index):
+        self._confirm_component_removal(record["package"])
+
+    def _show_component_details(self, package, *, replace=False):
         dashboard = self.dashboard
         close = dashboard.close_popup_page
         can_toggle = False
         selected = False
-        if package is None:
-            builtin = parse_component_manifest(
-                dashboard._builtin_component, allow_builtin=True
-            )
-            fields = [
-                ("包名称", builtin["name"]),
-                ("包 ID", builtin["id"]),
-                ("包说明", builtin["description"]),
-                ("详细说明", builtin["details"]),
-                ("版本", builtin["version"]),
-                ("作者", builtin["author"]),
-                ("网站", builtin["website"]),
-                ("状态", "已启用"),
-                ("期望的权限", "、".join(builtin["permissions"]) if builtin["permissions"] else "无"),
-                ("组件来源", "内置"),
-            ]
-        elif package.error:
+        if package.error:
             fields = [("组件来源", package.filename), ("加载错误", package.error)]
         else:
-            _, enabled, error = dashboard.scan_component_packages()
+            if package.builtin:
+                enabled, error = dashboard._active_component_ids, ""
+            else:
+                _, enabled, error = dashboard.scan_component_packages()
             active = package.id in dashboard._active_component_ids
             selected = package.id in enabled
             can_toggle = not error
@@ -321,9 +317,9 @@ class DashboardAppPage(DashboardPage):
                 ("版本", package.version),
                 ("作者", package.author),
                 ("网站", package.website),
-                ("状态", status),
+                ("状态", "必要组件，始终启用" if package.required else status),
                 ("期望的权限", "、".join(package.permissions) if package.permissions else "无"),
-                ("组件来源", package.filename),
+                ("组件来源", "内置" if package.builtin else package.filename),
             ]
         def toggle_enabled():
             def finish():
@@ -332,13 +328,13 @@ class DashboardAppPage(DashboardPage):
             self._request_component_enabled(package, not selected, finish)
 
         buttons = []
-        if package is not None:
-            if not package.error:
-                buttons.append({
-                    "label": "停用" if selected else "启用",
-                    "callback": toggle_enabled,
-                    "enabled": can_toggle,
-                })
+        if not package.error and not package.required:
+            buttons.append({
+                "label": "停用" if selected else "启用",
+                "callback": toggle_enabled,
+                "enabled": can_toggle,
+            })
+        if not package.builtin:
             if not package.error:
                 buttons.append({
                     "label": "管理权限",
@@ -392,14 +388,76 @@ class DashboardAppPage(DashboardPage):
             description += "\n传递参数：" + "、".join(arguments)
         return description
 
-    def _confirm_tray_permission(self, package, item, callback):
-        self.dashboard.show_top_level_popup("确认托盘选项授权", entries=[
-            {"type": "text", "text": f"允许 {package.name} 的托盘选项“{item['name']}”执行以下操作："},
-            {"type": "text", "text": self._tray_action_description(item)},
-            {"type": "text", "text": "从托盘执行此操作时，不再检查组件的其他权限"},
+    def _show_item_permissions(self, package, items, apply=None):
+        choices = {}
+        rows = []
+        for (group, item_id), item in items.items():
+            granted = self.dashboard._component_tray_decision(package, item_id, group)
+            choices[group, item_id] = granted is True
+            detail = self._tray_action_description(item)
+            if group != "tray_items":
+                action = item["run"]
+                required = [action["type"]] + (["admin"] if action.get("admin") else [])
+                missing = [p for p in required if not self.dashboard._component_permission_granted(package, p)]
+                if missing:
+                    detail += "\n缺少所需权限：" + "、".join(missing)
+            rows.append({"group": group, "id": item_id, "name": item["name"],
+                         "detail": detail, "status": "已授权" if granted is True else "未授权",
+                         "timing": ITEM_GROUPS[group]})
+
+        def key(record):
+            return record["group"], record["id"]
+
+        def toggle(record, index):
+            page = self.dashboard._popup_layer.stack.currentWidget()
+            card_list = page.findChild(DashboardSchemaList)
+            identity = key(record)
+            def update():
+                choices[identity] = not choices[identity]
+                for row in card_list._data:
+                    if key(row) == identity:
+                        row["status"] = "已授权" if choices[identity] else "未授权"
+                card_list.refresh()
+            if choices[identity]:
+                update()
+                return
+            def confirm():
+                self.dashboard.close_popup_page()
+                update()
+            tray = record["group"] == "tray_items"
+            self.dashboard.show_top_level_popup("确认托盘选项授权" if tray else "确认自动运行授权", entries=[
+                {"type": "text", "text": f"允许 {package.name} 执行以下操作？"},
+                {"type": "text", "text": f"{record['timing']} {record['name']}"},
+                {"type": "text", "text": record["detail"]},
+                {"type": "text", "text": "从托盘执行此操作时，不再检查组件的其他权限" if tray else
+                 "每次到达上述时机都会自动执行，仍需在管理权限中授权对应操作，管理员运行还需系统确认"},
+                {"type": "actions", "buttons": [
+                    {"label": "授权", "callback": confirm},
+                    {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
+                ]},
+            ])
+
+        def save():
+            try:
+                self.dashboard._save_component_items(package, choices)
+            except (OSError, ValueError) as error:
+                self.dashboard.show_message_popup("组件权限未保存", str(error))
+                return
+            self.dashboard.close_popup_page()
+            if apply:
+                apply()
+
+        title = ITEM_GROUPS[rows[0]["group"]] + "权限"
+        if apply:
+            title = "允许添加托盘选项" if all(r["group"] == "tray_items" for r in rows) else "确认组件操作授权"
+        self.dashboard.show_top_level_popup(title, entries=[
+            {"type": "text", "text": f"{package.name}（{package.id}）请求以下操作，请逐项授权，未授权的操作不会执行"},
+            {"type": "list", "schema": {"item": {"title": ["status", "name"], "subtitle": ["timing", "detail"]},
+             "expandable": {"actions": [{"label": lambda r: "撤销授权" if choices[key(r)] else "授权",
+                                         "callback": toggle}]}}, "data": rows},
             {"type": "actions", "buttons": [
-                {"label": "授权", "callback": callback},
-                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "保存并启用此组件" if apply else "确定", "callback": save, "color": ACCENT},
             ]},
         ])
 
@@ -410,43 +468,12 @@ class DashboardAppPage(DashboardPage):
                     self.dashboard._component_runtime.stop_component(package.id)
                 finished()
 
-        pending = [item for item in package.tray_items if self.dashboard._component_tray_decision(package, item['id']) is None]
-        if not enabled or not pending:
+        pending = {(group, item["id"]): item for group in ITEM_GROUPS for item in getattr(package, group)
+                   if enabled and self.dashboard._component_tray_decision(package, item["id"], group) is None}
+        if pending:
+            self._show_item_permissions(package, pending, apply)
+        else:
             apply()
-            return
-
-        choices = {item['id']: False for item in pending}
-        def toggle_choice(record, index):
-            card_list = self.dashboard._popup_layer.findChild(DashboardSchemaList)
-            def update():
-                choices[record['id']] = not choices[record['id']]
-                card_list.refresh()
-            if choices[record['id']]:
-                update()
-                return
-            item = next(item for item in pending if item['id'] == record['id'])
-            def confirm():
-                self.dashboard.close_popup_page()
-                update()
-            self._confirm_tray_permission(package, item, confirm)
-        def decide():
-            try:
-                for item in pending:
-                    self.dashboard._set_component_tray_permission(package, item['id'], choices[item['id']])
-            except (OSError, ValueError) as error:
-                self.dashboard.show_message_popup("组件权限未保存", str(error))
-                return
-            self.dashboard.close_popup_page()
-            apply()
-
-        self.dashboard.show_top_level_popup("允许添加托盘选项", entries=[
-            {"type": "text", "text": f"{package.name}（{package.id}）请求在系统托盘中添加选项，请在列表中确认和授权："},
-            {"type": "list", "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销" if choices[record['id']] else "授权", "callback": toggle_choice}]}}, "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item)} for item in pending]},
-            {"type": "actions", "buttons": [
-                {"label": "不保存并不要启用此组件", "callback": self.dashboard.close_popup_page},
-                {"label": "保存并启用此组件", "callback": decide, "color": ACCENT},
-            ]},
-        ])
 
     def _component_permission_entries(self, package):
         labels = {
@@ -462,46 +489,16 @@ class DashboardAppPage(DashboardPage):
             "type": "text",
             "text": f"{package.name}（{package.id}）声明了自己期望获得这些权限授权：",
         }]
-        if not package.permissions and not package.tray_items:
+        if not package.permissions and not any(getattr(package, group) for group in ITEM_GROUPS):
             entries.append({"type": "text", "text": "组件未声明自己期望获得任何授权"})
             return entries
-        if package.tray_items:
-            def show_tray_permissions():
-                tray_choices = {item['id']: self.dashboard._component_tray_decision(package, item['id']) is True for item in package.tray_items}
-                def refresh_tray(list_widget):
-                    for record in list_widget._data:
-                        record['enabled'] = tray_choices[record['id']]
-                    list_widget.refresh()
-                def set_tray(record, index):
-                    item = next(item for item in package.tray_items if item['id'] == record['id'])
-                    def toggle():
-                        tray_choices[record['id']] = not tray_choices[record['id']]
-                        refresh_tray(self.dashboard._popup_layer.findChild(DashboardSchemaList))
-                    if tray_choices[record['id']]:
-                        toggle()
-                    else:
-                        def confirm():
-                            self.dashboard._popup_layer.go_back()
-                            toggle()
-                        self._confirm_tray_permission(package, item, confirm)
-                def commit_tray():
-                    try:
-                        for item in package.tray_items:
-                            self.dashboard._set_component_tray_permission(package, item['id'], tray_choices[item['id']])
-                    except (OSError, ValueError) as error:
-                        self.dashboard.show_message_popup("组件权限未保存", str(error))
-                        return
-                    self.dashboard.close_popup_page()
-                tray_entries = [{"type": "text", "text": "逐项查看托盘操作并单独授权"}, {
-                    "type": "list",
-                    "schema": {"item": {"title": "name", "subtitle": "detail"}, "expandable": {"actions": [{"label": lambda record: "撤销授权" if tray_choices[record['id']] else "授权", "callback": set_tray}]}},
-                    "data": [{"id": item['id'], "name": item['name'], "detail": self._tray_action_description(item), "enabled": tray_choices[item['id']]} for item in package.tray_items],
-                }, {"type": "actions", "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "确定", "callback": commit_tray, "color": ACCENT},
-                ]}]
-                self.dashboard._popup_layer.push_page("托盘选项权限", tray_entries)
-            entries.append({"type": "actions", "buttons": [{"label": "管理托盘选项权限", "callback": show_tray_permissions}]})
+        for group, label in ITEM_GROUPS.items():
+            items = {(group, item["id"]): item for item in getattr(package, group)}
+            if items:
+                entries.append({"type": "actions", "buttons": [{
+                    "label": f"管理{label}权限",
+                    "callback": lambda items=items: self._show_item_permissions(package, items),
+                }]})
         permission_choices = {}
         for permission in package.permissions:
             label = labels.get(permission, permission)
@@ -656,6 +653,10 @@ class DashboardAppPage(DashboardPage):
 
     def _toggle_component_enabled(self, package_id, record):
         enabled = not record.get("enabled", False)
+        if package_id in self.dashboard._builtin_packages:
+            self._request_component_enabled(self.dashboard._builtin_packages[package_id],
+                                            enabled, self._refresh_components)
+            return
         packages, _, error = self.dashboard.scan_component_packages()
         package = next(
             (
@@ -676,7 +677,7 @@ class DashboardAppPage(DashboardPage):
     def _build_about_category(self):
         page, _ = self._new_category()
         return self._render_schema(page, _load_dashboard_entries("app/about.json", {
-            "name": self.dashboard._builtin_component["name"],
+            "name": self.dashboard._builtin_packages["hwm"].name,
             "version": f"版本 {APP_VERSION}",
             "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
             "show_updates": lambda: self._select_category(1),

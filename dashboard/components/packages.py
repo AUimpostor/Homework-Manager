@@ -19,11 +19,14 @@
 
 import json
 import hashlib
+from io import BytesIO
 import copy
 import math
 import os
 import re
 import stat
+import sys
+from functools import lru_cache
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -55,12 +58,49 @@ class ComponentPackage:
     data_defaults: dict = field(default_factory=dict)
     permissions: tuple = ()
     tray_items: tuple = ()
+    startup_items: tuple = ()
+    shutdown_items: tuple = ()
     runtime: dict = field(default_factory=dict)
     is_directory: bool = False
     error: str = ""
+    builtin: bool = False
+    required: bool = False
+    templates: dict = field(default_factory=dict)
 
     def route(self, page_id):
         return page_id if ":" in page_id else f"{self.id}:{page_id}"
+
+
+_BUILTIN_ROOT = Path(__file__).resolve().parents[2] / "built-in_component"
+
+
+def _registry_document():
+    if getattr(sys, "frozen", False):
+        from _hwm_builtin_components import DOCUMENTS
+        return _decode(DOCUMENTS["registry.json"].encode("utf-8"))
+    return _decode((_BUILTIN_ROOT / "registry.json").read_bytes())
+
+
+@lru_cache(maxsize=1)
+def builtin_registry():
+    registry = _registry_document()
+    for key, policy in registry.items():
+        _identifier(key, "内置组件 ID")
+        if any(type(policy.get(k)) is not bool for k in ("required", "default_enabled")):
+            raise ValueError(f"内置组件策略无效：{key}")
+    return registry
+
+
+def builtin_enabled(config, key):
+    policy = builtin_registry()[key]
+    states = config.get("builtin_components")
+    value = states.get(key) if isinstance(states, dict) else None
+    return policy["required"] or (value if isinstance(value, bool) else policy["default_enabled"])
+
+
+@lru_cache(maxsize=1)
+def builtin_packages():
+    return {key: _read_package(_BUILTIN_ROOT / key, builtin=True) for key in builtin_registry()}
 
 
 def component_fingerprint(directory, package):
@@ -81,19 +121,73 @@ def component_fingerprint(directory, package):
     return digest.hexdigest()
 
 
-def component_tray_decision(directory, grants_path, package, item_id):
+ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": "随 Homework Manager 启动运行",
+               "shutdown_items": "随 Homework Manager 退出运行"}
+
+
+def component_tray_decision(directory, grants_path, package, item_id, group="tray_items"):
     try:
         raw = Path(grants_path).read_bytes()
         if len(raw) > 256 * 1024:
             return None
         record = json.loads(raw.decode("utf-8-sig")).get(package.id, {})
-        decisions = record.get("tray_items", {})
+        decisions = record.get(group, {})
         decision = decisions.get(item_id) if isinstance(decisions, dict) else None
         if record.get("sha256") == component_fingerprint(directory, package) and type(decision) is bool:
             return decision
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return None
+
+
+def log_lifecycle(root, package, group, item, result, elapsed_ms=0):
+    from datetime import datetime
+    try:
+        path = root / "data" / "logs" / "component_runtime.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(f"{datetime.now().isoformat(timespec='seconds')} {package} {group} {item} {result} {elapsed_ms}ms\n")
+    except OSError:
+        pass
+
+
+def lifecycle_actions(root, group, report=None):
+    """Yield only declared actions covered by both item and external grants."""
+    directory = root / "components"
+    data = root / "data"
+    try:
+        with (data / "component_permissions.json").open("rb") as stream:
+            raw = stream.read(_JSON_LIMIT + 1)
+        if len(raw) > _JSON_LIMIT:
+            return
+        grants = _decode(raw)
+        if not isinstance(grants, dict):
+            return
+        enabled = read_enabled_components(data / "components_enabled.json")
+    except FileNotFoundError:
+        return
+    for package in discover_components(directory):
+        if package.error or package.id not in enabled or not getattr(package, group):
+            continue
+        record = grants.get(package.id)
+        if not isinstance(record, dict) or not isinstance(record.get(group), dict):
+            continue
+        try:
+            if record.get("sha256") != component_fingerprint(directory, package):
+                continue
+        except (OSError, ValueError):
+            continue
+        permissions = record.get("permissions")
+        for item in getattr(package, group):
+            if record[group].get(item["id"]) is not True:
+                continue
+            action = item["run"]
+            if (not isinstance(permissions, list) or action["type"] not in permissions
+                    or (action.get("admin") and "admin" not in permissions)):
+                if report:
+                    report(package.id, group, item["id"], "missing_permission")
+                continue
+            yield package, item
 
 
 def available_tray_items(directory, state_path, grants_path):
@@ -160,6 +254,23 @@ class _FolderPackage:
         return info.path.open("rb")
 
 
+class _EmbeddedPackage(_FolderPackage):
+    """Expose PyInstaller documents through the same reader as folder packages."""
+
+    def __init__(self, key):
+        from _hwm_builtin_components import DOCUMENTS
+        prefix = key + "/"
+        self._directories = set()
+        self._files = {name[len(prefix):]: value.encode("utf-8")
+                       for name, value in DOCUMENTS.items() if name.startswith(prefix)}
+
+    def getinfo(self, name):
+        return SimpleNamespace(filename=name, file_size=len(self._files[name]), is_dir=lambda: False)
+
+    def open(self, info):
+        return BytesIO(self._files[info.filename])
+
+
 def _decode(raw):
     return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
 
@@ -201,10 +312,10 @@ def _fields(value, allowed):
 def parse_component_manifest(manifest, *, allow_builtin=False):
     """Parse the shared display metadata from a component pack manifest."""
     _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
-                       "icon", "permissions", "tray_items"})
+                       "icon", "permissions", *ITEM_GROUPS})
     package_id = _identifier(manifest.get("id"), "组件 ID")
-    if package_id == "hwm" and not allow_builtin:
-        raise ValueError("组件 ID hwm 已保留")
+    if not allow_builtin and package_id in builtin_registry():
+        raise ValueError(f"组件 ID {package_id} 已保留")
     permissions = manifest.get("permissions", [])
     allowed_permissions = {"open_web", "open_location", "open_file", "cmd", "powershell", "admin", "worker"}
     if (not isinstance(permissions, list) or len(permissions) > len(allowed_permissions)
@@ -222,7 +333,7 @@ def parse_component_manifest(manifest, *, allow_builtin=False):
         "website": _string(manifest["website"], "网站", 500) if "website" in manifest else "",
         "icon": _string(manifest["icon"], "卡片图标", 1) if "icon" in manifest else "",
         "permissions": tuple(permissions),
-        "tray_items": manifest.get("tray_items", []),
+        **{group: manifest.get(group, []) for group in ITEM_GROUPS},
     }
 
 
@@ -635,12 +746,20 @@ def _entries(
             raise ValueError(f"不支持的组件页面条目：{kind!r}")
 
 
-def _read_package(path):
+def _read_package(path, *, builtin=False):
     path = Path(path)
-    is_directory = path.is_dir()
-    if not is_directory and path.stat().st_size > _ARCHIVE_LIMIT:
-        raise ValueError("组件包过大")
-    source = _FolderPackage(path) if is_directory else ZipFile(path)
+    embedded = builtin and getattr(sys, "frozen", False)
+    is_directory = embedded or path.is_dir()
+    if embedded:
+        source = _EmbeddedPackage(path.name)
+    elif is_directory:
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise ValueError("文件夹组件不能是符号链接")
+        source = _FolderPackage(path)
+    else:
+        if path.stat().st_size > _ARCHIVE_LIMIT:
+            raise ValueError("组件包过大")
+        source = ZipFile(path)
     with source as archive:
         names = archive.namelist()
         if len(names) > 256 or len(names) != len(set(names)):
@@ -651,7 +770,7 @@ def _read_package(path):
             raise ValueError("组件包解压后过大")
         _validate_package_resources(names)
         manifest = _read_member(archive, "pack.json")
-        metadata = parse_component_manifest(manifest)
+        metadata = parse_component_manifest(manifest, allow_builtin=builtin)
         package_id = metadata["id"]
         name = metadata["name"]
         description = metadata["description"]
@@ -701,21 +820,58 @@ def _read_package(path):
             if not _ROUTE.fullmatch(route):
                 raise ValueError(f"无效的页面路径：{route}")
         archive_files = set(names)
-        tray_items = metadata["tray_items"]
-        if not isinstance(tray_items, list) or len(tray_items) > 16:
-            raise ValueError("托盘选项必须是最多包含 16 项的列表")
-        tray_ids = set()
-        for item in tray_items:
-            _fields(item, {"id", "name", "run", "default_enabled"})
-            item_id = _identifier(item.get("id"), "托盘选项 ID")
-            if item_id in tray_ids:
-                raise ValueError("托盘选项 ID 重复")
-            tray_ids.add(item_id)
-            _string(item.get("name"), "托盘选项名称", 80)
-            if type(item.get("default_enabled")) is not bool:
-                raise ValueError("托盘选项默认状态必须是布尔值")
-            _validate_run_action(item.get("run"), data_defaults, permissions,
-                                 archive_files, runtime_enabled=bool(runtime))
+        for group, label in ITEM_GROUPS.items():
+            items = metadata[group]
+            if not isinstance(items, list) or len(items) > 16:
+                raise ValueError(f"{label}必须是最多包含 16 项的列表")
+            ids = set()
+            fields = {"id", "name", "run"}
+            if group == "tray_items":
+                fields.add("default_enabled")
+            for item in items:
+                _fields(item, fields)
+                item_id = _identifier(item.get("id"), f"{label} ID")
+                if item_id in ids:
+                    raise ValueError(f"{label} ID 重复")
+                ids.add(item_id)
+                _string(item.get("name"), f"{label}名称", 80)
+                if group == "tray_items" and type(item.get("default_enabled")) is not bool:
+                    raise ValueError("托盘选项默认状态必须是布尔值")
+                _validate_run_action(item.get("run"), data_defaults, permissions,
+                                     archive_files, runtime_enabled=bool(runtime))
+        if builtin:
+            # Only the host registry may bind templates to native Python callbacks.
+            if package_id != path.name:
+                raise ValueError(f"内置组件 ID 不匹配：{path.name}")
+            templates = {}
+            for file in pages + popup_files:
+                document = _read_member(archive, file)
+                entries = document.get("entries")
+                if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+                    raise ValueError(f"{file}：entries 必须是对象列表")
+                templates[file] = document
+            cards = []
+            for file in sorted(names):
+                if not file.startswith("components/home_cards/") or not file.endswith(".json"):
+                    continue
+                card = _read_member(archive, file)
+                _fields(card, {"page", "component", "title", "description", "glyph"})
+                _string(card.get("title"), "卡片标题")
+                _string(card.get("description"), "卡片说明")
+                _string(card.get("glyph"), "卡片图标", 1)
+                if package_id == "hwm_preview":
+                    if card.get("component") != "assignment_preview" or "page" in card:
+                        raise ValueError(f"无效的预览组件卡片：{file}")
+                elif "component" in card or not str(card.get("page")).startswith(
+                    f"hwm:{package_id.removeprefix('hwm_')}/"
+                ):
+                    raise ValueError(f"内置组件卡片目标无效：{file}")
+                cards.append(card)
+            return ComponentPackage(
+                filename=path.name, builtin=True, required=builtin_registry()[package_id]["required"],
+                templates=templates, home_cards=tuple(cards), data_defaults=data_defaults,
+                runtime=runtime, **metadata,
+            )
         definitions = []
         for file in pages:
             member = PurePosixPath(file)
@@ -776,7 +932,7 @@ def _read_package(path):
         pages=tuple(definitions), popups=tuple(popups), home_cards=tuple(home_cards),
         data_defaults=data_defaults,
         permissions=tuple(permissions),
-        tray_items=tuple(tray_items),
+        **{group: tuple(metadata[group]) for group in ITEM_GROUPS},
         runtime=runtime,
         is_directory=is_directory,
     )

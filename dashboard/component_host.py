@@ -37,6 +37,7 @@ from dashboard.components.packages import (
     write_enabled_components,
     component_fingerprint,
     component_tray_decision,
+    ITEM_GROUPS,
 )
 
 
@@ -57,22 +58,21 @@ class DashboardComponentHost:
     def _component_package_fingerprint(self, package):
         return component_fingerprint(self._component_directory, package)
 
-    def _component_tray_decision(self, package, item_id):
-        return component_tray_decision(self._component_directory, self._component_grants_path, package, item_id)
+    def _component_tray_decision(self, package, item_id, group="tray_items"):
+        return component_tray_decision(self._component_directory, self._component_grants_path, package, item_id, group)
 
-    def _set_component_tray_permission(self, package, item_id, allowed):
-        if item_id not in {item['id'] for item in package.tray_items}:
-            raise ValueError("组件未声明此托盘选项")
+    def _save_component_items(self, package, choices):
         grants = self._read_component_permission_grants()
         fingerprint = self._component_package_fingerprint(package)
         record = grants.get(package.id, {})
         if not isinstance(record, dict) or record.get("sha256") != fingerprint:
             record = {"sha256": fingerprint, "permissions": []}
-        decisions = record.get("tray_items", {})
-        if not isinstance(decisions, dict):
-            decisions = {}
-        decisions[item_id] = bool(allowed)
-        record["tray_items"] = decisions
+        for (group, item_id), allowed in choices.items():
+            if group not in ITEM_GROUPS or item_id not in {item["id"] for item in getattr(package, group)}:
+                raise ValueError("组件未声明此操作")
+            if not isinstance(record.get(group), dict):
+                record[group] = {}
+            record[group][item_id] = bool(allowed)
         grants[package.id] = record
         self._write_component_permission_grants(grants)
 
@@ -130,14 +130,15 @@ class DashboardComponentHost:
             permissions.add(permission)
         else:
             permissions.discard(permission)
-        tray = current.get("tray_items") if isinstance(current, dict) and current.get("sha256") == fingerprint else None
-        if permissions or isinstance(tray, dict):
+        items = {key: current[key] for key in ITEM_GROUPS
+                 if isinstance(current, dict) and current.get("sha256") == fingerprint
+                 and isinstance(current.get(key), dict)}
+        if permissions or items:
             grants[package.id] = {
                 "sha256": fingerprint,
                 "permissions": sorted(permissions),
+                **items,
             }
-            if isinstance(tray, dict):
-                grants[package.id]["tray_items"] = tray
         else:
             grants.pop(package.id, None)
         self._write_component_permission_grants(grants)
@@ -170,7 +171,7 @@ class DashboardComponentHost:
     def open_builtin_target(self, target):
         try:
             permission = "open_web" if QUrl(target).scheme().lower() in ("http", "https") else "open_file"
-            if permission not in self._builtin_component["permissions"]:
+            if permission not in self._builtin_packages["hwm"].permissions:
                 raise ValueError("内置组件未声明打开权限")
             self._component_runtime.open_target(target)
         except (OSError, ValueError) as error:
@@ -383,6 +384,8 @@ class DashboardComponentHost:
                     pass
 
     def set_component_enabled(self, package_id, enabled):
+        if package_id in self._builtin_packages:
+            return self._set_builtin_enabled(package_id, enabled)
         packages, selected, error = self.scan_component_packages()
         if error:
             raise ValueError(error)

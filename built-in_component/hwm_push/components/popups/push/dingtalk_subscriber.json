@@ -1,0 +1,45 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "label": "接收群组名称",
+      "control": {
+        "$binding": "name"
+      }
+    },
+    {
+      "type": "item",
+      "label": "自定义机器人 Webhook",
+      "control": {
+        "$binding": "webhook"
+      }
+    },
+    {
+      "type": "item",
+      "label": "加签密钥（可选）",
+      "control": {
+        "$binding": "secret"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "取消",
+          "callback": {
+            "$binding": "close_popup_page"
+          }
+        },
+        {
+          "label": "确定",
+          "callback": {
+            "$binding": "commit"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

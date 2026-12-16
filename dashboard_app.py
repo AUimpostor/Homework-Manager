@@ -21,7 +21,6 @@ from dashboard.archives import export_uaf_pdf
 from dashboard.bootstrap import main
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.navigation import DashboardPageRegistration
-from dashboard.resources import DASHBOARD_PAGE_DIR
 from dashboard.widgets.inputs import (
     LongTextEdit,
     NumberSlider,

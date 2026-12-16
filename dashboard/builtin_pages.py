@@ -16,37 +16,17 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from functools import lru_cache
-import json
-import sys
+from pathlib import PurePosixPath
 
-from dashboard.archives import _read_archive_json
-from dashboard.resources import DASHBOARD_BUILTIN_DIR, DASHBOARD_PAGE_DIR
-
-
-def _load_builtin_document(filename):
-    if getattr(sys, "frozen", False):
-        from _hwm_builtin_components import DOCUMENTS
-
-        return json.loads(DOCUMENTS[filename])
-    return _read_archive_json(DASHBOARD_BUILTIN_DIR / filename)
-
-
-def _load_builtin_home_cards():
-    prefix = "components/home_cards/"
-    if getattr(sys, "frozen", False):
-        from _hwm_builtin_components import DOCUMENTS
-
-        names = sorted(name for name in DOCUMENTS if name.startswith(prefix) and name.endswith(".json"))
-    else:
-        names = sorted(path.relative_to(DASHBOARD_BUILTIN_DIR).as_posix()
-                       for path in (DASHBOARD_BUILTIN_DIR / prefix).rglob("*.json"))
-    return [_load_builtin_document(name) for name in names]
+from dashboard.components.packages import builtin_packages
 
 
 @lru_cache(maxsize=128)
 def _page_template(location):
     # Only cache unbound built-in documents. resolve() copies every container.
-    return _load_builtin_document(location)
+    parts = location.split("/")
+    key = f"hwm_{parts[2]}" if len(parts) > 3 else "hwm"
+    return builtin_packages()[key].templates[location]
 
 
 @lru_cache(maxsize=32)
@@ -63,7 +43,7 @@ def category_search_items(filename):
 def _load_dashboard_entries(filename, bindings=None):
     if bindings is None:
         bindings = {}
-    path = DASHBOARD_PAGE_DIR / filename
+    path = PurePosixPath(filename)
     location = f"components/popups/{filename[6:]}" if filename.startswith("popup/") else f"components/pages/{filename}"
     document = _page_template(location)
     entries = document.get("entries")

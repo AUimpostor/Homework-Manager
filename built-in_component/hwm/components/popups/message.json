@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "text": {
+        "$binding": "text"
+      }
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "确定",
+          "callback": {
+            "$binding": "close_popup_page"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

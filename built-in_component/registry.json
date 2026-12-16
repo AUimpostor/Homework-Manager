@@ -1,0 +1,30 @@
+{
+  "hwm_settings": {
+    "required": true,
+    "default_enabled": true
+  },
+  "hwm_push": {
+    "required": false,
+    "default_enabled": true
+  },
+  "hwm": {
+    "required": true,
+    "default_enabled": true
+  },
+  "hwm_preview": {
+    "required": false,
+    "default_enabled": true
+  },
+  "hwm_assignment": {
+    "required": false,
+    "default_enabled": true
+  },
+  "hwm_data": {
+    "required": false,
+    "default_enabled": true
+  },
+  "hwm_app": {
+    "required": true,
+    "default_enabled": true
+  }
+}
