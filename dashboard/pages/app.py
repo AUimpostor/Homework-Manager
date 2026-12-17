@@ -126,7 +126,7 @@ class DashboardAppPage(DashboardPage):
         content.addLayout(self._third_party_layout)
         content.addStretch(1)
         self._components_list = None
-        self._refresh_components()
+        self._refresh_components(reuse=True)
         return page
 
     def _add_component(self):
@@ -185,7 +185,7 @@ class DashboardAppPage(DashboardPage):
         self.dashboard.close_popup_page()
         self._refresh_components()
 
-    def _refresh_components(self):
+    def _refresh_components(self, *, reuse=False):
         content = self._third_party_layout
         dashboard = self.dashboard
         entries = [{"type": "title", "label": "内置组件"}]
@@ -203,7 +203,7 @@ class DashboardAppPage(DashboardPage):
                 {"label": "重新扫描", "callback": self._refresh_components},
             ]},
         ])
-        packages, enabled, error = dashboard.scan_component_packages()
+        packages, enabled, error = dashboard.scan_component_packages(reuse=reuse)
         self._append_component_list(entries, packages, enabled, error)
         lists = [entry for entry in entries if entry.get("type") == "list"]
         lists[1]["schema"]["empty_text"] = "未发现第三方组件包"

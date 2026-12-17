@@ -31,6 +31,52 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
+class ComponentDirectoryWatch:
+    """Poll a recursive Windows change notification without walking the tree."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.handle = None
+        self.identity = None
+        api = self.api = ctypes.WinDLL("kernel32")
+        api.FindFirstChangeNotificationW.argtypes = (wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD)
+        api.FindFirstChangeNotificationW.restype = wintypes.HANDLE
+        api.FindNextChangeNotification.argtypes = (wintypes.HANDLE,)
+        api.FindCloseChangeNotification.argtypes = (wintypes.HANDLE,)
+        api.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+
+    def changed(self):
+        try:
+            info = self.directory.stat()
+        except FileNotFoundError:
+            removed = self.identity is not None
+            self.close()
+            return removed
+        except OSError:
+            self.close()
+            return True
+        identity = (info.st_dev, info.st_ino)
+        if identity != self.identity:
+            self.close()
+            # File and directory names, attributes, size and last write
+            handle = self.api.FindFirstChangeNotificationW(str(self.directory), True, 0x1F)
+            if handle and handle != wintypes.HANDLE(-1).value:
+                self.handle = handle
+                self.identity = identity
+            return True
+        result = self.api.WaitForSingleObject(self.handle, 0)
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        if result != 0 or not self.api.FindNextChangeNotification(self.handle):
+            self.close()
+        return True
+
+    def close(self):
+        if self.handle:
+            self.api.FindCloseChangeNotification(self.handle)
+        self.handle = self.identity = None
+
+
 CONFIG_RELOAD_EVENTS = {
     "display": "Local\\displayconfigReload",
 }

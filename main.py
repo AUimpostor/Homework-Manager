@@ -54,6 +54,7 @@ from config import (
     normalize_tray_menu_preferences,
 )
 from runtime import (
+    ComponentDirectoryWatch,
     activate_window,
     allow_foreground_window,
     close_main_control_events,
@@ -165,6 +166,20 @@ def reset_assignment_if_new_day():
         notify_display_assignments_updated(assignment)
         if not assignment_missing:
             show_windows_notification("已重置所有科目的所有作业", "重置完成")
+
+
+def _file_stamp(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _schedule_key(now):
+    # Date ranges include the exact end instant, weekly ranges exclude it
+    return (_file_stamp(ASSIGNMENT_FILE), now.replace(second=0, microsecond=0),
+            now.second == 0 and now.microsecond == 0)
 
 
 def update_scheduled_visibility(now=None):
@@ -911,8 +926,12 @@ def main():
     except OSError:
         pass
     reset_assignment_if_new_day()
+    schedule_key = None
     try:
-        update_scheduled_visibility()
+        now = datetime.now()
+        initial_key = _schedule_key(now)
+        update_scheduled_visibility(now)
+        schedule_key = initial_key
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
         log_schedule_failure(error)
         show_windows_notification(
@@ -923,11 +942,16 @@ def main():
     tray_click_action = load_tray_click_action()
 
     def housekeeping_loop():
+        last_key = schedule_key
         last_storage_write = time.monotonic()
         last_schedule_error = None
         while True:
             try:
-                update_scheduled_visibility()
+                now = datetime.now()
+                key = _schedule_key(now)
+                if key != last_key:
+                    update_scheduled_visibility(now)
+                    last_key = key
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
                 if str(error) != last_schedule_error:
                     log_schedule_failure(error)
@@ -1073,24 +1097,42 @@ def main():
         ])
         return menu, signature
 
+    package_watch = ComponentDirectoryWatch(APPLICATION_DIR / "components")
+
+    def menu_inputs():
+        return tuple(_file_stamp(path) for path in (
+            CONFIG_FILE, DATA_DIR / "components_enabled.json", DATA_DIR / "component_permissions.json"
+        ))
+
     try:
+        package_watch.changed()
+        menu_stamp = menu_inputs()
         menu, menu_signature = build_tray_menu()
     except (OSError, ValueError, TypeError):
+        menu_stamp = None
         menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key]) for key, label in TRAY_MENU_ACTIONS])
         menu_signature = None
     icon = pystray.Icon("HomeworkManager", create_tray_image(), "Homework Manager", menu)
 
     def refresh_tray_menu():
-        nonlocal menu_signature
-        while icon.visible:
-            time.sleep(2)
-            try:
-                new_menu, signature = build_tray_menu()
-                if signature != menu_signature:
-                    icon.menu = new_menu
-                    menu_signature = signature
-            except (OSError, ValueError, TypeError):
-                continue
+        nonlocal menu_signature, menu_stamp
+        try:
+            while icon.visible:
+                time.sleep(2)
+                try:
+                    stamp = menu_inputs()
+                    if not package_watch.changed() and stamp == menu_stamp:
+                        continue
+                    menu_stamp = None
+                    new_menu, signature = build_tray_menu()
+                    if signature != menu_signature:
+                        icon.menu = new_menu
+                        menu_signature = signature
+                    menu_stamp = stamp
+                except (OSError, ValueError, TypeError):
+                    continue
+        finally:
+            package_watch.close()
 
     if tray_click_action == "menu":
         try:

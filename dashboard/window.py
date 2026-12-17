@@ -102,6 +102,7 @@ from dashboard.window_effects import (
 )
 from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
+    ComponentDirectoryWatch,
     close_shutdown_event,
     request_main_action,
     request_shutdown,
@@ -132,6 +133,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._builtin_page_registrations = dict(self._page_registry)
         self._filter_builtin_pages()
         self._component_directory = APPLICATION_DIR / "components"
+        self._package_watch = ComponentDirectoryWatch(self._component_directory)
+        self._package_cache = None
         self._component_state_path = data_directory(APPLICATION_DIR) / "components_enabled.json"
         self._component_grants_path = data_directory(APPLICATION_DIR) / "component_permissions.json"
         self._component_runtime = ComponentRuntimeManager(self, self._component_directory)
@@ -156,7 +159,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._acrylic_enabled = bool(
-            load_config(CONFIG_FILE).get("dashboard_full_acrylic", True)
+            config.get("dashboard_full_acrylic", True)
         )
         # DWM paints acrylic across the dashboard HWND, including transparent margins
         self._use_resize_input_ring = self._acrylic_enabled and sys.platform == "win32"
@@ -1187,6 +1190,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         self._closing = True
         self._component_runtime.shutdown()
+        self._package_watch.close()
         self._tray_request_timer.stop()
         self._tray_watcher.blockSignals(True)
         QApplication.instance().removeEventFilter(self._global_search)

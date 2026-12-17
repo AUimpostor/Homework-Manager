@@ -44,9 +44,12 @@ from dashboard.components.packages import (
 class DashboardComponentHost:
     """Connect dashboard component packages to the window and runtime."""
 
-    def scan_component_packages(self):
+    def scan_component_packages(self, *, reuse=False):
         try:
-            packages = discover_components(self._component_directory)
+            if self._package_watch.changed() or not reuse or self._package_cache is None:
+                self._package_cache = None
+                self._package_cache = discover_components(self._component_directory)
+            packages = self._package_cache
         except OSError as error:
             return (), set(), f"无法扫描组件目录：{error}"
         try:
