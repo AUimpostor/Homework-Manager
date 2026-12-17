@@ -150,8 +150,8 @@ DEFAULT_CONFIG = {
     "secondary_assignment_font_size": 14,
     "assignment_font_color": "#CFE8FF",
     "secondary_assignment_font_color": "#A9A9A9",
-    "title_alignment": "靠右",
-    "assignment_alignment": "靠右",
+    "title_alignment": "right",
+    "assignment_alignment": "right",
     "title_theme": "basic_color_block",
     "auto_start_display": False,
     "tray_click_action": "fluent_dashboard",
@@ -528,6 +528,11 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
+    for key in ("title_alignment", "assignment_alignment"):
+        value = config.get(key)
+        if isinstance(value, str):
+            value = {"靠左": "left", "靠右": "right"}.get(value, value)
+        config[key] = value if value in ("left", "right") else DEFAULT_CONFIG[key]
     if not isinstance(config.get("assignment_marker"), str):
         config["assignment_marker"] = DEFAULT_CONFIG["assignment_marker"]
     if config.get("assignment_marker_side") not in ("左侧", "右侧"):

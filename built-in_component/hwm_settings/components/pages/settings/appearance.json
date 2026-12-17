@@ -2,7 +2,7 @@
   "entries": [
     {
       "type": "title",
-      "label": "标题",
+      "label": "标题和科目",
       "children": [
         {
           "type": "item",
@@ -61,14 +61,24 @@
           "note": "设置标题文字对齐方式",
           "choices": [
             [
-              "靠左",
+              "left",
               "靠左"
             ],
             [
-              "靠右",
+              "right",
               "靠右"
             ]
           ]
+        },
+        {
+          "type": "item",
+          "key": "section_spacing_permill",
+          "control_type": "slider",
+          "label": "科目间距",
+          "note": "调整不同科目之间的留白",
+          "minimum": 1,
+          "maximum": 300,
+          "suffix": " ‰"
         }
       ]
     },
@@ -94,11 +104,11 @@
           "note": "设置作业文字对齐方式",
           "choices": [
             [
-              "靠左",
+              "left",
               "靠左"
             ],
             [
-              "靠右",
+              "right",
               "靠右"
             ]
           ]
@@ -137,7 +147,16 @@
           "key": "assignment_marker_side",
           "control_type": "combo",
           "label": "项目标记位置",
-          "choices": [["左侧", "左侧"], ["右侧", "右侧"]]
+          "choices": [
+            [
+              "左侧",
+              "左侧"
+            ],
+            [
+              "右侧",
+              "右侧"
+            ]
+          ]
         },
         {
           "type": "item",

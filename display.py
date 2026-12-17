@@ -293,9 +293,6 @@ def load_document(assignment_data=None):
             config[key] = DEFAULT_CONFIG[key]
     if config.get("assignment_marker_side") not in ("左侧", "右侧"):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
-    for key in ("title_alignment", "assignment_alignment"):
-        if config.get(key) not in ("靠左", "靠右"):
-            config[key] = DEFAULT_CONFIG[key]
     for key in ("title_font_color", "assignment_font_color", "secondary_assignment_font_color", "title_primary_color", "title_secondary_color", "assignment_marker_color"):
         if not isinstance(config.get(key), str) or not config[key].strip():
             config[key] = defaults[key]
@@ -414,8 +411,8 @@ class AssignmentDisplay(QWidget):
         secondary_font = self.make_font(config["secondary_assignment_font_size"])
         header_metrics = QFontMetricsF(header_font)
 
-        title_is_left = config["title_alignment"] == "靠左"
-        assignment_is_left = config["assignment_alignment"] == "靠左"
+        title_is_left = config["title_alignment"] == "left"
+        assignment_is_left = config["assignment_alignment"] == "left"
         title_background_enabled = (
             config.get("title_theme", DEFAULT_CONFIG["title_theme"]) != "none"
         )
@@ -807,10 +804,10 @@ class AssignmentDisplay(QWidget):
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
+                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
                 else:
                     slide_offset = (1.0 - eased) * 18
-                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
+                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
