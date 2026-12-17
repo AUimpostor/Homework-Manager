@@ -145,6 +145,8 @@ def build_standard_dashboard_page(page, categories):
     page.category_nav_scroll.setWidget(page.category_nav_content)
     enable_auto_hide_scrollbars(page.category_nav_scroll)
     enable_touch_scrolling(page.category_nav_scroll)
+    # 触屏越界和回弹会移动视口，此时滚动条数值可能不变
+    page.category_nav_scroll.viewport().installEventFilter(shared_sidebar._selection_bar)
     # 导航滚动时指示条要跟随当前选中行
     page.category_nav_scroll.verticalScrollBar().valueChanged.connect(
         lambda *_args: shared_sidebar._selection_bar.refresh()

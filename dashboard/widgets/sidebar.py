@@ -20,6 +20,7 @@ import random
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
+    QEvent,
     QPoint,
     QRectF,
     QSize,
@@ -252,7 +253,8 @@ class SidebarSelectionBar(QWidget):
             viewport.size(),
         )
         row = QRectF(QPoint(button.mapTo(sidebar, QPoint(0, 0))), button.size())
-        visible = row.intersected(band)
+        bounds = QRectF(scroll.mapTo(sidebar, QPoint()), scroll.size())
+        visible = row.intersected(band).intersected(bounds)
         if visible.height() < 1:
             return None
         width = max(2.0, round(self.BAR_WIDTH * self._ui_scale()))
@@ -310,15 +312,20 @@ class SidebarSelectionBar(QWidget):
             self._progress = 1.0
         self._present()
 
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Move and self._row_should_show(self._target):
+            if watched is _sidebar_scroll_area(self._target).viewport():
+                self.refresh()
+        return super().eventFilter(watched, event)
+
     def refresh(self):
         """滚动、折叠或尺寸变化后按当前选中行重新定位"""
         rect = self._row_rect(self._target)
         if rect is None:
             self._animation.stop()
+            self.hide()
             if self._row_should_show(self._target):
                 self._schedule_retry()
-            else:
-                self.hide()
             return
         self._retries = 0
         if self._animation.state() == QVariantAnimation.State.Running:
