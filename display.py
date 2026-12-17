@@ -23,20 +23,56 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
 from inline_markdown import inline_layout as assignment_layout
 
 
-def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False):
-    """Draw each explicit line at the same alignment and baseline spacing."""
+def wrapped_assignment_lines(text, font, width, right_aligned=False):
+    """Lay out formatted text within the available display width."""
     metrics = QFontMetricsF(font)
-    for index, row in enumerate(text.split("\n")):
+    rows = []
+    height = max(1, round(metrics.height()))
+    for row in text.split("\n"):
         layout, line = assignment_layout(row, font)
-        if line.isValid():
-            line_x = x - line.horizontalAdvance() if right_aligned else x
-            layout.draw(painter, QPointF(line_x, baseline + index * round(metrics.height()) - line.ascent()))
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        option.setAlignment(Qt.AlignmentFlag.AlignRight if right_aligned else Qt.AlignmentFlag.AlignLeft)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        count = 0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(1.0, width))
+            line.setPosition(QPointF(0, count * height))
+            count += 1
+        layout.endLayout()
+        rows.append((layout, max(1, count)))
+    return rows, height
+
+
+def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False, width=None):
+    """Draw wrapped lines at the requested baseline and alignment."""
+    if width is None:
+        width = max(1, painter.device().width() - 2)
+    rows, height = wrapped_assignment_lines(text, font, width, right_aligned)
+    left = x - width if right_aligned else x
+    top = baseline - QFontMetricsF(font).ascent()
+    for layout, count in rows:
+        layout.draw(painter, QPointF(left, top))
+        top += count * height
+    return sum(count for _, count in rows) * height
+
+
+def assignment_text(assignment, config):
+    return "{}{}{}".format(
+        "" if assignment.get("ignore_prefix", False) else config["assignment_prefix"],
+        assignment["assignment"],
+        "" if assignment.get("ignore_suffix", False) else config["assignment_suffix"],
+    )
 
 from runtime import (
     close_config_reload_event,
@@ -347,8 +383,6 @@ class AssignmentDisplay(QWidget):
         assignment_font = self.make_font(config["assignment_font_size"])
         secondary_font = self.make_font(config["secondary_assignment_font_size"])
         header_metrics = QFontMetricsF(header_font)
-        assignment_metrics = QFontMetricsF(assignment_font)
-        secondary_metrics = QFontMetricsF(secondary_font)
 
         title_is_left = config["title_alignment"] == "靠左"
         assignment_is_left = config["assignment_alignment"] == "靠左"
@@ -368,16 +402,15 @@ class AssignmentDisplay(QWidget):
         main_x = 0 if title_is_left else width - main_width - guide_width
 
         total_height = 0
+        text_width = max(1, width - 2)
         for _subject_name, assignments in self.sections:
             total_height += header_block
             for assignment in assignments:
-                metrics = secondary_metrics if assignment.get("secondary") else assignment_metrics
-                line_count = assignment["assignment"].count("\n") + 1
-                if not assignment.get("ignore_prefix", False):
-                    line_count += config["assignment_prefix"].count("\n")
-                if not assignment.get("ignore_suffix", False):
-                    line_count += config["assignment_suffix"].count("\n")
-                total_height += 4 + int(round(metrics.height())) * line_count
+                font = secondary_font if assignment.get("secondary") else assignment_font
+                rows, line_height = wrapped_assignment_lines(
+                    assignment_text(assignment, config), font, text_width, not assignment_is_left
+                )
+                total_height += 4 + line_height * sum(count for _, count in rows)
             total_height += spacing
         self.block_height = max(0, total_height)
         self.loop_start = self.block_height + self.permill_y(
@@ -411,8 +444,6 @@ class AssignmentDisplay(QWidget):
                 secondary_outline = blend_color(
                     config["title_secondary_color"], opacity
                 )
-            assignment_prefix = config["assignment_prefix"]
-            assignment_suffix = config["assignment_suffix"]
 
             y = 0
             for subject_name, assignments in self.sections:
@@ -447,12 +478,8 @@ class AssignmentDisplay(QWidget):
                 cursor = y + header_block
                 for assignment in assignments:
                     is_secondary = assignment.get("secondary", False)
-                    metrics = secondary_metrics if is_secondary else assignment_metrics
-                    text = "{}{}{}".format(
-                        "" if assignment.get("ignore_prefix", False) else assignment_prefix,
-                        assignment["assignment"],
-                        "" if assignment.get("ignore_suffix", False) else assignment_suffix,
-                    )
+                    metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
+                    text = assignment_text(assignment, config)
                     occurrence_key = (subject_name, text)
                     occurrence = occurrence_counts.get(occurrence_key, 0)
                     occurrence_counts[occurrence_key] = occurrence + 1
@@ -474,8 +501,13 @@ class AssignmentDisplay(QWidget):
                         text_x, text_baseline, text, font, color
                     )
                     if assignment_key not in self._transition_suppressed:
-                        draw_assignment_lines(painter, text_x, text_baseline, text, font, not assignment_is_left)
-                    cursor += 4 + int(round(metrics.height())) * (text.count("\n") + 1)
+                        text_height = draw_assignment_lines(
+                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width
+                        )
+                    else:
+                        rows, line_height = wrapped_assignment_lines(text, font, text_width, not assignment_is_left)
+                        text_height = line_height * sum(count for _, count in rows)
+                    cursor += 4 + text_height
                 y = cursor + spacing
 
             painter.end()
@@ -748,10 +780,10 @@ class AssignmentDisplay(QWidget):
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    draw_assignment_lines(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左")
+                    draw_assignment_lines(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2))
                 else:
                     slide_offset = (1.0 - eased) * 18
-                    draw_assignment_lines(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左")
+                    draw_assignment_lines(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2))
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
@@ -858,6 +890,17 @@ class AssignmentDisplay(QWidget):
         self.build_content()
         self.update()
         self.schedule(100, self.auto_scroll)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "content_pixmap", None) is not None:
+            self.build_content()
+            self.offset = min(self.offset, self.scroll_limit())
+            self.update()
+            if self._transition_phase is None:
+                self.generation += 1
+                self.cancel_schedule()
+                self.schedule(100, self.auto_scroll)
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.DevicePixelRatioChange:
