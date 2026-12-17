@@ -28,6 +28,16 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from inline_markdown import inline_layout as assignment_layout
 
+
+def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False):
+    """Draw each explicit line at the same alignment and baseline spacing."""
+    metrics = QFontMetricsF(font)
+    for index, row in enumerate(text.split("\n")):
+        layout, line = assignment_layout(row, font)
+        if line.isValid():
+            line_x = x - line.horizontalAdvance() if right_aligned else x
+            layout.draw(painter, QPointF(line_x, baseline + index * round(metrics.height()) - line.ascent()))
+
 from runtime import (
     close_config_reload_event,
     close_display_assignment_channel,
@@ -362,7 +372,12 @@ class AssignmentDisplay(QWidget):
             total_height += header_block
             for assignment in assignments:
                 metrics = secondary_metrics if assignment.get("secondary") else assignment_metrics
-                total_height += 4 + int(round(metrics.height()))
+                line_count = assignment["assignment"].count("\n") + 1
+                if not assignment.get("ignore_prefix", False):
+                    line_count += config["assignment_prefix"].count("\n")
+                if not assignment.get("ignore_suffix", False):
+                    line_count += config["assignment_suffix"].count("\n")
+                total_height += 4 + int(round(metrics.height())) * line_count
             total_height += spacing
         self.block_height = max(0, total_height)
         self.loop_start = self.block_height + self.permill_y(
@@ -450,19 +465,17 @@ class AssignmentDisplay(QWidget):
                     )
                     painter.setFont(font)
                     painter.setPen(color)
-                    layout, line = assignment_layout(text, font)
                     text_baseline = cursor + 4 + metrics.ascent()
                     if assignment_is_left:
                         text_x = 1
                     else:
-                        text_x = width - 1 - (line.horizontalAdvance() if line.isValid() else 0)
+                        text_x = width - 1
                     assignment_positions[assignment_key] = (
                         text_x, text_baseline, text, font, color
                     )
                     if assignment_key not in self._transition_suppressed:
-                        if line.isValid():
-                            layout.draw(painter, QPointF(text_x, text_baseline - line.ascent()))
-                    cursor += 4 + int(round(metrics.height()))
+                        draw_assignment_lines(painter, text_x, text_baseline, text, font, not assignment_is_left)
+                    cursor += 4 + int(round(metrics.height())) * (text.count("\n") + 1)
                 y = cursor + spacing
 
             painter.end()
@@ -732,17 +745,13 @@ class AssignmentDisplay(QWidget):
                 if leaving:
                     italic_font = QFont(font)
                     italic_font.setItalic(True)
-                    layout, line = assignment_layout(text, italic_font)
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    if line.isValid():
-                        layout.draw(painter, QPointF(0.0, -line.ascent()))
+                    draw_assignment_lines(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左")
                 else:
-                    layout, line = assignment_layout(text, font)
                     slide_offset = (1.0 - eased) * 18
-                    if line.isValid():
-                        layout.draw(painter, QPointF(x, baseline - self.offset + slide_offset - line.ascent()))
+                    draw_assignment_lines(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左")
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
