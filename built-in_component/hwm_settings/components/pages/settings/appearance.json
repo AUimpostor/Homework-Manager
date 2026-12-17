@@ -48,7 +48,6 @@
           "key": "title_font_size",
           "control_type": "slider",
           "label": "标题字号",
-          "note": "标题文字大小",
           "minimum": 1,
           "maximum": 200,
           "suffix": " px"
@@ -91,7 +90,6 @@
           "key": "assignment_font_size",
           "control_type": "slider",
           "label": "作业字号",
-          "note": "主要作业文字大小",
           "minimum": 1,
           "maximum": 200,
           "suffix": " px"
@@ -124,7 +122,6 @@
           "key": "secondary_assignment_font_size",
           "control_type": "slider",
           "label": "次要作业字号",
-          "note": "次要作业文字大小",
           "minimum": 1,
           "maximum": 200,
           "suffix": " px"

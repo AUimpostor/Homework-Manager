@@ -80,14 +80,14 @@ class DashboardSettingsPage(DashboardPage):
     CATEGORY_DEFINITIONS = (
         {
             "display_name": "作业浮窗",
-            "content": "亮度和颜色、缩放与布局、显示区域",
+            "content": "设置作业浮窗窗口",
             "glyph": "\uE7F4",
             "id": "display",
             "builder": "_build_display_category",
         },
         {
             "display_name": "作业显示",
-            "content": "标题、作业文字和显示样式",
+            "content": "调整显示的作业内容",
             "glyph": "\uE790",
             "id": "appearance",
             "builder": "_build_appearance_category",
