@@ -19,11 +19,12 @@ import json
 import sys
 import threading
 import tkinter as tk
+from tkinter import font as tkfont
 from datetime import datetime
 from tkinter import messagebox, ttk
 from pathlib import Path
 
-from config import backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
+from config import assignment_marker, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
 from runtime import (
     close_shutdown_event,
     configure_tk_scaling,
@@ -72,8 +73,7 @@ def visible_sections(data=None):
                     if isinstance(text, str) and text.strip():
                         visible.append({
                             "assignment": text.strip(),
-                            "ignore_prefix": assignment.get("ignore_prefix", False) is True,
-                            "ignore_suffix": assignment.get("ignore_suffix", False) is True,
+                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
@@ -216,28 +216,71 @@ class Assignmentpreview:
             xscrollcommand=horizontal_scrollbar.set,
         )
         preview.grid(row=0, column=0, sticky="nsew")
+        self._preview_resize_job = None
+        preview.bind("<Configure>", self._preview_resized)
         vertical_scrollbar.grid(row=0, column=1, sticky="ns")
         horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
         content_frame.grid_rowconfigure(0, weight=1)
         content_frame.grid_columnconfigure(0, weight=1)
 
+    def _preview_resized(self, _event):
+        if self._preview_resize_job is not None:
+            self.root.after_cancel(self._preview_resize_job)
+        self._preview_resize_job = self.root.after(80, self._render_after_resize)
+
+    def _render_after_resize(self):
+        self._preview_resize_job = None
+        self.render_sections()
+
     def render_sections(self):
         preview = self.preview
         preview.delete("1.0", "end")
+        self._preview_fonts = []
         if not self.sections:
             message = "（今天没有作业）" if self.viewing_today else "（该档案没有作业）"
             preview.insert("end", message, "empty")
             return
+        width = max(3, preview.winfo_width() - 4) if preview.winfo_width() > 1 else 300
+        fonts = [tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=max(1, round(self.base_sizes[key] * self.zoom_percent / 100)))
+                 for key in ("assignment", "secondary")]
+        count = max((len(items) for _, items in self.sections), default=0)
+        markers = [assignment_marker({}, self.config, number) for number in range(1, max(1, count) + 1)]
+        marker_width = min(width // 3, max(font.measure(marker.replace("\n", " ")) for font in fonts for marker in markers))
+        self._marker_columns = (marker_width, 0) if self.config["assignment_marker_side"] == "左侧" else (0, marker_width)
+        self._assignment_width = width
         for section_index, (name, assignments) in enumerate(self.sections):
             preview.insert("end", name + "\n", "subject")
-            for assignment in assignments:
-                prefix = "" if assignment.get("ignore_prefix", False) else self.config.get("assignment_prefix", "")
-                suffix = "" if assignment.get("ignore_suffix", False) else self.config.get("assignment_suffix", "")
-                text = "{}{}{}\n".format(prefix, assignment["assignment"], suffix)
-                tag = "secondary" if assignment.get("secondary", False) else "assignment"
-                preview.insert("end", text, tag)
+            for number, assignment in enumerate(assignments, 1):
+                self._insert_assignment(assignment, number)
             if section_index < len(self.sections) - 1:
                 preview.insert("end", "\n")
+
+    def _insert_assignment(self, assignment, number):
+        size = max(1, round(self.base_sizes["secondary" if assignment.get("secondary") else "assignment"] * self.zoom_percent / 100))
+        font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=size)
+        self._preview_fonts.append(font)
+        width = self._assignment_width
+        marker = assignment_marker(assignment, self.config, number).replace("\n", " ")
+        columns = self._marker_columns
+        body_width = max(1, width - sum(columns))
+        frame = tk.Frame(self.preview, background="white", width=width)
+        frame.columnconfigure(0, minsize=columns[0])
+        frame.columnconfigure(1, minsize=body_width, weight=1)
+        frame.columnconfigure(2, minsize=columns[1])
+        if marker:
+            left = self.config["assignment_marker_side"] == "左侧"
+            anchor = "nw" if left else "ne"
+            tk.Label(frame, text=marker, font=font, foreground=self.config["assignment_marker_color"], background="white",
+                     anchor=anchor, padx=0, pady=0, borderwidth=0).grid(row=0, column=0 if left else 2, sticky=anchor)
+        justify = "left" if self.justify == "left" else "right"
+        body = tk.Label(frame, text=assignment["assignment"], font=font, background="white", anchor="nw" if justify == "left" else "ne",
+                        justify=justify, wraplength=body_width, padx=0, pady=0, borderwidth=0)
+        body.grid(row=0, column=1, sticky="new")
+        frame.grid_propagate(False)
+        frame.configure(height=max(font.metrics("linespace"), body.winfo_reqheight()))
+        self.preview.window_create("end", window=frame, align="top")
+        self.preview.insert("end", "\n")
+
 
     def show_today(self):
         self.viewing_today = True
@@ -356,6 +399,7 @@ class Assignmentpreview:
                 tag,
                 font=("Microsoft YaHei UI", size, *self.preview_tags[tag]),
             )
+        self.render_sections()
 
 
 def main():

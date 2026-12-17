@@ -74,7 +74,7 @@
     },
     {
       "type": "title",
-      "label": "作业文字",
+      "label": "作业项目",
       "children": [
         {
           "type": "item",
@@ -127,17 +127,23 @@
         },
         {
           "type": "item",
-          "key": "assignment_prefix",
+          "key": "assignment_marker",
           "control_type": "text",
-          "label": "作业前缀",
-          "note": "显示在每项作业前"
+          "label": "项目标记",
+          "note": "可用的变量：%n% 作业序号"
         },
         {
           "type": "item",
-          "key": "assignment_suffix",
-          "control_type": "text",
-          "label": "作业后缀",
-          "note": "显示在每项作业后"
+          "key": "assignment_marker_side",
+          "control_type": "combo",
+          "label": "项目标记位置",
+          "choices": [["左侧", "左侧"], ["右侧", "右侧"]]
+        },
+        {
+          "type": "item",
+          "key": "assignment_marker_color",
+          "control_type": "color",
+          "label": "项目标记颜色"
         }
       ]
     }

@@ -67,12 +67,40 @@ def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False,
     return sum(count for _, count in rows) * height
 
 
-def assignment_text(assignment, config):
-    return "{}{}{}".format(
-        "" if assignment.get("ignore_prefix", False) else config["assignment_prefix"],
-        assignment["assignment"],
-        "" if assignment.get("ignore_suffix", False) else config["assignment_suffix"],
-    )
+def assignment_text(assignment, config, number):
+    marker = assignment_marker(assignment, config, number)
+    return (marker, assignment["assignment"], "") if config["assignment_marker_side"] == "左侧" else ("", assignment["assignment"], marker)
+
+
+def marker_widths(config, fonts, width, count):
+    """Reserve shared columns even for assignments that hide a marker."""
+    markers = [assignment_marker({}, config, number) for number in range(1, max(1, count) + 1)]
+    marker_width = max(QFontMetricsF(font).horizontalAdvance(marker.replace("\n", " "))
+                       for font in fonts for marker in markers)
+    limit = max(0.0, (width - 1) / 3)
+    marker_width = min(limit, marker_width)
+    return (marker_width, 0) if config["assignment_marker_side"] == "左侧" else (0, marker_width)
+
+
+def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color):
+    left = x - width if right_aligned else x
+    prefix, body, suffix = item
+    left_width, right_width = columns
+    body_width = max(1, width - left_width - right_width)
+    metrics = QFontMetricsF(font)
+    painter.save()
+    painter.setPen(QColor(marker_color))
+    painter.setClipRect(QRectF(left, baseline - metrics.ascent(), left_width, metrics.height()), Qt.ClipOperation.IntersectClip)
+    painter.drawText(QPointF(left, baseline), prefix.replace("\n", " "))
+    painter.restore()
+    painter.save()
+    painter.setPen(QColor(marker_color))
+    painter.setClipRect(QRectF(left + width - right_width, baseline - metrics.ascent(), right_width, metrics.height()), Qt.ClipOperation.IntersectClip)
+    suffix = suffix.replace("\n", " ")
+    painter.drawText(QPointF(left + width - metrics.horizontalAdvance(suffix), baseline), suffix)
+    painter.restore()
+    return draw_assignment_lines(painter, left + left_width + (body_width if right_aligned else 0),
+                                 baseline, body, font, right_aligned, body_width)
 
 from runtime import (
     close_config_reload_event,
@@ -87,6 +115,7 @@ from runtime import (
     wait_for_shutdown,
 )
 from config import (
+    assignment_marker,
     DEFAULT_CONFIG,
     DISPLAY_ANIMATION_DEFAULTS,
     DISPLAY_ANIMATION_REGISTRY,
@@ -171,8 +200,7 @@ def format_assignment(work_list):
                     ):
                         assignments.append({
                             "assignment": text.strip(),
-                            "ignore_prefix": assignment.get("ignore_prefix", False) is True,
-                            "ignore_suffix": assignment.get("ignore_suffix", False) is True,
+                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if assignments:
@@ -260,13 +288,15 @@ def load_document(assignment_data=None):
     if config["display_range_bottom_percent"] <= config["display_range_top_percent"]:
         config["display_range_top_percent"] = DEFAULT_CONFIG["display_range_top_percent"]
         config["display_range_bottom_percent"] = DEFAULT_CONFIG["display_range_bottom_percent"]
-    for key in ("assignment_prefix", "assignment_suffix"):
+    for key in ("assignment_marker",):
         if not isinstance(config.get(key), str):
             config[key] = DEFAULT_CONFIG[key]
+    if config.get("assignment_marker_side") not in ("左侧", "右侧"):
+        config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     for key in ("title_alignment", "assignment_alignment"):
         if config.get(key) not in ("靠左", "靠右"):
             config[key] = DEFAULT_CONFIG[key]
-    for key in ("title_font_color", "assignment_font_color", "secondary_assignment_font_color", "title_primary_color", "title_secondary_color"):
+    for key in ("title_font_color", "assignment_font_color", "secondary_assignment_font_color", "title_primary_color", "title_secondary_color", "assignment_marker_color"):
         if not isinstance(config.get(key), str) or not config[key].strip():
             config[key] = defaults[key]
 
@@ -403,12 +433,15 @@ class AssignmentDisplay(QWidget):
 
         total_height = 0
         text_width = max(1, width - 2)
+        self._marker_columns = marker_widths(config, (assignment_font, secondary_font), text_width,
+                                            max((len(items) for _, items in self.sections), default=0))
+        body_width = max(1, text_width - sum(self._marker_columns))
         for _subject_name, assignments in self.sections:
             total_height += header_block
             for assignment in assignments:
                 font = secondary_font if assignment.get("secondary") else assignment_font
                 rows, line_height = wrapped_assignment_lines(
-                    assignment_text(assignment, config), font, text_width, not assignment_is_left
+                    assignment["assignment"], font, body_width, not assignment_is_left
                 )
                 total_height += 4 + line_height * sum(count for _, count in rows)
             total_height += spacing
@@ -476,10 +509,10 @@ class AssignmentDisplay(QWidget):
                     )
 
                 cursor = y + header_block
-                for assignment in assignments:
+                for number, assignment in enumerate(assignments, 1):
                     is_secondary = assignment.get("secondary", False)
                     metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
-                    text = assignment_text(assignment, config)
+                    text = assignment_text(assignment, config, number)
                     occurrence_key = (subject_name, text)
                     occurrence = occurrence_counts.get(occurrence_key, 0)
                     occurrence_counts[occurrence_key] = occurrence + 1
@@ -501,11 +534,11 @@ class AssignmentDisplay(QWidget):
                         text_x, text_baseline, text, font, color
                     )
                     if assignment_key not in self._transition_suppressed:
-                        text_height = draw_assignment_lines(
-                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width
+                        text_height = draw_assignment_item(
+                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width, self._marker_columns, config["assignment_marker_color"]
                         )
                     else:
-                        rows, line_height = wrapped_assignment_lines(text, font, text_width, not assignment_is_left)
+                        rows, line_height = wrapped_assignment_lines(text[1], font, body_width, not assignment_is_left)
                         text_height = line_height * sum(count for _, count in rows)
                     cursor += 4 + text_height
                 y = cursor + spacing
@@ -558,17 +591,11 @@ class AssignmentDisplay(QWidget):
         )
 
     def _assignment_keys_for_sections(self, sections):
-        prefix = self.config["assignment_prefix"]
-        suffix = self.config["assignment_suffix"]
         occurrence_counts = {}
         keys = set()
         for subject_name, assignments in sections:
-            for assignment in assignments:
-                text = "{}{}{}".format(
-                    "" if assignment.get("ignore_prefix", False) else prefix,
-                    assignment["assignment"],
-                    "" if assignment.get("ignore_suffix", False) else suffix,
-                )
+            for number, assignment in enumerate(assignments, 1):
+                text = assignment_text(assignment, self.config, number)
                 occurrence_key = (subject_name, text)
                 occurrence = occurrence_counts.get(occurrence_key, 0)
                 occurrence_counts[occurrence_key] = occurrence + 1
@@ -780,10 +807,10 @@ class AssignmentDisplay(QWidget):
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    draw_assignment_lines(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2))
+                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
                 else:
                     slide_offset = (1.0 - eased) * 18
-                    draw_assignment_lines(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2))
+                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "靠左", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"

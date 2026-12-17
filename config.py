@@ -38,6 +38,20 @@ BACKUP_EXTENSIONS = {
 }
 
 
+def marker_hidden(assignment, config):
+    if "hide_marker" in assignment:
+        return assignment["hide_marker"] is True
+    legacy_key = "ignore_prefix" if config.get("assignment_marker_side") == "左侧" else "ignore_suffix"
+    return assignment.get(legacy_key) is True
+
+
+def assignment_marker(assignment, config, number):
+    """Resolve the optional marker for a one-based subject position."""
+    if marker_hidden(assignment, config):
+        return ""
+    return config.get("assignment_marker", "").replace("%n%", str(number))
+
+
 def backup_directory(application_dir, backup_type):
     if backup_type not in BACKUP_TYPES:
         raise ValueError("未知档案类型: {}".format(backup_type))
@@ -144,8 +158,9 @@ DEFAULT_CONFIG = {
     "open_action": "fluent_dashboard",
     "school": "",
     "class": "",
-    "assignment_prefix": "",
-    "assignment_suffix": " -",
+    "assignment_marker": " -",
+    "assignment_marker_side": "右侧",
+    "assignment_marker_color": "#808080",
     "dashboard_full_acrylic": True,
     "dashboard_dark_mode": False,
     "tray_menu_visible_actions": [
@@ -460,6 +475,12 @@ def load_config_document(config_file):
                 config_item = item.get("config") if isinstance(item.get("config"), dict) else item
             if isinstance(config_item, dict):
                 config.update(config_item)
+                if "assignment_marker" not in config_item and any(key in config_item for key in ("assignment_prefix", "assignment_suffix")):
+                    side = "左侧" if config_item.get("assignment_prefix") else "右侧"
+                    config["assignment_marker_side"] = side
+                    config["assignment_marker"] = config_item.get("assignment_prefix" if side == "左侧" else "assignment_suffix", "")
+                config.pop("assignment_prefix", None)
+                config.pop("assignment_suffix", None)
                 for old_key, new_key in (
                     ("title_width", "title_width_permill"),
                     ("title_length", "title_length_permill"),
@@ -507,6 +528,12 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
+    if not isinstance(config.get("assignment_marker"), str):
+        config["assignment_marker"] = DEFAULT_CONFIG["assignment_marker"]
+    if config.get("assignment_marker_side") not in ("左侧", "右侧"):
+        config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
+    if not isinstance(config.get("assignment_marker_color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["assignment_marker_color"]):
+        config["assignment_marker_color"] = DEFAULT_CONFIG["assignment_marker_color"]
     config.pop("fluent_dashboard_geometry", None)
     # 旧版“仪表盘”入口已移除，统一回退到仪表盘
     for key in ("open_action", "tray_click_action"):

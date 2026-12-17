@@ -40,7 +40,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from config import data_directory, load_config, load_assignment_data
+from config import assignment_marker, data_directory, load_config, load_assignment_data
 from appIdentity import APP_ID
 
 
@@ -234,8 +234,7 @@ def assignment_text(directory=APP_DIR):
                     if isinstance(text, str) and text.strip():
                         visible.append({
                             "assignment": text.strip(),
-                            "ignore_prefix": assignment.get("ignore_prefix", False) is True,
-                            "ignore_suffix": assignment.get("ignore_suffix", False) is True,
+                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
@@ -261,11 +260,14 @@ def _render_assignment_html(sections, app_config):
     alignment = "left" if app_config.get("assignment_alignment") == "靠左" else "right"
     for name, assignments in sections:
         html_assignments = []
-        for assignment in assignments:
-            prefix = "" if assignment.get("ignore_prefix", False) else app_config.get("assignment_prefix", "")
-            suffix = "" if assignment.get("ignore_suffix", False) else app_config.get("assignment_suffix", "")
-            text = "{}{}{}".format(prefix, assignment["assignment"], suffix)
-            html_text = html.escape(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+        for number, assignment in enumerate(assignments, 1):
+            marker = assignment_marker(assignment, app_config, number)
+            marker_html = html.escape(marker)
+            color = str(app_config.get("assignment_marker_color", ""))
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                marker_html = '<span style="color:{}">{}</span>'.format(color, marker_html)
+            body_html = html.escape(assignment["assignment"]).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+            html_text = marker_html + body_html if app_config.get("assignment_marker_side") == "左侧" else body_html + marker_html
             font_size = "xx-small" if assignment.get("secondary", False) else "medium"
             # Use table rows: mail clients reliably retain row spacing, while
             # adjacent inline divs and repeated <br> elements may be collapsed.
@@ -293,10 +295,9 @@ def _render_push_content(settings, person, sections, app_config):
     lines = []
     for name, assignments in sections:
         lines.append(name + "：")
-        for assignment in assignments:
-            prefix = "" if assignment.get("ignore_prefix", False) else app_config.get("assignment_prefix", "")
-            suffix = "" if assignment.get("ignore_suffix", False) else app_config.get("assignment_suffix", "")
-            text = "{}{}{}".format(prefix, assignment["assignment"], suffix)
+        for number, assignment in enumerate(assignments, 1):
+            marker = assignment_marker(assignment, app_config, number)
+            text = marker + assignment["assignment"] if app_config.get("assignment_marker_side") == "左侧" else assignment["assignment"] + marker
             lines.append("  " + text)
         lines.append("")
 

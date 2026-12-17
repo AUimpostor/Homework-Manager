@@ -38,6 +38,7 @@ from config import (
     data_directory,
     load_assignment_data,
     load_config,
+    marker_hidden,
     save_assignment_data,
     save_config,
 )
@@ -769,8 +770,7 @@ class DashboardAssignmentPage(DashboardPage):
         hide = SettingsSwitch("隐藏", show_state_text=False)
         hide.apply_scale(self._scale)
         hide.setChecked(original.get("hide", False))
-        ignore_prefix_value = bool(original.get("ignore_prefix", False))
-        ignore_suffix_value = bool(original.get("ignore_suffix", False))
+        hide_marker_value = marker_hidden(original, load_config(CONFIG_FILE))
         secondary = SettingsSwitch("次要作业", show_state_text=False)
         secondary.apply_scale(self._scale)
         secondary.setChecked(original.get("secondary", False))
@@ -787,34 +787,18 @@ class DashboardAssignmentPage(DashboardPage):
         def open_advanced_options():
             page = QWidget()
             layout = QVBoxLayout(page)
-            prefix_control = SettingsSwitch(
-                "忽略前缀", show_state_text=False
-            )
-            prefix_control.apply_scale(self._scale)
-            prefix_control.setChecked(ignore_prefix_value)
-            prefix_control.toggled.connect(
-                lambda checked: state.update(ignore_prefix=checked)
-            )
-            suffix_control = SettingsSwitch(
-                "忽略后缀", show_state_text=False
-            )
-            suffix_control.apply_scale(self._scale)
-            suffix_control.setChecked(ignore_suffix_value)
-            suffix_control.toggled.connect(
-                lambda checked: state.update(ignore_suffix=checked)
-            )
-            layout.addWidget(prefix_control)
-            layout.addWidget(suffix_control)
+            marker_control = SettingsSwitch("隐藏项目标记", show_state_text=False)
+            marker_control.apply_scale(self._scale)
+            marker_control.setChecked(state["hide_marker"])
+            marker_control.toggled.connect(lambda checked: state.update(hide_marker=checked))
+            layout.addWidget(marker_control)
             layout.addStretch(1)
             self.dashboard.show_top_level_popup(
                 ("更改作业" if editing else "添加作业") + " - 拓展选项",
                 custom_content=page,
             )
 
-        state = {
-            "ignore_prefix": ignore_prefix_value,
-            "ignore_suffix": ignore_suffix_value,
-        }
+        state = {"hide_marker": hide_marker_value}
         advanced_options.clicked.connect(open_advanced_options)
 
         schedule_box = QGroupBox("计划")
@@ -949,11 +933,12 @@ class DashboardAssignmentPage(DashboardPage):
                     not schedule_is_active(schedule)
                     if schedule is not None else hide.isChecked()
                 ),
-                "ignore_prefix": state["ignore_prefix"],
-                "ignore_suffix": state["ignore_suffix"],
+                "hide_marker": state["hide_marker"],
                 "secondary": secondary.isChecked(),
                 "date_modified": now,
             })
+            changed.pop("ignore_prefix", None)
+            changed.pop("ignore_suffix", None)
             if schedule is None:
                 changed.pop("schedule", None)
             else:
