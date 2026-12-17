@@ -245,7 +245,8 @@ class Assignmentpreview:
                  for key in ("assignment", "secondary")]
         count = max((len(items) for _, items in self.sections), default=0)
         markers = [assignment_marker({}, self.config, number) for number in range(1, max(1, count) + 1)]
-        marker_width = min(width // 3, max(font.measure(marker.replace("\n", " ")) for font in fonts for marker in markers))
+        marker_fonts = [tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=-max(1, round(font.metrics("linespace") * self.config["assignment_marker_size_percent"] / 100))) for font in fonts]
+        marker_width = min(width // 3, max(font.measure(marker.replace("\n", " ")) for font in marker_fonts for marker in markers))
         self._marker_columns = (marker_width, 0) if self.config["assignment_marker_side"] == "左侧" else (0, marker_width)
         self._assignment_width = width
         for section_index, (name, assignments) in enumerate(self.sections):
@@ -259,6 +260,8 @@ class Assignmentpreview:
         size = max(1, round(self.base_sizes["secondary" if assignment.get("secondary") else "assignment"] * self.zoom_percent / 100))
         font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=size)
         self._preview_fonts.append(font)
+        marker_font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=-max(1, round(self.root.winfo_fpixels(f"{size}p") * self.config["assignment_marker_size_percent"] / 100)))
+        self._preview_fonts.append(marker_font)
         width = self._assignment_width
         marker = assignment_marker(assignment, self.config, number).replace("\n", " ")
         columns = self._marker_columns
@@ -267,17 +270,21 @@ class Assignmentpreview:
         frame.columnconfigure(0, minsize=columns[0])
         frame.columnconfigure(1, minsize=body_width, weight=1)
         frame.columnconfigure(2, minsize=columns[1])
+        first_height = font.metrics("linespace")
+        marker_height = marker_font.metrics("linespace") if marker else 0
+        top_padding = max(0, (marker_height - first_height + 1) // 2)
         if marker:
             left = self.config["assignment_marker_side"] == "左侧"
             anchor = "nw" if left else "ne"
-            tk.Label(frame, text=marker, font=font, foreground=self.config["assignment_marker_color"], background="white",
-                     anchor=anchor, padx=0, pady=0, borderwidth=0).grid(row=0, column=0 if left else 2, sticky=anchor)
+            label = tk.Label(frame, text=marker, font=marker_font, foreground=self.config["assignment_marker_color"], background="white",
+                             anchor=anchor, padx=0, pady=0, borderwidth=0)
+            label.place(relx=0 if left else 1, y=max(0, (first_height - marker_height) // 2), anchor=anchor)
         justify = "left" if self.justify == "left" else "right"
         body = tk.Label(frame, text=assignment["assignment"], font=font, background="white", anchor="nw" if justify == "left" else "ne",
                         justify=justify, wraplength=body_width, padx=0, pady=0, borderwidth=0)
-        body.grid(row=0, column=1, sticky="new")
+        body.grid(row=0, column=1, sticky="new", pady=(top_padding, 0))
         frame.grid_propagate(False)
-        frame.configure(height=max(font.metrics("linespace"), body.winfo_reqheight()))
+        frame.configure(height=max(body.winfo_reqheight() + top_padding, marker_height))
         self.preview.window_create("end", window=frame, align="top")
         self.preview.insert("end", "\n")
 

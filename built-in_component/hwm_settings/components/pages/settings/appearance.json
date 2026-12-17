@@ -163,6 +163,16 @@
           "key": "assignment_marker_color",
           "control_type": "color",
           "label": "项目标记颜色"
+        },
+        {
+          "type": "item",
+          "key": "assignment_marker_size_percent",
+          "control_type": "slider",
+          "label": "项目标记大小",
+          "note": "以作业字号为基准",
+          "minimum": 1,
+          "maximum": 150,
+          "suffix": "%"
         }
       ]
     }

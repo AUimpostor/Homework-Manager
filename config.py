@@ -158,9 +158,10 @@ DEFAULT_CONFIG = {
     "open_action": "fluent_dashboard",
     "school": "",
     "class": "",
-    "assignment_marker": " -",
+    "assignment_marker": "- %n%",
     "assignment_marker_side": "右侧",
-    "assignment_marker_color": "#808080",
+    "assignment_marker_color": "#E1F1FF",
+    "assignment_marker_size_percent": 75,
     "dashboard_full_acrylic": True,
     "dashboard_dark_mode": False,
     "tray_menu_visible_actions": [
@@ -528,6 +529,10 @@ def load_config_document(config_file):
 
 def load_config(config_file):
     config, _legacy_data = load_config_document(config_file)
+    try:
+        config["assignment_marker_size_percent"] = max(1, min(150, int(config["assignment_marker_size_percent"])))
+    except (KeyError, TypeError, ValueError):
+        config["assignment_marker_size_percent"] = DEFAULT_CONFIG["assignment_marker_size_percent"]
     for key in ("title_alignment", "assignment_alignment"):
         value = config.get(key)
         if isinstance(value, str):

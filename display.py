@@ -72,33 +72,47 @@ def assignment_text(assignment, config, number):
     return (marker, assignment["assignment"], "") if config["assignment_marker_side"] == "左侧" else ("", assignment["assignment"], marker)
 
 
+def marker_font(font, percent):
+    result = QFont(font)
+    if font.pointSizeF() > 0:
+        result.setPointSizeF(max(0.1, font.pointSizeF() * percent / 100))
+    else:
+        result.setPixelSize(max(1, round(font.pixelSize() * percent / 100)))
+    return result
+
+
 def marker_widths(config, fonts, width, count):
     """Reserve shared columns even for assignments that hide a marker."""
     markers = [assignment_marker({}, config, number) for number in range(1, max(1, count) + 1)]
-    marker_width = max(QFontMetricsF(font).horizontalAdvance(marker.replace("\n", " "))
+    marker_width = max(QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"])).horizontalAdvance(marker.replace("\n", " "))
                        for font in fonts for marker in markers)
     limit = max(0.0, (width - 1) / 3)
     marker_width = min(limit, marker_width)
     return (marker_width, 0) if config["assignment_marker_side"] == "左侧" else (0, marker_width)
 
 
-def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color):
+def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color, marker_percent):
     left = x - width if right_aligned else x
     prefix, body, suffix = item
     left_width, right_width = columns
     body_width = max(1, width - left_width - right_width)
-    metrics = QFontMetricsF(font)
+    mark_font = marker_font(font, marker_percent)
+    painter.setFont(mark_font)
+    metrics = QFontMetricsF(mark_font)
+    body_metrics = QFontMetricsF(font)
+    marker_baseline = baseline - body_metrics.ascent() + (body_metrics.height() - metrics.height()) / 2 + metrics.ascent()
     painter.save()
     painter.setPen(QColor(marker_color))
-    painter.setClipRect(QRectF(left, baseline - metrics.ascent(), left_width, metrics.height()), Qt.ClipOperation.IntersectClip)
-    painter.drawText(QPointF(left, baseline), prefix.replace("\n", " "))
+    painter.setClipRect(QRectF(left, marker_baseline - metrics.ascent(), left_width, metrics.height()), Qt.ClipOperation.IntersectClip)
+    painter.drawText(QPointF(left, marker_baseline), prefix.replace("\n", " "))
     painter.restore()
     painter.save()
     painter.setPen(QColor(marker_color))
-    painter.setClipRect(QRectF(left + width - right_width, baseline - metrics.ascent(), right_width, metrics.height()), Qt.ClipOperation.IntersectClip)
+    painter.setClipRect(QRectF(left + width - right_width, marker_baseline - metrics.ascent(), right_width, metrics.height()), Qt.ClipOperation.IntersectClip)
     suffix = suffix.replace("\n", " ")
-    painter.drawText(QPointF(left + width - metrics.horizontalAdvance(suffix), baseline), suffix)
+    painter.drawText(QPointF(left + width - metrics.horizontalAdvance(suffix), marker_baseline), suffix)
     painter.restore()
+    painter.setFont(font)
     return draw_assignment_lines(painter, left + left_width + (body_width if right_aligned else 0),
                                  baseline, body, font, right_aligned, body_width)
 
@@ -440,7 +454,8 @@ class AssignmentDisplay(QWidget):
                 rows, line_height = wrapped_assignment_lines(
                     assignment["assignment"], font, body_width, not assignment_is_left
                 )
-                total_height += 4 + line_height * sum(count for _, count in rows)
+                extra = max(0, round(QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"])).height() - QFontMetricsF(font).height()))
+                total_height += 4 + line_height * sum(count for _, count in rows) + extra
             total_height += spacing
         self.block_height = max(0, total_height)
         self.loop_start = self.block_height + self.permill_y(
@@ -522,7 +537,9 @@ class AssignmentDisplay(QWidget):
                     )
                     painter.setFont(font)
                     painter.setPen(color)
-                    text_baseline = cursor + 4 + metrics.ascent()
+                    mark_metrics = QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
+                    extra = max(0, round(mark_metrics.height() - metrics.height()))
+                    text_baseline = cursor + 4 + metrics.ascent() + max(0, mark_metrics.ascent() - metrics.ascent())
                     if assignment_is_left:
                         text_x = 1
                     else:
@@ -532,12 +549,12 @@ class AssignmentDisplay(QWidget):
                     )
                     if assignment_key not in self._transition_suppressed:
                         text_height = draw_assignment_item(
-                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width, self._marker_columns, config["assignment_marker_color"]
+                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width, self._marker_columns, config["assignment_marker_color"], config["assignment_marker_size_percent"]
                         )
                     else:
                         rows, line_height = wrapped_assignment_lines(text[1], font, body_width, not assignment_is_left)
                         text_height = line_height * sum(count for _, count in rows)
-                    cursor += 4 + text_height
+                    cursor += 4 + text_height + extra
                 y = cursor + spacing
 
             painter.end()
@@ -804,10 +821,10 @@ class AssignmentDisplay(QWidget):
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
+                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"], self.config["assignment_marker_size_percent"])
                 else:
                     slide_offset = (1.0 - eased) * 18
-                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"])
+                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"], self.config["assignment_marker_size_percent"])
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
