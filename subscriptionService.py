@@ -52,7 +52,7 @@ SETTINGS_NAME = "subscriptions.json"
 SUBJECT_NAMES = {
     "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
-    "geography": "地理", "it": "信息", "pe": "体育", "art": "美术", "other": "其他",
+    "geography": "地理", "it": "信息", "pe": "体育", "music": "音乐", "art": "美术", "other": "其他",
 }
 
 DEFAULTS = {
@@ -61,9 +61,9 @@ DEFAULTS = {
     "schedule_enabled": False, "schedule_time": "18:00:00",
     "schedule_channels": ["email"],
     "schedule_notification_enabled": True,
-    "title_template": "%date% 作业",
-    "body_template": "<b>%n% %t%，您好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
-    "dingtalk_template": "**%date% 作业**\n\n%s% %c%\n\n%asg%",
+    "title_template": "%date% Homework",
+    "body_template": "<b>%n% %t%，你好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
+    "dingtalk_template": "**%date% Homework**\n\n%s% %c%\n\n%asg%",
 }
 
 _schedule_lock = threading.Lock()

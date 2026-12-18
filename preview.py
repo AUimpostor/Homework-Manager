@@ -248,7 +248,7 @@ class Assignmentpreview:
         markers = [assignment_marker({}, self.config, number) for number in range(1, max(1, count) + 1)]
         marker_fonts = fonts
         marker_width = min(width // 3, max(font.measure(marker.replace("\n", " ")) for font in marker_fonts for marker in markers))
-        self._marker_columns = (marker_width, 0) if self.config["assignment_marker_side"] == "左侧" else (0, marker_width)
+        self._marker_columns = (marker_width, 0) if self.config["assignment_marker_side"] == "left" else (0, marker_width)
         self._assignment_width = width
         for section_index, (name, assignments) in enumerate(self.sections):
             preview.insert("end", name + "\n", "subject")
@@ -274,7 +274,7 @@ class Assignmentpreview:
         marker_height = marker_font.metrics("linespace") if marker else 0
         top_padding = max(0, (marker_height - first_height + 1) // 2)
         if marker:
-            left = self.config["assignment_marker_side"] == "左侧"
+            left = self.config["assignment_marker_side"] == "left"
             anchor = "nw" if left else "ne"
             label = tk.Label(frame, text=marker, font=marker_font, background="white",
                              anchor=anchor, padx=0, pady=0, borderwidth=0)

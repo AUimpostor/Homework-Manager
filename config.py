@@ -41,7 +41,7 @@ BACKUP_EXTENSIONS = {
 def marker_hidden(assignment, config):
     if "hide_marker" in assignment:
         return assignment["hide_marker"] is True
-    legacy_key = "ignore_prefix" if config.get("assignment_marker_side") == "左侧" else "ignore_suffix"
+    legacy_key = "ignore_prefix" if config.get("assignment_marker_side") == "left" else "ignore_suffix"
     return assignment.get(legacy_key) is True
 
 
@@ -159,7 +159,7 @@ DEFAULT_CONFIG = {
     "school": "",
     "class": "",
     "assignment_marker": "- %n%",
-    "assignment_marker_side": "右侧",
+    "assignment_marker_side": "right",
     "assignment_marker_color": "#E1F1FF",
     "assignment_marker_size_percent": 75,
     "dashboard_full_acrylic": True,
@@ -476,10 +476,6 @@ def load_config_document(config_file):
                 config_item = item.get("config") if isinstance(item.get("config"), dict) else item
             if isinstance(config_item, dict):
                 config.update(config_item)
-                if "assignment_marker" not in config_item and any(key in config_item for key in ("assignment_prefix", "assignment_suffix")):
-                    side = "左侧" if config_item.get("assignment_prefix") else "右侧"
-                    config["assignment_marker_side"] = side
-                    config["assignment_marker"] = config_item.get("assignment_prefix" if side == "左侧" else "assignment_suffix", "")
                 config.pop("assignment_prefix", None)
                 config.pop("assignment_suffix", None)
                 for old_key, new_key in (
@@ -535,12 +531,10 @@ def load_config(config_file):
         config["assignment_marker_size_percent"] = DEFAULT_CONFIG["assignment_marker_size_percent"]
     for key in ("title_alignment", "assignment_alignment"):
         value = config.get(key)
-        if isinstance(value, str):
-            value = {"靠左": "left", "靠右": "right"}.get(value, value)
         config[key] = value if value in ("left", "right") else DEFAULT_CONFIG[key]
     if not isinstance(config.get("assignment_marker"), str):
         config["assignment_marker"] = DEFAULT_CONFIG["assignment_marker"]
-    if config.get("assignment_marker_side") not in ("左侧", "右侧"):
+    if config.get("assignment_marker_side") not in ("left", "right"):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     if not isinstance(config.get("assignment_marker_color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["assignment_marker_color"]):
         config["assignment_marker_color"] = DEFAULT_CONFIG["assignment_marker_color"]
@@ -568,6 +562,7 @@ def load_config(config_file):
 
 
 def save_config(config_file, config):
+    config = dict(config)
     path = Path(config_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))

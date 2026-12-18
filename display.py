@@ -69,7 +69,7 @@ def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False,
 
 def assignment_text(assignment, config, number):
     marker = assignment_marker(assignment, config, number)
-    return (marker, assignment["assignment"], "") if config["assignment_marker_side"] == "左侧" else ("", assignment["assignment"], marker)
+    return (marker, assignment["assignment"], "") if config["assignment_marker_side"] == "left" else ("", assignment["assignment"], marker)
 
 
 def marker_font(font, percent):
@@ -88,7 +88,7 @@ def marker_widths(config, fonts, width, count):
                        for font in fonts for marker in markers)
     limit = max(0.0, (width - 1) / 3)
     marker_width = min(limit, marker_width)
-    return (marker_width, 0) if config["assignment_marker_side"] == "左侧" else (0, marker_width)
+    return (marker_width, 0) if config["assignment_marker_side"] == "left" else (0, marker_width)
 
 
 def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color, marker_percent):
@@ -305,7 +305,7 @@ def load_document(assignment_data=None):
     for key in ("assignment_marker",):
         if not isinstance(config.get(key), str):
             config[key] = DEFAULT_CONFIG[key]
-    if config.get("assignment_marker_side") not in ("左侧", "右侧"):
+    if config.get("assignment_marker_side") not in ("left", "right"):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     for key in ("title_font_color", "assignment_font_color", "secondary_assignment_font_color", "title_primary_color", "title_secondary_color", "assignment_marker_color"):
         if not isinstance(config.get(key), str) or not config[key].strip():
