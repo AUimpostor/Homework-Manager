@@ -916,6 +916,12 @@ def main():
     )
     if not prompt_succeeded:
         return
+    if DATA_DIR.is_dir() and not is_app_registered():
+        try:
+            register_app()
+        except OSError as error:
+            messagebox.showerror("应用注册失败", str(error))
+            return
     initialize_data_directory(RESOURCE_DIR)
     try:
         register_uninstall_entry()
