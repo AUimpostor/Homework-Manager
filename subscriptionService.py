@@ -263,9 +263,6 @@ def _render_assignment_html(sections, app_config):
         for number, assignment in enumerate(assignments, 1):
             marker = assignment_marker(assignment, app_config, number)
             marker_html = html.escape(marker)
-            color = str(app_config.get("assignment_marker_color", ""))
-            if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-                marker_html = '<span style="color:{}">{}</span>'.format(color, marker_html)
             body_html = html.escape(assignment["assignment"]).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
             html_text = marker_html + body_html if app_config.get("assignment_marker_side") == "左侧" else body_html + marker_html
             font_size = "xx-small" if assignment.get("secondary", False) else "medium"
