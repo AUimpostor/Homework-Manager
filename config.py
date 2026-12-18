@@ -158,7 +158,7 @@ DEFAULT_CONFIG = {
     "open_action": "fluent_dashboard",
     "school": "",
     "class": "",
-    "assignment_marker": "- %n%",
+    "assignment_marker": " - %n%",
     "assignment_marker_side": "right",
     "assignment_marker_color": "#E1F1FF",
     "assignment_marker_size_percent": 75,
