@@ -21,11 +21,7 @@ from collections import Counter
 import html
 import re
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout, QTextOption
-
-
-_TAGS = {"*": "i", "**": "b", "~~": "s", "++": "u"}
+_TAGS = {"*": "i", "**": "b", "***": "bi", "~~": "s", "++": "u"}
 _TOKEN = re.compile(
     r"\\(?:\*+|~+|\++)"
     r"|!?\[[^\]\n]*\]\([^)\n]*\)"
@@ -67,9 +63,10 @@ def inline_parts(text):
             marker = token.group()
             if index in pairs:
                 tag, change = pairs[index]
-                styles[tag] += change
-                if not styles[tag]:
-                    del styles[tag]
+                for style in tag:
+                    styles[style] += change
+                    if not styles[style]:
+                        del styles[style]
             else:
                 yield marker[1:] if marker.startswith("\\") else marker, frozenset(styles)
             offset = token.end()
@@ -99,6 +96,8 @@ def inline_tooltip(text):
 
 def inline_layout(text, font):
     """Shape the full line so formatted spans share its baseline and direction."""
+    from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout, QTextOption
+
     parts = list(inline_parts(text))
     layout = QTextLayout("".join(part for part, _ in parts), font)
     formats = []
@@ -132,6 +131,8 @@ def inline_layout(text, font):
 
 
 def draw_inline_text(painter, rect, alignment, text, *, elide=False):
+    from PySide6.QtCore import QPointF, QRectF, Qt
+
     rect = QRectF(rect)
     if rect.isEmpty():
         return

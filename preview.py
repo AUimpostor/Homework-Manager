@@ -25,6 +25,7 @@ from tkinter import messagebox, ttk
 from pathlib import Path
 
 from config import assignment_marker, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
+from inline_markdown import inline_parts
 from runtime import (
     close_shutdown_event,
     configure_tk_scaling,
@@ -279,13 +280,35 @@ class Assignmentpreview:
                              anchor=anchor, padx=0, pady=0, borderwidth=0)
             label.place(relx=0 if left else 1, y=max(0, (first_height - marker_height) // 2), anchor=anchor)
         justify = "left" if self.justify == "left" else "right"
-        body = tk.Label(frame, text=assignment["assignment"], font=font, background="white", anchor="nw" if justify == "left" else "ne",
-                        justify=justify, wraplength=body_width, padx=0, pady=0, borderwidth=0)
+        parts = list(inline_parts(assignment["assignment"]))
+        body = tk.Text(frame, font=font, background="white", foreground="black", wrap="word",
+                       padx=0, pady=0, borderwidth=0, highlightthickness=0, height=1,
+                       cursor="arrow", takefocus=False, insertwidth=0)
+        style_tags = {}
+        for part, styles in parts:
+            if styles and styles not in style_tags:
+                tag = "style_" + "".join(sorted(styles))
+                styled_font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=size,
+                                          weight="bold" if "b" in styles else "normal",
+                                          slant="italic" if "i" in styles else "roman",
+                                          underline="u" in styles, overstrike="s" in styles)
+                self._preview_fonts.append(styled_font)
+                body.tag_configure(tag, font=styled_font)
+                style_tags[styles] = tag
+            body.insert("end", part, (style_tags[styles],) if styles else ())
+        body.tag_configure("alignment", justify=justify)
+        body.tag_add("alignment", "1.0", "end")
+        body.configure(state="disabled")
         body.grid(row=0, column=1, sticky="new", pady=(top_padding, 0))
+        frame.configure(width=width)
         frame.grid_propagate(False)
-        frame.configure(height=max(body.winfo_reqheight() + top_padding, marker_height))
+        frame.configure(height=max(first_height + top_padding, marker_height))
         self.preview.window_create("end", window=frame, align="top")
         self.preview.insert("end", "\n")
+        frame.update_idletasks()
+        display_lines = body.count("1.0", "end-1c", "displaylines")
+        line_count = (display_lines[0] if display_lines else 0) + 1
+        frame.configure(height=max(line_count * first_height + top_padding, marker_height))
 
 
     def show_today(self):

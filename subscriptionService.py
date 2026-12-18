@@ -23,6 +23,7 @@ import errno
 import hashlib
 import hmac
 import html
+from inline_markdown import inline_html, inline_parts
 import json
 import re
 import smtplib
@@ -263,7 +264,10 @@ def _render_assignment_html(sections, app_config):
         for number, assignment in enumerate(assignments, 1):
             marker = assignment_marker(assignment, app_config, number)
             marker_html = html.escape(marker)
-            body_html = html.escape(assignment["assignment"]).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+            source = assignment["assignment"].replace("\r\n", "\n").replace("\r", "\n")
+            body_html = inline_html(source)
+            if body_html is None:
+                body_html = html.escape(source).replace("\n", "<br>")
             html_text = marker_html + body_html if app_config.get("assignment_marker_side") == "左侧" else body_html + marker_html
             font_size = "xx-small" if assignment.get("secondary", False) else "medium"
             # Use table rows: mail clients reliably retain row spacing, while
@@ -294,7 +298,8 @@ def _render_push_content(settings, person, sections, app_config):
         lines.append(name + "：")
         for number, assignment in enumerate(assignments, 1):
             marker = assignment_marker(assignment, app_config, number)
-            text = marker + assignment["assignment"] if app_config.get("assignment_marker_side") == "左侧" else assignment["assignment"] + marker
+            body_text = "".join(part for part, _ in inline_parts(assignment["assignment"]))
+            text = marker + body_text if app_config.get("assignment_marker_side") == "左侧" else body_text + marker
             lines.append("  " + text)
         lines.append("")
 
