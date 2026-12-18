@@ -18,22 +18,21 @@
 import json
 import sys
 import threading
-import tkinter as tk
-from tkinter import font as tkfont
 from datetime import datetime
-from tkinter import messagebox, ttk
 from pathlib import Path
 
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout,
+    QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget)
+
 from config import assignment_marker, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
-from inline_markdown import inline_parts
+from display import assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
-    configure_tk_scaling,
     create_shutdown_event,
     enable_high_dpi,
-    place_window_bottom_right,
-    set_window_icon,
-    set_window_size_percent,
     wait_for_shutdown,
 )
 
@@ -99,343 +98,206 @@ def assignment_backups():
     )
 
 
-class Assignmentpreview:
-    def __init__(self, root):
-        self.root = root
+class PreviewContent(QWidget):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.setStyleSheet("background: white")
+        self.grabGesture(Qt.GestureType.PinchGesture)
+        self._pinch_start_zoom = 100
+
+    def event(self, event):
+        if event.type() == QEvent.Type.Gesture:
+            pinch = event.gesture(Qt.GestureType.PinchGesture)
+            if pinch is not None:
+                if pinch.state() == Qt.GestureState.GestureStarted:
+                    self._pinch_start_zoom = self.owner.zoom_percent
+                if pinch.state() in (Qt.GestureState.GestureStarted, Qt.GestureState.GestureUpdated, Qt.GestureState.GestureFinished):
+                    self.owner.zoom_slider.setValue(round(self._pinch_start_zoom * pinch.totalScaleFactor()))
+                event.accept(pinch)
+                return True
+        return super().event(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_height()
+
+    def update_height(self):
+        self.render(None)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("white"))
+        self.render(painter)
+
+    def render(self, painter):
+        owner = self.owner
+        config = owner.config
+        zoom = owner.zoom_percent / 100
+        base = max(1, int(config.get("assignment_font_size", 17)))
+        secondary = max(1, int(config.get("secondary_assignment_font_size", 14)))
+        fonts = [QFont("Microsoft YaHei UI") for _ in range(2)]
+        for font, size in zip(fonts, (base, secondary)):
+            font.setPointSizeF(max(0.1, size * zoom))
+        header = QFont(fonts[0])
+        header.setBold(True)
+        marker_config = {**config, "assignment_marker_size_percent": 100}
+        count = max((len(items) for _, items in owner.sections), default=0)
+        markers = [assignment_marker({}, config, number).replace("\n", " ") for number in range(1, max(1, count) + 1)]
+        marker_width = max(QFontMetricsF(font).horizontalAdvance(marker) for font in fonts for marker in markers)
+        character_width = max(QFontMetricsF(font).horizontalAdvance("国") for font in fonts)
+        header_width = max((QFontMetricsF(header).horizontalAdvance(name) for name, _ in owner.sections), default=0)
+        self.setMinimumWidth(int(max(header_width, marker_width + character_width) + 9))
+        width = max(1, self.width() - 8, self.minimumWidth() - 8)
+        right = config.get("assignment_alignment") != "靠左"
+        columns = (marker_width, 0) if marker_config["assignment_marker_side"] == "left" else (0, marker_width)
+        y = 4.0
+        if not owner.sections:
+            if painter:
+                painter.setFont(fonts[0])
+                painter.drawText(4, int(y + QFontMetricsF(fonts[0]).ascent()), "（今天没有作业）" if owner.viewing_today else "（该档案没有作业）")
+            y += QFontMetricsF(fonts[0]).height()
+        for index, (name, assignments) in enumerate(owner.sections):
+            metrics = QFontMetricsF(header)
+            if painter:
+                painter.setFont(header)
+                x = 4 + width - metrics.horizontalAdvance(name) if right else 4
+                painter.drawText(int(x), int(y + metrics.ascent()), name)
+            y += metrics.height()
+            for number, assignment in enumerate(assignments, 1):
+                font = fonts[1 if assignment.get("secondary") else 0]
+                metrics = QFontMetricsF(font)
+                body_width = max(1, width - sum(columns))
+                rows, line_height = wrapped_assignment_lines(assignment["assignment"], font, body_width, right)
+                height = sum(count for _, count in rows) * line_height
+                if painter:
+                    painter.setPen(QColor("black"))
+                    draw_assignment_item(painter, 4 + width if right else 4, y + metrics.ascent(),
+                        assignment_text(assignment, config, number), font, right, width, columns,
+                        "#000000", 100)
+                y += height
+            if index < len(owner.sections) - 1:
+                y += QFontMetricsF(fonts[0]).height()
+        self.setMinimumHeight(max(1, int(y + 4)))
+
+
+class Assignmentpreview(QWidget):
+    shutdown_requested = Signal()
+
+    def __init__(self):
+        super().__init__()
         self.config = load_config(CONFIG_FILE)
         self.sections = visible_sections()
-        self.shutdown_event = create_shutdown_event("assignment_preview")
-        set_window_icon(root, __file__)
         self.viewing_today = True
-        root.title("预览作业 - 今日")
-        configure_tk_scaling(root)
-        set_window_size_percent(root, 20, 50)
-        place_window_bottom_right(root)
-        self.build_preview()
+        self.zoom_percent = 100
+        self.shutdown_event = create_shutdown_event("assignment_preview")
+        self.shutdown_requested.connect(self.close)
+        self.setWindowTitle("预览作业 - 今日")
+        self.setWindowIcon(QIcon(str(APPLICATION_DIR / "icon.ico")))
+        screen = QApplication.primaryScreen().geometry()
+        self.resize(round(screen.width() * .2), round(screen.height() * .5))
+        layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.content = PreviewContent(self)
+        scroll.setWidget(self.content)
+        layout.addWidget(scroll)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(QLabel("缩放"))
+        toolbar.addWidget(QLabel("1%"))
+        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
+        self.zoom_slider.setRange(1, 300)
+        self.zoom_slider.setValue(100)
+        self.zoom_slider.valueChanged.connect(self.set_zoom)
+        toolbar.addWidget(self.zoom_slider)
+        toolbar.addWidget(QLabel("300%"))
+        self.zoom_label = QLabel("100%")
+        toolbar.addWidget(self.zoom_label)
+        browse = QPushButton("浏览作业")
+        browse.clicked.connect(self.open_backup_browser)
+        toolbar.addWidget(browse)
+        layout.addLayout(toolbar)
         if self.shutdown_event is not None:
             threading.Thread(target=self.wait_for_shutdown_signal, daemon=True).start()
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-
-    def close(self):
-        close_shutdown_event(self.shutdown_event)
-        self.root.destroy()
 
     def wait_for_shutdown_signal(self):
         if wait_for_shutdown(self.shutdown_event):
-            self.root.after(0, self.close)
+            self.shutdown_requested.emit()
 
-    def build_preview(self):
-        background = "#FFFFFF"
-        self.root.configure(background=background)
-        style = ttk.Style(self.root)
-        if style.theme_use() == "classic":
-            themes = style.theme_names()
-            preferred_theme = "vista" if sys.platform == "win32" else "clam"
-            if preferred_theme in themes:
-                style.theme_use(preferred_theme)
-        alignment = "w" if self.config.get("assignment_alignment") == "靠左" else "e"
-        justify = "left" if alignment == "w" else "right"
-        base_size = max(1, int(self.config.get("assignment_font_size", 17)))
-        content_frame = tk.Frame(self.root, background=background)
-        preview = tk.Text(
-            content_frame,
-            wrap="none",
-            undo=False,
-            bg=background,
-            fg="#000000",
-            insertbackground="#000000",
-            relief="flat",
-            borderwidth=0,
-            highlightthickness=0,
-            insertwidth=0,
-            insertofftime=0,
-            insertontime=0,
-            font=("Microsoft YaHei UI", base_size),
-            cursor="arrow",
-            takefocus=False,
-        )
-        self.base_sizes = {
-            "subject": base_size,
-            "assignment": base_size,
-            "secondary": max(1, int(self.config.get("secondary_assignment_font_size", 14))),
-            "empty": base_size,
-        }
-        self.preview_tags = {"subject": ("bold",), "assignment": (), "secondary": (), "empty": ()}
-        self.preview = preview
-        self.justify = justify
-        self.zoom_percent = 100
+    def closeEvent(self, event):
+        close_shutdown_event(self.shutdown_event)
+        self.shutdown_event = None
+        super().closeEvent(event)
 
-        toolbar = ttk.Frame(self.root, padding=(8, 6))
-        toolbar.pack(side="bottom", fill="x")
-        ttk.Label(toolbar, text="缩放").pack(side="left", padx=(0, 6))
-        ttk.Label(toolbar, text="10%").pack(side="left", padx=(0, 4))
-        self.zoom_scale = ttk.Scale(
-            toolbar,
-            from_=10,
-            to=500,
-            orient="horizontal",
-            command=self.set_zoom,
-        )
-        self.zoom_scale.pack(side="left", fill="x", expand=True)
-        ttk.Label(toolbar, text="500%").pack(side="left", padx=(4, 8))
-        browse_button = ttk.Button(
-            toolbar, text="浏览作业", command=self.open_backup_browser
-        )
-        browse_button.pack(side="right", padx=(8, 0))
-        self.zoom_label = ttk.Label(toolbar, text="100%", width=5, anchor="e")
-        self.zoom_label.pack(side="right")
-        self.zoom_scale.set(self.zoom_percent)
-        content_frame.pack(fill="both", expand=True)
-
-        self.render_sections()
-
-        # Keep the preview read-only.
-        preview.bind("<KeyPress>", lambda event: "break")
-        preview.bind("<<Paste>>", lambda event: "break")
-        preview.bind("<<Cut>>", lambda event: "break")
-        preview.bind("<<Clear>>", lambda event: "break")
-        preview.bind("<<Undo>>", lambda event: "break")
-        preview.bind("<<Redo>>", lambda event: "break")
-
-        for tag, size in self.base_sizes.items():
-            preview.tag_configure(
-                tag,
-                font=("Microsoft YaHei UI", size, *self.preview_tags[tag]),
-                justify=self.justify,
-            )
-
-        # Connect both scroll directions so long assignments remain reachable at
-        # high zoom levels.
-        vertical_scrollbar = ttk.Scrollbar(
-            content_frame, orient="vertical", command=preview.yview
-        )
-        horizontal_scrollbar = ttk.Scrollbar(
-            content_frame, orient="horizontal", command=preview.xview
-        )
-        preview.configure(
-            yscrollcommand=vertical_scrollbar.set,
-            xscrollcommand=horizontal_scrollbar.set,
-        )
-        preview.grid(row=0, column=0, sticky="nsew")
-        self._preview_resize_job = None
-        preview.bind("<Configure>", self._preview_resized)
-        vertical_scrollbar.grid(row=0, column=1, sticky="ns")
-        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
-        content_frame.grid_rowconfigure(0, weight=1)
-        content_frame.grid_columnconfigure(0, weight=1)
-
-    def _preview_resized(self, _event):
-        if self._preview_resize_job is not None:
-            self.root.after_cancel(self._preview_resize_job)
-        self._preview_resize_job = self.root.after(80, self._render_after_resize)
-
-    def _render_after_resize(self):
-        self._preview_resize_job = None
-        self.render_sections()
-
-    def render_sections(self):
-        preview = self.preview
-        preview.delete("1.0", "end")
-        self._preview_fonts = []
-        if not self.sections:
-            message = "（今天没有作业）" if self.viewing_today else "（该档案没有作业）"
-            preview.insert("end", message, "empty")
-            return
-        width = max(3, preview.winfo_width() - 4) if preview.winfo_width() > 1 else 300
-        fonts = [tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=max(1, round(self.base_sizes[key] * self.zoom_percent / 100)))
-                 for key in ("assignment", "secondary")]
-        count = max((len(items) for _, items in self.sections), default=0)
-        markers = [assignment_marker({}, self.config, number) for number in range(1, max(1, count) + 1)]
-        marker_fonts = fonts
-        marker_width = min(width // 3, max(font.measure(marker.replace("\n", " ")) for font in marker_fonts for marker in markers))
-        self._marker_columns = (marker_width, 0) if self.config["assignment_marker_side"] == "left" else (0, marker_width)
-        self._assignment_width = width
-        for section_index, (name, assignments) in enumerate(self.sections):
-            preview.insert("end", name + "\n", "subject")
-            for number, assignment in enumerate(assignments, 1):
-                self._insert_assignment(assignment, number)
-            if section_index < len(self.sections) - 1:
-                preview.insert("end", "\n")
-
-    def _insert_assignment(self, assignment, number):
-        size = max(1, round(self.base_sizes["secondary" if assignment.get("secondary") else "assignment"] * self.zoom_percent / 100))
-        font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=size)
-        self._preview_fonts.append(font)
-        marker_font = font
-        width = self._assignment_width
-        marker = assignment_marker(assignment, self.config, number).replace("\n", " ")
-        columns = self._marker_columns
-        body_width = max(1, width - sum(columns))
-        frame = tk.Frame(self.preview, background="white", width=width)
-        frame.columnconfigure(0, minsize=columns[0])
-        frame.columnconfigure(1, minsize=body_width, weight=1)
-        frame.columnconfigure(2, minsize=columns[1])
-        first_height = font.metrics("linespace")
-        marker_height = marker_font.metrics("linespace") if marker else 0
-        top_padding = max(0, (marker_height - first_height + 1) // 2)
-        if marker:
-            left = self.config["assignment_marker_side"] == "left"
-            anchor = "nw" if left else "ne"
-            label = tk.Label(frame, text=marker, font=marker_font, background="white",
-                             anchor=anchor, padx=0, pady=0, borderwidth=0)
-            label.place(relx=0 if left else 1, y=max(0, (first_height - marker_height) // 2), anchor=anchor)
-        justify = "left" if self.justify == "left" else "right"
-        parts = list(inline_parts(assignment["assignment"]))
-        body = tk.Text(frame, font=font, background="white", foreground="black", wrap="word",
-                       padx=0, pady=0, borderwidth=0, highlightthickness=0, height=1,
-                       cursor="arrow", takefocus=False, insertwidth=0)
-        style_tags = {}
-        for part, styles in parts:
-            if styles and styles not in style_tags:
-                tag = "style_" + "".join(sorted(styles))
-                styled_font = tkfont.Font(root=self.root, family="Microsoft YaHei UI", size=size,
-                                          weight="bold" if "b" in styles else "normal",
-                                          slant="italic" if "i" in styles else "roman",
-                                          underline="u" in styles, overstrike="s" in styles)
-                self._preview_fonts.append(styled_font)
-                body.tag_configure(tag, font=styled_font)
-                style_tags[styles] = tag
-            body.insert("end", part, (style_tags[styles],) if styles else ())
-        body.tag_configure("alignment", justify=justify)
-        body.tag_add("alignment", "1.0", "end")
-        body.configure(state="disabled")
-        body.grid(row=0, column=1, sticky="new", pady=(top_padding, 0))
-        frame.configure(width=width)
-        frame.grid_propagate(False)
-        frame.configure(height=max(first_height + top_padding, marker_height))
-        self.preview.window_create("end", window=frame, align="top")
-        self.preview.insert("end", "\n")
-        frame.update_idletasks()
-        display_lines = body.count("1.0", "end-1c", "displaylines")
-        line_count = (display_lines[0] if display_lines else 0) + 1
-        frame.configure(height=max(line_count * first_height + top_padding, marker_height))
-
+    def set_zoom(self, value):
+        self.zoom_percent = value
+        self.zoom_label.setText(f"{value}%")
+        self.content.update_height()
 
     def show_today(self):
         self.viewing_today = True
         self.sections = visible_sections()
-        self.root.title("预览作业 - 今日")
-        self.render_sections()
+        self.setWindowTitle("预览作业 - 今日")
+        self.content.update_height()
 
     def show_backup(self, path):
         try:
             with path.open("r", encoding="utf-8") as source:
                 data = json.load(source)
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-            messagebox.showerror("无法读取档案", str(error), parent=self.root)
+            QMessageBox.critical(self, "无法读取档案", str(error))
             return False
-        automatic = path.name.startswith("auto_")
-        title = backup_display_name(path)
-        if automatic:
-            title += " - 自动保存"
         self.viewing_today = False
         self.sections = visible_sections(data)
-        self.root.title("预览作业 - {}".format(title))
-        self.render_sections()
+        title = backup_display_name(path)
+        if path.name.startswith("auto_"):
+            title += " - 自动保存"
+        self.setWindowTitle("预览作业 - " + title)
+        self.content.update_height()
         return True
 
     def open_backup_browser(self):
-        existing = getattr(self, "backup_browser", None)
-        if existing is not None and existing.winfo_exists():
-            existing.lift()
-            existing.focus_force()
-            return
-
-        dialog = tk.Toplevel(self.root)
-        self.backup_browser = dialog
-        set_window_icon(dialog, __file__)
-        dialog.title("浏览作业")
-        dialog.transient(self.root)
-        dialog.grab_set()
-        configure_tk_scaling(dialog)
-        set_window_size_percent(dialog, 35, 35)
-        dialog.columnconfigure(0, weight=1)
-        dialog.rowconfigure(0, weight=1)
-
-        backup_list = ttk.Treeview(
-            dialog,
-            columns=("name", "time", "storage_type"),
-            show="headings",
-            selectmode="browse",
-        )
-        backup_list.heading("name", text="名称")
-        backup_list.heading("time", text="时间")
-        backup_list.heading("storage_type", text="存储类型")
-        backup_list.column("name", width=220, anchor="w")
-        backup_list.column("time", width=150, anchor="center")
-        backup_list.column("storage_type", width=90, anchor="center")
-        backup_list.grid(row=0, column=0, sticky="nsew", padx=(10, 0), pady=(10, 8))
-        scrollbar = ttk.Scrollbar(dialog, orient="vertical", command=backup_list.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 10), pady=(10, 8))
-        backup_list.configure(yscrollcommand=scrollbar.set)
-
+        dialog = QDialog(self)
+        dialog.setWindowTitle("浏览作业")
+        screen = QApplication.primaryScreen().availableGeometry()
+        dialog.resize(int(screen.width() * .35), int(screen.height() * .35))
+        layout = QVBoxLayout(dialog)
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["名称", "时间", "存储类型"])
         backups = assignment_backups()
-        backup_list.insert(
-            "", "end", iid="today",
-            values=("今日作业", datetime.now().strftime("%Y-%m-%d"), ""),
-        )
-        for index, backup in enumerate(backups):
-            backup_list.insert(
-                "", "end", iid=str(index),
-                values=(
-                    backup_display_name(backup),
-                    backup_creation_time(backup),
-                    "自动" if backup.name.startswith("auto_") else "手动",
-                ),
-            )
-
-        buttons = ttk.Frame(dialog)
-        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
-
-        def close_browser():
-            if getattr(self, "backup_browser", None) is dialog:
-                self.backup_browser = None
-            dialog.destroy()
-
-        def browse_selected():
-            selection = backup_list.selection()
-            if not selection:
-                return
-            if selection[0] == "today":
+        tree.addTopLevelItem(QTreeWidgetItem(["今日作业", datetime.now().strftime("%Y-%m-%d"), ""]))
+        for backup in backups:
+            tree.addTopLevelItem(QTreeWidgetItem([backup_display_name(backup), backup_creation_time(backup), "自动" if backup.name.startswith("auto_") else "手动"]))
+        tree.setCurrentItem(tree.topLevelItem(0))
+        layout.addWidget(tree)
+        buttons = QDialogButtonBox()
+        browse = buttons.addButton("浏览", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("关闭", QDialogButtonBox.ButtonRole.RejectRole)
+        layout.addWidget(buttons)
+        def select():
+            index = tree.indexOfTopLevelItem(tree.currentItem())
+            if index == 0:
                 self.show_today()
-            elif not self.show_backup(backups[int(selection[0])]):
+            elif index < 0 or not self.show_backup(backups[index - 1]):
                 return
-            close_browser()
-
-        ttk.Button(buttons, text="关闭", command=close_browser).pack(side="right")
-        ttk.Button(buttons, text="浏览", command=browse_selected).pack(
-            side="right", padx=(0, 8)
-        )
-        backup_list.bind(
-            "<Double-Button-1>",
-            lambda event: browse_selected()
-            if backup_list.identify_region(event.x, event.y) == "cell"
-            else None,
-        )
-        backup_list.bind("<Return>", lambda _event: browse_selected())
-        dialog.protocol("WM_DELETE_WINDOW", close_browser)
-        backup_list.selection_set("today")
-        backup_list.focus("today")
-        place_window_bottom_right(dialog)
-
-    def set_zoom(self, value):
-        zoom_percent = max(10, min(500, int(round(float(value)))))
-        self.zoom_percent = zoom_percent
-        self.zoom_label.configure(text="{}%".format(zoom_percent))
-        for tag, base_size in self.base_sizes.items():
-            size = max(1, int(base_size * zoom_percent / 100 + 0.5))
-            self.preview.tag_configure(
-                tag,
-                font=("Microsoft YaHei UI", size, *self.preview_tags[tag]),
-            )
-        self.render_sections()
+            dialog.accept()
+        browse.clicked.connect(select)
+        tree.itemDoubleClicked.connect(lambda *_: select())
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
 
 
 def main():
     enable_high_dpi()
-    root = tk.Tk()
-    Assignmentpreview(root)
-    root.mainloop()
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = Assignmentpreview()
+    window.show()
+    screen = window.screen().availableGeometry()
+    frame = window.frameGeometry()
+    window.move(max(screen.left(), screen.right() + 1 - frame.width() - 20),
+                max(screen.top(), screen.bottom() + 1 - frame.height() - 20))
+    app.exec()
 
 
 if __name__ == "__main__":
