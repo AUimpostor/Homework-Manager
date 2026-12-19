@@ -610,7 +610,7 @@ class DashboardAssignmentPage(DashboardPage):
                     buttons[button_index] = updated
                 else:
                     self.dashboard.show_message_popup(
-                        "保存失败", "字典条目已不存在"
+                        "保存失败", "词典条目已不存在"
                     )
                     return
                 config["assignment_dictionary_buttons"] = buttons
@@ -624,7 +624,7 @@ class DashboardAssignmentPage(DashboardPage):
 
             add_button.clicked.connect(save_dictionary_button)
             self.dashboard.show_top_level_popup(
-                "变更字典" if button_index is not None else "添加字典",
+                "变更词典" if button_index is not None else "添加词典",
                 custom_content=page,
             )
 

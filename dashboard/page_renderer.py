@@ -122,7 +122,7 @@ def build_page_content(
 
     def add_link(layout, spec):
         if not isinstance(spec, dict) or not spec.get("label"):
-            raise ValueError("link 必须是包含 label 的字典")
+            raise ValueError("link 必须是包含 label 的词典")
         label = QLabel()
         label.setObjectName("settingsLink")
         label.setTextInteractionFlags(
@@ -239,7 +239,7 @@ def build_page_content(
 
     def add_entry(layout, spec):
         if not isinstance(spec, dict):
-            raise TypeError("页面条目必须是字典")
+            raise TypeError("页面条目必须是词典")
         kind = spec.get("type")
         if kind == "title":
             host = QWidget()
@@ -268,7 +268,7 @@ def build_page_content(
         if kind == "list":
             schema = spec.get("schema")
             if not isinstance(schema, dict):
-                raise TypeError("list entry 必须提供 schema 字典")
+                raise TypeError("list entry 必须提供 schema 词典")
             list_widget = schema_list_class(schema, spec.get("data", []), page)
             list_widget.setObjectName(
                 spec.get("object_name", "dashboardSchemaListHost")
