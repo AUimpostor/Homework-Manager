@@ -377,50 +377,50 @@ class DashboardAssignmentPage(DashboardPage):
         assignment_label.setObjectName("settingsRowLabel")
         form.addWidget(assignment_label)
 
-        clipboard_scroll = QScrollArea()
-        clipboard_scroll.setObjectName("assignmentClipboardScroll")
-        clipboard_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        clipboard_scroll.setWidgetResizable(True)
-        clipboard_scroll.setAlignment(
+        dictionary_scroll = QScrollArea()
+        dictionary_scroll.setObjectName("assignmentDictionaryScroll")
+        dictionary_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        dictionary_scroll.setWidgetResizable(True)
+        dictionary_scroll.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
-        clipboard_scroll.setStyleSheet(
-            "QScrollArea#assignmentClipboardScroll {"
+        dictionary_scroll.setStyleSheet(
+            "QScrollArea#assignmentDictionaryScroll {"
             "background: transparent; border: none; }"
-            "QWidget#assignmentClipboardHost { background: transparent; }"
+            "QWidget#assignmentDictionaryHost { background: transparent; }"
         )
-        clipboard_scroll.setVerticalScrollBarPolicy(
+        dictionary_scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        clipboard_scroll.setHorizontalScrollBarPolicy(
+        dictionary_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-        enable_auto_hide_scrollbars(clipboard_scroll)
-        enable_touch_scrolling(clipboard_scroll)
-        clipboard_host = QWidget()
-        clipboard_host.setObjectName("assignmentClipboardHost")
-        clipboard_layout = QHBoxLayout(clipboard_host)
-        clipboard_layout.setContentsMargins(0, 0, 0, 0)
-        clipboard_scroll.setWidget(clipboard_host)
+        enable_auto_hide_scrollbars(dictionary_scroll)
+        enable_touch_scrolling(dictionary_scroll)
+        dictionary_host = QWidget()
+        dictionary_host.setObjectName("assignmentDictionaryHost")
+        dictionary_layout = QHBoxLayout(dictionary_host)
+        dictionary_layout.setContentsMargins(0, 0, 0, 0)
+        dictionary_scroll.setWidget(dictionary_host)
 
         text_editor = LongTextEdit(original.get("assignment", ""))
         initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
         form.addWidget(text_editor)
-        clipboard_row = QHBoxLayout()
-        clipboard_row.setContentsMargins(0, 0, 0, 0)
-        clipboard_stack = QStackedWidget()
-        clipboard_stack.setMinimumWidth(0)
-        clipboard_stack.addWidget(clipboard_scroll)
-        clipboard_row.addWidget(clipboard_stack, 1, Qt.AlignmentFlag.AlignTop)
+        dictionary_row = QHBoxLayout()
+        dictionary_row.setContentsMargins(0, 0, 0, 0)
+        dictionary_stack = QStackedWidget()
+        dictionary_stack.setMinimumWidth(0)
+        dictionary_stack.addWidget(dictionary_scroll)
+        dictionary_row.addWidget(dictionary_stack, 1, Qt.AlignmentFlag.AlignTop)
 
-        class ExpandedClipboardScroll(QScrollArea):
+        class ExpandedDictionaryScroll(QScrollArea):
             def resizeEvent(scroll_self, event):
                 super().resizeEvent(event)
                 if event.oldSize().width() != event.size().width():
                     QTimer.singleShot(0, update_expanded_height)
 
-        expanded_scroll = ExpandedClipboardScroll()
+        expanded_scroll = ExpandedDictionaryScroll()
         expanded_scroll.setFrameShape(QFrame.Shape.NoFrame)
         expanded_scroll.setWidgetResizable(True)
         expanded_scroll.setHorizontalScrollBarPolicy(
@@ -428,85 +428,85 @@ class DashboardAssignmentPage(DashboardPage):
         )
         expanded_scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }"
-            "QWidget#expandedClipboardHost { background: transparent; }"
+            "QWidget#expandedDictionaryHost { background: transparent; }"
         )
         enable_auto_hide_scrollbars(expanded_scroll)
         enable_touch_scrolling(expanded_scroll)
         expanded_host = QWidget()
-        expanded_host.setObjectName("expandedClipboardHost")
+        expanded_host.setObjectName("expandedDictionaryHost")
         expanded_layout = FlowLayout(
             expanded_host, alignment=Qt.AlignmentFlag.AlignLeft
         )
         expanded_scroll.setWidget(expanded_host)
-        clipboard_stack.addWidget(expanded_scroll)
+        dictionary_stack.addWidget(expanded_scroll)
         expand_button = DashboardColorButton("展开")
         expand_button.apply_scale(self._scale)
-        clipboard_row.addWidget(expand_button, 0, Qt.AlignmentFlag.AlignTop)
-        form.addLayout(clipboard_row)
+        dictionary_row.addWidget(expand_button, 0, Qt.AlignmentFlag.AlignTop)
+        form.addLayout(dictionary_row)
 
-        clipboard_state = {"expanded": False, "collapsed_height": 0}
-        clipboard_animation = QVariantAnimation(clipboard_stack)
-        clipboard_animation.setDuration(180)
-        clipboard_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        dictionary_state = {"expanded": False, "collapsed_height": 0}
+        dictionary_animation = QVariantAnimation(dictionary_stack)
+        dictionary_animation.setDuration(180)
+        dictionary_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        def set_clipboard_height(height):
-            clipboard_stack.setFixedHeight(height)
+        def set_dictionary_height(height):
+            dictionary_stack.setFixedHeight(height)
 
-        clipboard_animation.valueChanged.connect(set_clipboard_height)
+        dictionary_animation.valueChanged.connect(set_dictionary_height)
 
-        def finish_clipboard_transition():
-            if not clipboard_state["expanded"]:
-                clipboard_stack.setCurrentWidget(clipboard_scroll)
+        def finish_dictionary_transition():
+            if not dictionary_state["expanded"]:
+                dictionary_stack.setCurrentWidget(dictionary_scroll)
 
-        clipboard_animation.finished.connect(finish_clipboard_transition)
+        dictionary_animation.finished.connect(finish_dictionary_transition)
 
-        def animate_clipboard_height(height):
-            if clipboard_animation.state() == QVariantAnimation.State.Running:
-                if clipboard_animation.endValue() == height:
+        def animate_dictionary_height(height):
+            if dictionary_animation.state() == QVariantAnimation.State.Running:
+                if dictionary_animation.endValue() == height:
                     return
-            clipboard_animation.stop()
-            current = clipboard_stack.maximumHeight()
+            dictionary_animation.stop()
+            current = dictionary_stack.maximumHeight()
             if current == height:
-                finish_clipboard_transition()
+                finish_dictionary_transition()
                 return
             # 重设关键帧时不发布中间值，避免布局短暂跳到旧终点
-            clipboard_animation.blockSignals(True)
-            clipboard_animation.setCurrentTime(0)
-            clipboard_animation.setStartValue(current)
-            clipboard_animation.setEndValue(height)
-            clipboard_animation.blockSignals(False)
-            clipboard_animation.start()
+            dictionary_animation.blockSignals(True)
+            dictionary_animation.setCurrentTime(0)
+            dictionary_animation.setStartValue(current)
+            dictionary_animation.setEndValue(height)
+            dictionary_animation.blockSignals(False)
+            dictionary_animation.start()
 
         def update_expanded_height():
-            if not clipboard_state["expanded"]:
+            if not dictionary_state["expanded"]:
                 return
             height = expanded_layout.heightForWidth(
                 expanded_scroll.maximumViewportSize().width()
             )
             expanded_host.setMinimumHeight(height)
             target = max(
-                clipboard_state["collapsed_height"],
+                dictionary_state["collapsed_height"],
                 min(max(1, height + 2), max(48, round(180 * self._scale))),
             )
-            animate_clipboard_height(target)
+            animate_dictionary_height(target)
 
-        def toggle_clipboard_expanded():
-            expanded = not clipboard_state["expanded"]
-            clipboard_state["expanded"] = expanded
+        def toggle_dictionary_expanded():
+            expanded = not dictionary_state["expanded"]
+            dictionary_state["expanded"] = expanded
             expand_button.setText("收起" if expanded else "展开")
             if expanded:
-                if clipboard_stack.currentWidget() is clipboard_scroll:
-                    clipboard_stack.setCurrentWidget(expanded_scroll)
+                if dictionary_stack.currentWidget() is dictionary_scroll:
+                    dictionary_stack.setCurrentWidget(expanded_scroll)
                     expanded_scroll.verticalScrollBar().setValue(0)
                 update_expanded_height()
             else:
-                animate_clipboard_height(clipboard_state["collapsed_height"])
+                animate_dictionary_height(dictionary_state["collapsed_height"])
 
-        expand_button.clicked.connect(toggle_clipboard_expanded)
+        expand_button.clicked.connect(toggle_dictionary_expanded)
 
-        def load_clipboard_buttons():
+        def load_dictionary_buttons():
             configured = load_config(CONFIG_FILE).get(
-                "assignment_clipboard_buttons", []
+                "assignment_dictionary_buttons", []
             )
             if not isinstance(configured, list):
                 return []
@@ -520,14 +520,14 @@ class DashboardAssignmentPage(DashboardPage):
                 and item.get("subject", "global") in ("global", subject)
             ]
 
-        def append_clipboard_content(value):
+        def append_dictionary_content(value):
             cursor = text_editor.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End)
             cursor.insertText(value)
             text_editor.setTextCursor(cursor)
             text_editor.setFocus()
 
-        def open_clipboard_button_editor(button_index=None, initial=None):
+        def open_dictionary_button_editor(button_index=None, initial=None):
             initial = initial or {}
             page = QWidget()
             page_layout = QVBoxLayout(page)
@@ -574,7 +574,7 @@ class DashboardAssignmentPage(DashboardPage):
             page_buttons.addStretch(1)
             page_layout.addLayout(page_buttons)
 
-            def save_clipboard_button():
+            def save_dictionary_button():
                 display_name = name_input.text().strip()
                 value = content_input.toPlainText()
                 if not display_name:
@@ -596,7 +596,7 @@ class DashboardAssignmentPage(DashboardPage):
                     content_input.setFocus()
                     return
                 config = load_config(CONFIG_FILE)
-                buttons = config.get("assignment_clipboard_buttons", [])
+                buttons = config.get("assignment_dictionary_buttons", [])
                 if not isinstance(buttons, list):
                     buttons = []
                 updated = {
@@ -610,60 +610,60 @@ class DashboardAssignmentPage(DashboardPage):
                     buttons[button_index] = updated
                 else:
                     self.dashboard.show_message_popup(
-                        "保存失败", "快捷按钮已不存在"
+                        "保存失败", "字典条目已不存在"
                     )
                     return
-                config["assignment_clipboard_buttons"] = buttons
+                config["assignment_dictionary_buttons"] = buttons
                 try:
                     save_config(CONFIG_FILE, config)
                 except (OSError, TypeError, ValueError) as error:
                     self.dashboard.show_message_popup("保存失败", str(error))
                     return
                 self.dashboard.close_popup_page()
-                refresh_clipboard_buttons()
+                refresh_dictionary_buttons()
 
-            add_button.clicked.connect(save_clipboard_button)
+            add_button.clicked.connect(save_dictionary_button)
             self.dashboard.show_top_level_popup(
-                "变更快捷内容" if button_index is not None else "添加快捷内容",
+                "变更字典" if button_index is not None else "添加字典",
                 custom_content=page,
             )
 
-        def delete_clipboard_button(button_index):
+        def delete_dictionary_button(button_index):
             config = load_config(CONFIG_FILE)
-            buttons = config.get("assignment_clipboard_buttons", [])
+            buttons = config.get("assignment_dictionary_buttons", [])
             if not isinstance(buttons, list) or not 0 <= button_index < len(buttons):
                 return
             del buttons[button_index]
-            config["assignment_clipboard_buttons"] = buttons
+            config["assignment_dictionary_buttons"] = buttons
             try:
                 save_config(CONFIG_FILE, config)
             except (OSError, TypeError, ValueError) as error:
                 self.dashboard.show_message_popup("删除失败", str(error))
                 return
-            refresh_clipboard_buttons()
+            refresh_dictionary_buttons()
 
-        def show_clipboard_button_menu(button, button_index, item):
+        def show_dictionary_button_menu(button, button_index, item):
             menu = self.dashboard._new_action_menu()
             menu.addAction("删除").triggered.connect(
-                lambda _checked=False: delete_clipboard_button(button_index)
+                lambda _checked=False: delete_dictionary_button(button_index)
             )
             menu.addAction("变更").triggered.connect(
                 lambda _checked=False:
-                open_clipboard_button_editor(button_index, item)
+                open_dictionary_button_editor(button_index, item)
             )
             self.dashboard._popup_action_menu(menu, button, align_left=True)
 
-        clipboard_button_widgets = []
-        clipboard_add_buttons = []
+        dictionary_button_widgets = []
+        dictionary_add_buttons = []
 
-        def create_clipboard_button(layout):
+        def create_dictionary_button(layout):
             button = DashboardColorButton("")
             button.apply_scale(self._scale)
             button.setFixedHeight(button.sizeHint().height())
             button.clicked.connect(
                 lambda _checked=False, target=button:
-                append_clipboard_content(
-                    target.property("clipboardContent") or ""
+                append_dictionary_content(
+                    target.property("dictionaryContent") or ""
                 )
             )
             button.setContextMenuPolicy(
@@ -672,49 +672,49 @@ class DashboardAssignmentPage(DashboardPage):
 
             def open_menu(_position, target=button):
                 config = load_config(CONFIG_FILE)
-                configured = config.get("assignment_clipboard_buttons", [])
-                index = target.property("clipboardIndex")
+                configured = config.get("assignment_dictionary_buttons", [])
+                index = target.property("dictionaryIndex")
                 if (isinstance(configured, list) and isinstance(index, int)
                         and 0 <= index < len(configured)
                         and isinstance(configured[index], dict)):
-                    show_clipboard_button_menu(
+                    show_dictionary_button_menu(
                         target, index, configured[index]
                     )
 
             button.customContextMenuRequested.connect(open_menu)
-            if clipboard_add_buttons:
-                if layout is clipboard_layout:
+            if dictionary_add_buttons:
+                if layout is dictionary_layout:
                     layout.insertWidget(
-                        layout.indexOf(clipboard_add_buttons[0]), button
+                        layout.indexOf(dictionary_add_buttons[0]), button
                     )
                 else:
-                    layout.removeWidget(clipboard_add_buttons[1])
+                    layout.removeWidget(dictionary_add_buttons[1])
                     layout.addWidget(button)
-                    layout.addWidget(clipboard_add_buttons[1])
+                    layout.addWidget(dictionary_add_buttons[1])
             else:
                 layout.addWidget(button)
             return button
 
-        def refresh_clipboard_buttons():
-            visible_buttons = load_clipboard_buttons()
-            while len(clipboard_button_widgets) > len(visible_buttons):
-                buttons = clipboard_button_widgets.pop()
+        def refresh_dictionary_buttons():
+            visible_buttons = load_dictionary_buttons()
+            while len(dictionary_button_widgets) > len(visible_buttons):
+                buttons = dictionary_button_widgets.pop()
                 for layout, button in zip(
-                    (clipboard_layout, expanded_layout), buttons
+                    (dictionary_layout, expanded_layout), buttons
                 ):
                     layout.removeWidget(button)
                     button.hide()
                     button.deleteLater()
-            while len(clipboard_button_widgets) < len(visible_buttons):
-                clipboard_button_widgets.append((
-                    create_clipboard_button(clipboard_layout),
-                    create_clipboard_button(expanded_layout),
+            while len(dictionary_button_widgets) < len(visible_buttons):
+                dictionary_button_widgets.append((
+                    create_dictionary_button(dictionary_layout),
+                    create_dictionary_button(expanded_layout),
                 ))
 
             total_width = 0
             button_heights = []
             for position, (button_index, item) in enumerate(visible_buttons):
-                buttons = clipboard_button_widgets[position]
+                buttons = dictionary_button_widgets[position]
                 for button in buttons:
                     if button.text() != item["display_name"]:
                         button.setText(item["display_name"])
@@ -722,15 +722,15 @@ class DashboardAssignmentPage(DashboardPage):
                             button.fontMetrics().horizontalAdvance(button.text())
                             + round(20 * self._scale)
                         )
-                    if button.property("clipboardIndex") != button_index:
-                        button.setProperty("clipboardIndex", button_index)
-                    if button.property("clipboardContent") != item["content"]:
-                        button.setProperty("clipboardContent", item["content"])
+                    if button.property("dictionaryIndex") != button_index:
+                        button.setProperty("dictionaryIndex", button_index)
+                    if button.property("dictionaryContent") != item["content"]:
+                        button.setProperty("dictionaryContent", item["content"])
                 button_heights.append(buttons[0].height())
                 total_width += buttons[0].width()
 
-            if not clipboard_add_buttons:
-                for layout in (clipboard_layout, expanded_layout):
+            if not dictionary_add_buttons:
+                for layout in (dictionary_layout, expanded_layout):
                     add_button = DashboardColorButton("+", ACCENT)
                     add_button.apply_scale(self._scale)
                     add_height = add_button.sizeHint().height()
@@ -739,32 +739,32 @@ class DashboardAssignmentPage(DashboardPage):
                         add_height,
                     )
                     add_button.clicked.connect(
-                        lambda _checked=False: open_clipboard_button_editor()
+                        lambda _checked=False: open_dictionary_button_editor()
                     )
                     layout.addWidget(add_button)
-                    clipboard_add_buttons.append(add_button)
-                clipboard_layout.addStretch(1)
-                clipboard_layout.setSpacing(
-                    max(1, round(clipboard_add_buttons[0].fontMetrics().height() * 0.6))
+                    dictionary_add_buttons.append(add_button)
+                dictionary_layout.addStretch(1)
+                dictionary_layout.setSpacing(
+                    max(1, round(dictionary_add_buttons[0].fontMetrics().height() * 0.6))
                 )
-                expanded_layout.setSpacing(clipboard_layout.spacing())
-            for add_button in clipboard_add_buttons:
+                expanded_layout.setSpacing(dictionary_layout.spacing())
+            for add_button in dictionary_add_buttons:
                 button_heights.append(add_button.height())
                 total_width += add_button.width()
             item_count = len(visible_buttons) + 1
             if item_count > 1:
-                total_width += clipboard_layout.spacing() * (item_count - 1)
-            clipboard_host.setMinimumWidth(total_width)
+                total_width += dictionary_layout.spacing() * (item_count - 1)
+            dictionary_host.setMinimumWidth(total_width)
             row_height = max(button_heights)
-            clipboard_host.setFixedHeight(row_height)
-            clipboard_state["collapsed_height"] = row_height + max(
+            dictionary_host.setFixedHeight(row_height)
+            dictionary_state["collapsed_height"] = row_height + max(
                 4, round(8 * self._scale)
             )
-            if not clipboard_state["expanded"]:
-                set_clipboard_height(clipboard_state["collapsed_height"])
+            if not dictionary_state["expanded"]:
+                set_dictionary_height(dictionary_state["collapsed_height"])
             QTimer.singleShot(0, update_expanded_height)
 
-        refresh_clipboard_buttons()
+        refresh_dictionary_buttons()
 
         properties = QHBoxLayout()
         hide = SettingsSwitch("隐藏", show_state_text=False)

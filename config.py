@@ -105,7 +105,7 @@ DEFAULT_CONFIG = {
     "title_length_permill": 55,
     "title_font_size": 24,
     "assignment_font_size": 22,
-    "assignment_clipboard_buttons": [],
+    "assignment_dictionary_buttons": [],
     "secondary_assignment_font_size": 14,
     "assignment_font_color": "#CFE8FF",
     "secondary_assignment_font_color": "#A9A9A9",
