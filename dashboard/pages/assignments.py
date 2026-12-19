@@ -69,6 +69,18 @@ from dashboard.widgets.scrolling import (
 from dashboard.page_renderer import DashboardComponents
 
 
+def _dictionary_fields(value):
+    pattern = r"%\(([^%\n]+)\)%|%input:([^%\n]+)%|%choose:([^%:\n]+):\(([^%\n]+)\)%"
+    for match in re.finditer(pattern, value):
+        choices = match.group(1) or match.group(4)
+        options = None
+        if choices:
+            options = [part.split(":", 1) for part in choices.split("|")]
+            if any(len(part) != 2 or not part[0] for part in options):
+                continue
+        yield match, options
+
+
 class DashboardAssignmentPage(DashboardPage):
     """Subject-based assignment editor embedded in the modern dashboard."""
 
@@ -543,16 +555,7 @@ class DashboardAssignmentPage(DashboardPage):
             cursor = text_editor.textCursor()
             if not text_editor.has_input_position:
                 cursor.movePosition(QTextCursor.MoveOperation.End)
-            matches = list(re.finditer(r"%\(([^%\n]+)\)%|%input:([^%\n]+)%|%choose:([^%:\n]+):\(([^%\n]+)\)%", value))
-            fields = []
-            for match in matches:
-                if match.group(1) is not None or match.group(3) is not None:
-                    options = [part.split(":", 1) for part in (match.group(1) or match.group(4)).split("|")]
-                    if not options or any(len(part) != 2 or not part[0] for part in options):
-                        continue
-                    fields.append((match, options))
-                else:
-                    fields.append((match, None))
+            fields = list(_dictionary_fields(value))
             def insert(result):
                 cursor.insertText(result)
                 text_editor.setTextCursor(cursor)
@@ -646,6 +649,9 @@ class DashboardAssignmentPage(DashboardPage):
             content_label.setObjectName("settingsRowLabel")
             page_layout.addWidget(content_label)
             content_input = LongTextEdit(initial.get("content", ""))
+            content_input.set_token_matcher(
+                lambda text: (match for match, _ in _dictionary_fields(text))
+            )
             content_input.apply_scale(self._scale)
             page_layout.addWidget(content_input, 1)
             format_buttons = QHBoxLayout()
@@ -1084,10 +1090,6 @@ class DashboardAssignmentPage(DashboardPage):
         )
         for field in (range_start, range_end):
             field.apply_scale(self._scale)
-            field.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-            )
-            field.setMinimumWidth(0)
         range_start_label = self._add_form_row(
             schedule_layout, "起始时间", range_start
         )

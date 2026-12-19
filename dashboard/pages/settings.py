@@ -143,6 +143,8 @@ class DashboardSettingsPage(DashboardPage):
 
     def _create_page_control(self, spec):
         control = super()._create_page_control(spec)
+        if spec.get("key") == "assignment_marker":
+            control.set_template_tokens("%n%")
         if not self._loading and spec.get("key"):
             self._loading = True
             try:

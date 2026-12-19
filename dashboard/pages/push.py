@@ -38,7 +38,6 @@ from dashboard.widgets.inputs import (
     LongTextEdit,
     SettingsComboBox,
     SettingsLineEdit,
-    SettingsSwitch,
 )
 from runtime import request_main_action, show_windows_notification
 
@@ -126,23 +125,7 @@ class DashboardPushPage(DashboardPage):
             self._push_footer_components.select_category(index)
 
     def _configure_component(self, control, track=True):
-        scale = self._scale
-        if isinstance(control, SettingsLineEdit):
-            control.apply_scale(scale)
-            control.setFixedWidth(round(260 * scale))
-            control.setSizePolicy(
-                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-            )
-        elif isinstance(control, SettingsComboBox):
-            control.apply_scale(scale)
-            control.setFixedWidth(round(260 * scale))
-            control.setSizePolicy(
-                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-            )
-        elif isinstance(control, LongTextEdit):
-            control.apply_scale(scale)
-        elif isinstance(control, SettingsSwitch):
-            control.apply_scale(scale)
+        self._scale_control(control, self._scale)
         if track and control not in self._component_controls:
             self._component_controls.append(control)
         return control
@@ -917,6 +900,10 @@ class DashboardPushPage(DashboardPage):
         self.title_template = self._configure_component(controls["title_template"])
         self.body_template = self._configure_component(controls["body_template"])
         self.dingtalk_template = self._configure_component(controls["dingtalk_template"])
+        common_tokens = ("%date%", "%time%", "%s%", "%c%", "%asg%")
+        self.dingtalk_template.set_template_tokens(*common_tokens)
+        for editor in (self.title_template, self.body_template):
+            editor.set_template_tokens(*common_tokens, "%n%", "%t%")
         return page
 
     def _open_custom_info_settings(self):

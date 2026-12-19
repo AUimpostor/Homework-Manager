@@ -130,7 +130,7 @@ def inline_layout(text, font):
     return layout, line
 
 
-def draw_inline_text(painter, rect, alignment, text, *, elide=False):
+def draw_inline_text(painter, rect, alignment, text, *, elide=False, highlights=None):
     from PySide6.QtCore import QPointF, QRectF, Qt
 
     rect = QRectF(rect)
@@ -162,5 +162,6 @@ def draw_inline_text(painter, rect, alignment, text, *, elide=False):
         else:
             painter.restore()
             return
-    layout.draw(painter, QPointF(x, rect.center().y() - line.height() / 2))
+    spans = highlights(layout.text()) if highlights else []
+    layout.draw(painter, QPointF(x, rect.center().y() - line.height() / 2), spans)
     painter.restore()

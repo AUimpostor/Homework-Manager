@@ -567,11 +567,12 @@ class DashboardPage(QWidget):
 
     @staticmethod
     def _scale_control(control, scale):
-        if isinstance(control, (SettingsComboBox, SettingsLineEdit)):
+        if isinstance(control, SettingsComboBox):
             control.setFixedWidth(round(260 * scale))
-        if isinstance(control, SettingsLineEdit):
-            control.set_border_width(control.BORDER_WIDTH * scale)
-        elif isinstance(control, (SettingsComboBox, SettingsColorButton, NumberSlider, SettingsSwitch)):
+        elif isinstance(control, SettingsLineEdit):
+            control.setFixedWidth(round(SettingsLineEdit.STANDARD_WIDTH * scale))
+        if isinstance(control, (SettingsLineEdit, LongTextEdit, SettingsComboBox,
+                                SettingsColorButton, NumberSlider, SettingsSwitch)):
             control.apply_scale(scale)
 
     def apply_scale(self, scale):
@@ -644,7 +645,7 @@ class DashboardPage(QWidget):
                 color: #28262b;
                 font-size: {max(10, round(15 * scale))}px;
             }}
-            QLineEdit#settingsControl, QDoubleSpinBox#settingsControl {{
+            QDoubleSpinBox#settingsControl {{
                 min-width: {round(200 * scale)}px;
                 background: #ffffff;
                 border: none;
@@ -665,13 +666,6 @@ class DashboardPage(QWidget):
             QLabel#settingsValue {{
                 color: #242328;
                 font-size: {max(9, round(14 * scale))}px;
-            }}
-            QLineEdit#settingsValueEditor {{
-                background: #ffffff;
-                border: none;
-                color: #242328;
-                font-size: {max(9, round(14 * scale))}px;
-                padding: 0px {round(4 * scale)}px;
             }}
             """
         ))

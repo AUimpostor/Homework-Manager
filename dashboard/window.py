@@ -74,11 +74,7 @@ from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.search import GlobalSearchController, SearchLineEdit
 from dashboard.widgets.cards import FeatureCard
-from dashboard.widgets.inputs import (
-    DashboardColorButton,
-    NumberSlider,
-    SettingsLineEdit,
-)
+from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.widgets.scrolling import (
@@ -790,18 +786,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self.search.ensurePolished()
             self.search.configure_responsive(self._scale)
         self._shared_sidebar.search.ensurePolished()
-        height = (
-            self._shared_sidebar.search.fontMetrics().height()
-            + round(12 * self._scale)
-        )
         self._shared_sidebar.search.configure_responsive(self._scale)
-        settings_page = self._page_instances.get("settings")
-        if settings_page is not None:
-            for control in settings_page._controls.values():
-                if isinstance(control, SettingsLineEdit):
-                    control.setFixedHeight(height)
-                elif isinstance(control, NumberSlider):
-                    control._editor.setFixedHeight(height)
 
     def _apply_window_limits(self, scale):
         screen = self.screen() or QApplication.primaryScreen()

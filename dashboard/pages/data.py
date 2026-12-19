@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import tarfile
 
-from PySide6.QtWidgets import QFileDialog, QSizePolicy
+from PySide6.QtWidgets import QFileDialog
 
 from config import (
     BACKUP_EXTENSIONS,
@@ -205,10 +205,7 @@ class DashboardDataPage(DashboardPage):
     def _create_backup(self):
         backup_type = self._backup_type
         name_control = SettingsLineEdit()
-        name_control.setObjectName("settingsControl")
-        name_control.apply_scale(self._scale)
-        name_control.setFixedWidth(round(260 * self._scale))
-        name_control.set_border_width(name_control.BORDER_WIDTH * self._scale)
+        self._scale_control(name_control, self._scale)
 
         def commit():
             try:
@@ -425,11 +422,7 @@ class DashboardDataPage(DashboardPage):
     def _configure_backup_combo(self, scale):
         if self._backup_type_combo is None:
             return
-        self._backup_type_combo.apply_scale(scale)
-        self._backup_type_combo.setFixedWidth(round(260 * scale))
-        self._backup_type_combo.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
+        self._scale_control(self._backup_type_combo, scale)
 
     def apply_scale(self, scale):
         changed = self._scale != scale

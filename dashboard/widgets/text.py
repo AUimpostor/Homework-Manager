@@ -17,8 +17,8 @@
 
 """Adapters for displaying inline styles in dashboard widgets."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter, QPalette
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QPainter, QPalette, QTextLayout
 from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
@@ -51,6 +51,40 @@ class MarkdownLabel(QLabel):
 class MarkdownLineEdit(QLineEdit):
     """Render a preview without changing the editor's text, cursor, or signals."""
 
+    _token_matcher = None
+    _composing = False
+
+    def inputMethodEvent(self, event):
+        self._composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+
+    def _paint_tokens(self, text):
+        spans = self._token_ranges(text)
+        if not spans:
+            return
+        # 保留原生光标、选区和水平滚动位置，仅叠绘占位符
+        layout = QTextLayout(text, self.font())
+        layout.beginLayout()
+        line = layout.createLine()
+        layout.endLayout()
+        cursor = self.cursorRect()
+        x = cursor.x() + cursor.width() // 2 - round(line.cursorToX(self.cursorPosition())[0])
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        painter = QPainter(self)
+        painter.setClipRect(rect.marginsRemoved(self.textMargins()).adjusted(2, 0, -2, 0))
+        if self.hasSelectedText():
+            start = line.cursorToX(self.selectionStart())[0]
+            end = line.cursorToX(self.selectionEnd())[0]
+            selection = rect.adjusted(0, 0, 0, 0)
+            selection.setLeft(round(x + min(start, end)))
+            selection.setRight(round(x + max(start, end)) - 1)
+            painter.setClipRegion(painter.clipRegion().subtracted(selection))
+        painter.setPen(Qt.GlobalColor.transparent)
+        layout.draw(painter, QPointF(x, cursor.y()), spans)
+        painter.end()
+
     def paintEvent(self, event):
         displayed = self.displayText()
         placeholder = not displayed
@@ -62,6 +96,9 @@ class MarkdownLineEdit(QLineEdit):
             or inline_html(displayed) is None
         ):
             super().paintEvent(event)
+            if (self._token_matcher and not placeholder and not self._composing
+                    and self.echoMode() == QLineEdit.EchoMode.Normal):
+                self._paint_tokens(displayed)
             return
 
         option = QStyleOptionFrame()
@@ -75,7 +112,8 @@ class MarkdownLineEdit(QLineEdit):
         role = QPalette.ColorRole.PlaceholderText if placeholder else QPalette.ColorRole.Text
         painter.setPen(option.palette.color(role))
         draw_inline_text(painter, rect, self.alignment() | Qt.AlignmentFlag.AlignVCenter,
-                         displayed, elide=True)
+                         displayed, elide=True,
+                         highlights=self._token_ranges if self._token_matcher and not placeholder else None)
         painter.end()
 
 

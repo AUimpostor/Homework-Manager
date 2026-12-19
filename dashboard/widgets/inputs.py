@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import re
+
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
@@ -24,6 +26,7 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     QSequentialAnimationGroup,
+    QSignalBlocker,
     QSize,
     QTimer,
     Qt,
@@ -31,7 +34,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
-    QPixmap, QTextDocument,
+    QPixmap, QSyntaxHighlighter, QTextDocument, QTextLayout,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -271,24 +274,87 @@ class SettingsComboBox(_HoverEvents, QComboBox):
         painter.end()
 
 
-class SettingsLineEdit(_HoverEvents, MarkdownLineEdit):
-    # 文本框边框与下拉选择框保持同一宽度
+def _token_formats(text, matcher):
+    # Qt 文本位置使用 UTF-16 码元
+    previous = offset = 0
+    for match in matcher(text):
+        offset += len(text[previous:match.start()].encode("utf-16-le", "surrogatepass")) // 2
+        span = QTextLayout.FormatRange()
+        span.start = offset
+        span.length = len(match[0].encode("utf-16-le", "surrogatepass")) // 2
+        fmt = span.format
+        fmt.setForeground(QColor(ACCENT))
+        span.format = fmt
+        yield span
+        previous = match.end()
+        offset += span.length
+
+
+class _TemplateHighlighter(QSyntaxHighlighter):
+    def __init__(self, document, matcher):
+        super().__init__(document)
+        self.matcher = matcher
+
+    def highlightBlock(self, text):
+        for span in _token_formats(text, self.matcher):
+            self.setFormat(span.start, span.length, span.format)
+
+
+class _TextEditStyle:
+    _token_matcher = None
+
+    def set_template_tokens(self, *tokens):
+        self.set_token_matcher(re.compile("|".join(map(re.escape, tokens))).finditer)
+
+    FONT_SIZE = 14
+    TEXT_PADDING = 8
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
     NORMAL_BORDER_COLOR = SettingsComboBox.NORMAL_BORDER_COLOR
     HOVER_BORDER_COLOR = SettingsComboBox.HOVER_BORDER_COLOR
 
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
-        self._border_width = self.BORDER_WIDTH
-        self._init_hover()
-        self.setStyleSheet(theme_stylesheet("QLineEdit { background: #ffffff; border: none; }"))
+    def _apply_text_style(self, scale, *, multiline=False, compact=False):
+        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(max(10, round(self.FONT_SIZE * scale)))
+        self.setFont(font)
+        padding = max(5, round(self.TEXT_PADDING * scale))
+        if compact:
+            padding = max(1, round(4 * scale))
+        if multiline:
+            self.document().setDocumentMargin(padding)
+        selector = "QPlainTextEdit" if multiline else "QLineEdit"
+        self.setStyleSheet(theme_stylesheet(
+            f"{selector} {{ background: #ffffff; border: none; color: #242328; "
+            f"padding: 0px {0 if multiline else padding}px; }}"
+        ))
+        self.update()
 
-    def _border_color(self):
-        return _interpolate_color(
+    def _paint_text_border(self, painter):
+        color = _interpolate_color(
             self.NORMAL_BORDER_COLOR,
             self.HOVER_BORDER_COLOR,
             self._hover_progress,
         )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(self, painter, color, self._border_width)
+
+
+class SettingsLineEdit(_TextEditStyle, _HoverEvents, MarkdownLineEdit):
+    STANDARD_WIDTH = 260
+    STANDARD_HEIGHT = 36
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._init_hover()
+        self.apply_scale(1.0)
+
+    def set_token_matcher(self, matcher):
+        self._token_matcher = matcher
+        self.update()
+
+    def _token_ranges(self, text):
+        return list(_token_formats(text, self._token_matcher))
 
     def set_border_width(self, width):
         # `width` is already scaled by the caller. Preserve it here; subtracting
@@ -296,45 +362,37 @@ class SettingsLineEdit(_HoverEvents, MarkdownLineEdit):
         self._border_width = max(1, round(width))
         self.update()
 
-    def apply_scale(self, scale):
-        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
-        font = QFont(self.font())
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        font.setPixelSize(max(10, round(14 * scale)))
-        self.setFont(font)
-        self.setFixedHeight(max(28, round(36 * scale)))
-        self.setStyleSheet(theme_stylesheet(
-            "QLineEdit {{ background: #ffffff; border: none; "
-            "color: #242328; padding: 0px {}px; }}".format(max(5, round(8 * scale)))
-        ))
-        self.update()
+    def apply_scale(self, scale, *, compact=False):
+        self._apply_text_style(scale, compact=compact)
+        self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        _paint_pixel_border(
-            self,
-            painter,
-            self._border_color(),
-            self._border_width,
-            left_border=True,
-            right_border=True,
-        )
+        self._paint_text_border(painter)
         painter.end()
 
 
-class LongTextEdit(_HoverAnimation, QPlainTextEdit):
+class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
     """A full-width, wrapping text editor that grows to fit its document."""
 
-    BORDER_WIDTH = SettingsLineEdit.BORDER_WIDTH
+    MINIMUM_LINES = 3
+
+    def set_token_matcher(self, matcher):
+        self._token_matcher = matcher
+        # 首次着色只改变显示，避免触发页面的自动保存
+        with QSignalBlocker(self):
+            if hasattr(self, "_highlighter"):
+                self._highlighter.setDocument(None)
+                self._highlighter.deleteLater()
+            self._highlighter = _TemplateHighlighter(self.document(), matcher)
+            self._highlighter.rehighlight()
+        self._preview_key = None
+        self.viewport().update()
 
     def __init__(self, text="", parent=None):
         super().__init__(parent)
-        self._scale = 1.0
-        self._border_width = self.BORDER_WIDTH
         self._init_hover()
-        self._text_padding = max(6, round(8 * self._scale))
         self._height_update_pending = False
         self._preview_key = None
         self._preview_document = None
@@ -355,21 +413,8 @@ class LongTextEdit(_HoverAnimation, QPlainTextEdit):
         self._queue_height_update()
 
     def apply_scale(self, scale):
-        self._scale = scale
-        self._border_width = max(1, round(self.BORDER_WIDTH * scale))
-        font = QFont(self.font())
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        font.setPixelSize(max(10, round(14 * scale)))
-        self.setFont(font)
-        self._text_padding = max(6, round(8 * scale))
-        self.document().setDocumentMargin(
-            max(2, round(5 * scale)) + self._text_padding
-        )
+        self._apply_text_style(scale, multiline=True)
         self.setViewportMargins(0, 0, 0, 0)
-        self.setStyleSheet(theme_stylesheet(
-            "QPlainTextEdit#longTextEdit { background: #ffffff; "
-            "color: #242328; border: none; }"
-        ))
         self._queue_height_update()
 
     @Property(float)
@@ -380,13 +425,6 @@ class LongTextEdit(_HoverAnimation, QPlainTextEdit):
     def hoverProgress(self, value):
         self._hover_progress = value
         self.viewport().update()
-
-    def _border_color(self):
-        return _interpolate_color(
-            SettingsLineEdit.NORMAL_BORDER_COLOR,
-            SettingsLineEdit.HOVER_BORDER_COLOR,
-            self._hover_progress,
-        )
 
     def viewportEvent(self, event):
         if event.type() == QEvent.Type.Enter:
@@ -410,6 +448,9 @@ class LongTextEdit(_HoverAnimation, QPlainTextEdit):
                 preview.setDefaultTextOption(self.document().defaultTextOption())
                 preview.setDocumentMargin(self.document().documentMargin())
                 preview.setHtml(rich)
+                if self._token_matcher:
+                    preview.highlighter = _TemplateHighlighter(preview, self._token_matcher)
+                    preview.highlighter.rehighlight()
                 preview.setTextWidth(self.viewport().width())
                 self._preview_document = preview
         return self._preview_document
@@ -435,21 +476,13 @@ class LongTextEdit(_HoverAnimation, QPlainTextEdit):
             context.palette = self.palette()
             context.clip = QRectF(event.rect())
             preview.documentLayout().draw(painter, context)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        _paint_pixel_border(
-            self,
-            painter,
-            self._border_color(),
-            self._border_width,
-            left_border=True,
-            right_border=True,
-        )
+        self._paint_text_border(painter)
         painter.end()
 
     def _minimum_document_height(self):
         margins = self.contentsMargins()
         return (
-            self.fontMetrics().lineSpacing() * 3
+            self.fontMetrics().lineSpacing() * self.MINIMUM_LINES
             + self.document().documentMargin() * 2
             + self._border_width * 2
             + margins.top()
@@ -1001,4 +1034,4 @@ class NumberSlider(QWidget):
         ))
         self._value_label.setFixedWidth(value_width)
         self._editor.setFixedWidth(value_width)
-        self._editor.set_border_width(self._editor.BORDER_WIDTH * scale)
+        self._editor.apply_scale(scale, compact=True)
