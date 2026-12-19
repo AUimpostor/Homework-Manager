@@ -70,10 +70,8 @@ _schedule_lock = threading.Lock()
 
 
 def normalize_schedule_time(value):
-    """Return strict 24-hour HH:MM:SS; accept legacy HH:MM as :00."""
+    """Return strict 24-hour HH:MM:SS."""
     text = str(value).strip()
-    if re.fullmatch(r"\d{2}:\d{2}", text):
-        text += ":00"
     if not re.fullmatch(r"\d{2}:\d{2}:\d{2}", text):
         raise ValueError("定时推送时间请使用 HH:MM:SS 格式（例如 18:30:00）。")
     try:
@@ -130,25 +128,6 @@ def load_settings(directory=APP_DIR):
             loaded = json.load(stream)
         result = dict(DEFAULTS)
         result.update(loaded)
-        if "dingtalk_template" not in loaded and (
-            "dingtalk_title_template" in loaded
-            or "dingtalk_body_template" in loaded
-        ):
-            # 旧版设置将钉钉消息拆成标题与正文，合并为一条完整消息
-            legacy_title = str(
-                loaded.get("dingtalk_title_template", "")
-            ).strip()
-            legacy_body = str(
-                loaded.get("dingtalk_body_template", "")
-            ).strip()
-            parts = []
-            if legacy_title:
-                parts.append("**{}**".format(legacy_title))
-            if legacy_body:
-                parts.append(legacy_body)
-            result["dingtalk_template"] = "\n\n".join(parts)
-        result.pop("dingtalk_title_template", None)
-        result.pop("dingtalk_body_template", None)
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
         result["source"]["password"] = _unprotect(
             result["source"].get("password", ""), "SMTP 密码"
@@ -220,7 +199,7 @@ def save_settings(settings, directory=APP_DIR):
 
 def assignment_text(directory=APP_DIR):
     data_dir = data_directory(directory)
-    data = load_assignment_data(data_dir / "assignment.json", data_dir / "config.json")
+    data = load_assignment_data(data_dir / "assignment.json")
     sections = []
     for item in data:
         if not isinstance(item, dict):
@@ -235,7 +214,7 @@ def assignment_text(directory=APP_DIR):
                     if isinstance(text, str) and text.strip():
                         visible.append({
                             "assignment": text.strip(),
-                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
+                            "hide_marker": assignment.get("hide_marker") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:

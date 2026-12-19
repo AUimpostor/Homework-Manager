@@ -54,7 +54,7 @@ SUBJECT_NAMES = {
 
 def visible_sections(data=None):
     if data is None:
-        data = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
+        data = load_assignment_data(ASSIGNMENT_FILE)
     if isinstance(data, dict):
         data = [data]
     elif not isinstance(data, list):
@@ -73,7 +73,7 @@ def visible_sections(data=None):
                     if isinstance(text, str) and text.strip():
                         visible.append({
                             "assignment": text.strip(),
-                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
+                            "hide_marker": assignment.get("hide_marker") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
@@ -245,6 +245,8 @@ class Assignmentpreview(QWidget):
         try:
             with path.open("r", encoding="utf-8") as source:
                 data = json.load(source)
+            if not isinstance(data, dict):
+                raise ValueError("作业档案必须按科目分组")
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
             QMessageBox.critical(self, "无法读取档案", str(error))
             return False

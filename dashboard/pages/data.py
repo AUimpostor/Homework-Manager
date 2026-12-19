@@ -306,6 +306,10 @@ class DashboardDataPage(DashboardPage):
 
         def confirm():
             try:
+                if backup_type == "assignment":
+                    _read_json_archive(Path(record["path"]))
+                elif backup_type == "config":
+                    _validate_config_archive(Path(record["path"]))
                 restore_backup(
                     APPLICATION_DIR, backup_type, record["path"],
                     create_automatic_backup=(
@@ -383,7 +387,7 @@ class DashboardDataPage(DashboardPage):
 
     def _after_restore(self):
         notify_config_saved()
-        settings_page = getattr(self.dashboard, "_settings_page", None)
+        settings_page = self.dashboard._page_instances.get("settings")
         if settings_page is not None:
             settings_page._config = load_config(CONFIG_FILE)
             settings_page._animation_params.clear()
@@ -401,7 +405,7 @@ class DashboardDataPage(DashboardPage):
         elif self._backup_type == "assignment":
             self.dashboard.invalidate_assignment_page()
             data = load_assignment_data(
-                data_directory(APPLICATION_DIR) / "assignment.json", CONFIG_FILE
+                data_directory(APPLICATION_DIR) / "assignment.json"
             )
             try:
                 from runtime import notify_display_assignments_updated

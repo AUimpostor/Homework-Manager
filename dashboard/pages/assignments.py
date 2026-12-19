@@ -112,7 +112,7 @@ class DashboardAssignmentPage(DashboardPage):
     @staticmethod
     def _load_assignments():
         raw_data = load_assignment_data(
-            data_directory(APPLICATION_DIR) / "assignment.json", CONFIG_FILE
+            data_directory(APPLICATION_DIR) / "assignment.json"
         )
         assignments = {}
         for subject_work in raw_data:
@@ -770,7 +770,7 @@ class DashboardAssignmentPage(DashboardPage):
         hide = SettingsSwitch("隐藏", show_state_text=False)
         hide.apply_scale(self._scale)
         hide.setChecked(original.get("hide", False))
-        hide_marker_value = marker_hidden(original, load_config(CONFIG_FILE))
+        hide_marker_value = marker_hidden(original)
         secondary = SettingsSwitch("次要作业", show_state_text=False)
         secondary.apply_scale(self._scale)
         secondary.setChecked(original.get("secondary", False))
@@ -937,8 +937,6 @@ class DashboardAssignmentPage(DashboardPage):
                 "secondary": secondary.isChecked(),
                 "date_modified": now,
             })
-            changed.pop("ignore_prefix", None)
-            changed.pop("ignore_suffix", None)
             if schedule is None:
                 changed.pop("schedule", None)
             else:

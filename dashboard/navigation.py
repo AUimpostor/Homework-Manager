@@ -55,7 +55,6 @@ class DashboardPageRegistration:
     home_order: int
     prepare: Callable | None = None
     lazy_search: tuple = ()
-    legacy_attribute: str | None = None
     home_card: bool = True
 
     def page_class(self):
@@ -120,8 +119,6 @@ class DashboardNavigation:
         if hasattr(page, "_apply_category_margins"):
             page._apply_category_margins()
         self._page_instances[page_id] = page
-        if registration.legacy_attribute is not None:
-            setattr(self, registration.legacy_attribute, page)
         if abs(page._scale - self._scale) >= 0.01:
             page.apply_scale(self._scale)
         page.setGeometry(self._page_stack.rect())
@@ -149,7 +146,6 @@ class DashboardNavigation:
         page = self._page_instances.pop("assignment", None)
         if page is None:
             return
-        self._assignment_page = None
         # Pages share the search field, but each owns separate navigation slots.
         sidebar = self._shared_sidebar
         nav = page.category_nav_scroll

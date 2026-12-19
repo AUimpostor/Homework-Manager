@@ -38,16 +38,13 @@ BACKUP_EXTENSIONS = {
 }
 
 
-def marker_hidden(assignment, config):
-    if "hide_marker" in assignment:
-        return assignment["hide_marker"] is True
-    legacy_key = "ignore_prefix" if config.get("assignment_marker_side") == "left" else "ignore_suffix"
-    return assignment.get(legacy_key) is True
+def marker_hidden(assignment):
+    return assignment.get("hide_marker") is True
 
 
 def assignment_marker(assignment, config, number):
     """Resolve the optional marker for a one-based subject position."""
-    if marker_hidden(assignment, config):
+    if marker_hidden(assignment):
         return ""
     return config.get("assignment_marker", "").replace("%n%", str(number))
 
@@ -98,46 +95,8 @@ def validate_backup_name(name):
 
 
 def ensure_backup_layout(application_dir):
-    backup_root = data_directory(application_dir) / "backup"
-    backup_root.mkdir(parents=True, exist_ok=True)
     for backup_type in BACKUP_TYPES:
         backup_directory(application_dir, backup_type).mkdir(parents=True, exist_ok=True)
-
-    legacy_state = backup_root / ".custom_backup_state.json"
-    custom_state = backup_directory(application_dir, "custom") / legacy_state.name
-    if legacy_state.is_file():
-        if custom_state.exists():
-            legacy_state.unlink()
-        else:
-            legacy_state.replace(custom_state)
-
-    prefixes = {
-        "config": "config_",
-        "custom": "custom_",
-        "assignment": "assignment_",
-    }
-    for source in sorted(
-        (path for path in backup_root.iterdir() if path.is_file()),
-        key=lambda path: (path.stat().st_ctime, path.name),
-    ):
-        if source.name == legacy_state.name:
-            continue
-        backup_type = next(
-            (
-                item for item in BACKUP_TYPES
-                if source.name.startswith(prefixes[item])
-                and source.name.endswith(BACKUP_EXTENSIONS[item])
-            ),
-            None,
-        )
-        if backup_type is None:
-            continue
-        destination = next_backup_path(
-            backup_directory(application_dir, backup_type),
-            BACKUP_EXTENSIONS[backup_type],
-            automatic=True,
-        )
-        source.replace(destination)
 
 
 DEFAULT_CONFIG = {
@@ -340,17 +299,7 @@ def load_custom_params(application_dir, directory, defaults_table, name, label):
         loaded = json.load(source)
     if not isinstance(loaded, dict):
         raise ValueError("{}自定义数据文件必须是 JSON 对象".format(label))
-    if any(key not in loaded for key in defaults):
-        save_custom_params(
-            application_dir,
-            directory,
-            defaults_table,
-            name,
-            {key: loaded.get(key, value) for key, value in defaults.items()},
-        )
-        with path.open("r", encoding="utf-8") as source:
-            loaded = json.load(source)
-    return {key: loaded[key] for key in defaults}
+    return {key: loaded.get(key, value) for key, value in defaults.items()}
 
 
 def initialize_custom_params(application_dir):
@@ -412,119 +361,24 @@ def save_title_theme_params(application_dir, name, params):
 
 
 def initialize_data_directory(application_dir):
-    """Create the data directories and move existing root-level user files once."""
-    application_dir = Path(application_dir)
-    data_dir = data_directory(application_dir)
-    backup_dir = data_dir / "backup"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("config.json", "assignment.json", "subscriptions.json"):
-        source = application_dir / name
-        destination = data_dir / name
-        if source.is_file() and not destination.exists():
-            shutil.move(str(source), str(destination))
-    for source in application_dir.glob("config_*.json.bak"):
-        destination = backup_dir / source.name
-        if not source.is_file():
-            continue
-        index = 1
-        while destination.exists():
-            stem = source.name[:-len(".json.bak")]
-            destination = backup_dir / "{}_{}.json.bak".format(stem, index)
-            index += 1
-        shutil.move(str(source), str(destination))
     ensure_backup_layout(application_dir)
-    return data_dir
+    return data_directory(application_dir)
 
 
-def default_document():
-    return [
-        {"config": DEFAULT_CONFIG.copy()},
-        {"data": [{subject: []} for subject in DEFAULT_SUBJECTS]},
-    ]
-
-
-def _write_default_config(config_file):
-    """Write a fresh config file using the built-in defaults."""
-    document = default_document()
-    path = Path(config_file)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as target:
-            json.dump(document[0]["config"], target, ensure_ascii=False, indent=4)
-            target.write("\n")
-    except OSError:
-        pass
-
-
-def load_config_document(config_file):
-    try:
-        with Path(config_file).open("r", encoding="utf-8-sig") as source:
-            document = json.load(source)
-        config = DEFAULT_CONFIG.copy()
-        data = []
-        legacy_font_color = None
-        has_assignment_font_color = False
-        legacy_array = isinstance(document, list)
-        items = document if legacy_array else [document]
-        for item in items:
-            if not isinstance(item, dict):
-                raise ValueError("config.json 必须是 JSON 对象")
-            if legacy_array:
-                config_item = item.get("config", {})
-            else:
-                config_item = item.get("config") if isinstance(item.get("config"), dict) else item
-            if isinstance(config_item, dict):
-                config.update(config_item)
-                config.pop("assignment_prefix", None)
-                config.pop("assignment_suffix", None)
-                for old_key, new_key in (
-                    ("title_width", "title_width_permill"),
-                    ("title_length", "title_length_permill"),
-                    ("section_spacing", "section_spacing_permill"),
-                    ("display_range_left", "display_range_left_percent"),
-                    ("display_range_right", "display_range_right_percent"),
-                    ("display_range_top", "display_range_top_percent"),
-                    ("display_range_bottom", "display_range_bottom_percent"),
-                ):
-                    if new_key not in config_item and old_key in config_item:
-                        config[new_key] = config_item[old_key]
-                    config.pop(old_key, None)
-                for obsolete_key in (
-                    "dashboard_width", "dashboard_height",
-                    "dashboard_width_percent", "dashboard_height_percent",
-                    "editor_width",
-                    "editor_height", "editor_subject_width",
-                    "editor_width_percent", "editor_height_percent",
-                    "editor_action_order", "editor_visible_actions",
-                    "editor_visible_management_actions", "editor_management_action_order",
-                    "subject_list_width_percent",
-                    "content_padding_x_permill", "content_padding_y_permill",
-                    "scroll_step_interval", "scroll_step_size",
-                    "scroll_end_pause", "restart_pause", "fade_interval", "fade_step",
-                    "title_font_color", "title_primary_color", "title_secondary_color",
-                    "title_outline_opacity", "title_guide_line_width",
-                    "title_guide_line_width_permill",
-                    "title_background_color", "title_guide_line_color",
-                ):
-                    config.pop(obsolete_key, None)
-                legacy_font_color = config_item.get("font_color", legacy_font_color)
-                has_assignment_font_color |= "assignment_font_color" in config_item
-            if isinstance(item.get("data"), list):
-                data.extend(item["data"])
-        if legacy_font_color is not None:
-            if not has_assignment_font_color:
-                config["assignment_font_color"] = legacy_font_color
-        return config, data
-    except FileNotFoundError:
-        return DEFAULT_CONFIG.copy(), default_document()[1]["data"]
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        _write_default_config(config_file)
-        return DEFAULT_CONFIG.copy(), default_document()[1]["data"]
+def default_assignment_data():
+    return [{subject: []} for subject in DEFAULT_SUBJECTS]
 
 
 def load_config(config_file):
-    config, _legacy_data = load_config_document(config_file)
+    config = DEFAULT_CONFIG.copy()
+    try:
+        with Path(config_file).open("r", encoding="utf-8-sig") as source:
+            document = json.load(source)
+    except (OSError, ValueError):
+        return config
+    if not isinstance(document, dict):
+        return config
+    config.update(document)
     try:
         config["assignment_marker_size_percent"] = max(1, min(150, int(config["assignment_marker_size_percent"])))
     except (KeyError, TypeError, ValueError):
@@ -538,26 +392,6 @@ def load_config(config_file):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     if not isinstance(config.get("assignment_marker_color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["assignment_marker_color"]):
         config["assignment_marker_color"] = DEFAULT_CONFIG["assignment_marker_color"]
-    config.pop("fluent_dashboard_geometry", None)
-    # 旧版“仪表盘”入口已移除，统一回退到仪表盘
-    for key in ("open_action", "tray_click_action"):
-        if config.get(key) == "dashboard":
-            config[key] = "fluent_dashboard"
-    # 旧配置首次升级时套用新的托盘默认项
-    tray_order = config.get("tray_menu_action_order")
-    tray_visible = config.get("tray_menu_visible_actions")
-    if (
-        isinstance(tray_order, (list, tuple))
-        and isinstance(tray_visible, (list, tuple))
-        and "assignment_edit" not in tray_order
-        and "assignment_edit" not in tray_visible
-    ):
-        config["tray_menu_action_order"] = list(
-            DEFAULT_CONFIG["tray_menu_action_order"]
-        )
-        config["tray_menu_visible_actions"] = list(
-            DEFAULT_CONFIG["tray_menu_visible_actions"]
-        )
     return config
 
 
@@ -591,15 +425,13 @@ def save_storage(storage_file, storage):
     temporary.replace(path)
 
 
-def load_assignment_data(assignment_file, legacy_config_file=None):
+def load_assignment_data(assignment_file):
     assignment_path = Path(assignment_file)
     try:
         with assignment_path.open("r", encoding="utf-8") as source:
             data = json.load(source)
         if isinstance(data, dict):
             return [{subject: assignments} for subject, assignments in data.items()]
-        if isinstance(data, list):
-            return data
         raise ValueError("assignment.json 必须是 JSON 对象")
     except FileNotFoundError:
         try:
@@ -610,25 +442,8 @@ def load_assignment_data(assignment_file, legacy_config_file=None):
         except Exception:
             pass
 
-    data = None
-    migrated_legacy_data = False
-    if legacy_config_file is not None:
-        try:
-            with Path(legacy_config_file).open("r", encoding="utf-8") as source:
-                legacy_document = json.load(source)
-            if isinstance(legacy_document, list):
-                data = []
-                for item in legacy_document:
-                    if isinstance(item, dict) and isinstance(item.get("data"), list):
-                        data.extend(item["data"])
-                        migrated_legacy_data = True
-        except (OSError, json.JSONDecodeError, TypeError):
-            data = None
-    if data is None:
-        data = default_document()[1]["data"]
+    data = default_assignment_data()
     save_assignment_data(assignment_path, data)
-    if migrated_legacy_data:
-        save_config(legacy_config_file, load_config(legacy_config_file))
     return data
 
 
@@ -645,15 +460,6 @@ def save_assignment_data(assignment_file, data):
         normalized = dict(data)
     else:
         raise ValueError("作业数据必须是 JSON 对象")
-    for subject, entries in normalized.items():
-        if isinstance(entries, list) and any(
-            isinstance(entry, dict) and "date_assigned" in entry for entry in entries
-        ):
-            normalized[subject] = [
-                {key: value for key, value in entry.items() if key != "date_assigned"}
-                if isinstance(entry, dict) else entry
-                for entry in entries
-            ]
     with temporary.open("w", encoding="utf-8") as target:
         json.dump(normalized, target, ensure_ascii=False, indent=4)
         target.write("\n")

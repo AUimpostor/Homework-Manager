@@ -64,7 +64,43 @@ class TouchComboBoxItemDelegate(MarkdownItemDelegate):
         super().paint(painter, option, index)
 
 
-class SettingsComboBox(QComboBox):
+class _HoverAnimation:
+    _hover_when_disabled = False
+
+    def _init_hover(self):
+        self._hover_progress = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverProgress", self)
+        self._hover_animation.setDuration(180)
+
+    def _animate_hover(self, hovered):
+        if hovered and not self._hover_when_disabled and not self.isEnabled():
+            return
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(1.0 if hovered else 0.0)
+        self._hover_animation.start()
+
+
+class _HoverEvents(_HoverAnimation):
+    @Property(float)
+    def hoverProgress(self):
+        return self._hover_progress
+
+    @hoverProgress.setter
+    def hoverProgress(self, value):
+        self._hover_progress = value
+        self.update()
+
+    def enterEvent(self, event):
+        self._animate_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._animate_hover(False)
+        super().leaveEvent(event)
+
+
+class SettingsComboBox(_HoverEvents, QComboBox):
     BORDER_WIDTH = 2
     BACKGROUND = QColor(theme_color("#ffffff"))
     NORMAL_BORDER_COLOR = QColor(theme_color("#c8c8c8"))
@@ -73,9 +109,7 @@ class SettingsComboBox(QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._border_width = self.BORDER_WIDTH
-        self._hover_progress = 0.0
-        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
-        self._hover_animation.setDuration(180)
+        self._init_hover()
         self._popup_animation = None
         self._text_padding = 10
         self._arrow_width = 26
@@ -102,15 +136,6 @@ class SettingsComboBox(QComboBox):
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self.apply_scale(1.0)
-
-    @Property(float)
-    def hoverProgress(self):
-        return self._hover_progress
-
-    @hoverProgress.setter
-    def hoverProgress(self, value):
-        self._hover_progress = value
-        self.update()
 
     def apply_scale(self, scale):
         self._border_width = max(1, round(self.BORDER_WIDTH * scale))
@@ -151,21 +176,6 @@ class SettingsComboBox(QComboBox):
             """
         ))
         self.update()
-
-    def enterEvent(self, event):
-        if self.isEnabled():
-            self._hover_animation.stop()
-            self._hover_animation.setStartValue(self._hover_progress)
-            self._hover_animation.setEndValue(1.0)
-            self._hover_animation.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(0.0)
-        self._hover_animation.start()
-        super().leaveEvent(event)
 
     def showPopup(self):
         super().showPopup()
@@ -261,7 +271,7 @@ class SettingsComboBox(QComboBox):
         painter.end()
 
 
-class SettingsLineEdit(MarkdownLineEdit):
+class SettingsLineEdit(_HoverEvents, MarkdownLineEdit):
     # 文本框边框与下拉选择框保持同一宽度
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
     NORMAL_BORDER_COLOR = SettingsComboBox.NORMAL_BORDER_COLOR
@@ -270,19 +280,8 @@ class SettingsLineEdit(MarkdownLineEdit):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self._border_width = self.BORDER_WIDTH
-        self._hover_progress = 0.0
-        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
-        self._hover_animation.setDuration(180)
+        self._init_hover()
         self.setStyleSheet(theme_stylesheet("QLineEdit { background: #ffffff; border: none; }"))
-
-    @Property(float)
-    def hoverProgress(self):
-        return self._hover_progress
-
-    @hoverProgress.setter
-    def hoverProgress(self, value):
-        self._hover_progress = value
-        self.update()
 
     def _border_color(self):
         return _interpolate_color(
@@ -310,21 +309,6 @@ class SettingsLineEdit(MarkdownLineEdit):
         ))
         self.update()
 
-    def enterEvent(self, event):
-        if self.isEnabled():
-            self._hover_animation.stop()
-            self._hover_animation.setStartValue(self._hover_progress)
-            self._hover_animation.setEndValue(1.0)
-            self._hover_animation.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(0.0)
-        self._hover_animation.start()
-        super().leaveEvent(event)
-
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
@@ -340,7 +324,7 @@ class SettingsLineEdit(MarkdownLineEdit):
         painter.end()
 
 
-class LongTextEdit(QPlainTextEdit):
+class LongTextEdit(_HoverAnimation, QPlainTextEdit):
     """A full-width, wrapping text editor that grows to fit its document."""
 
     BORDER_WIDTH = SettingsLineEdit.BORDER_WIDTH
@@ -349,9 +333,7 @@ class LongTextEdit(QPlainTextEdit):
         super().__init__(parent)
         self._scale = 1.0
         self._border_width = self.BORDER_WIDTH
-        self._hover_progress = 0.0
-        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
-        self._hover_animation.setDuration(180)
+        self._init_hover()
         self._text_padding = max(6, round(8 * self._scale))
         self._height_update_pending = False
         self._preview_key = None
@@ -405,14 +387,6 @@ class LongTextEdit(QPlainTextEdit):
             SettingsLineEdit.HOVER_BORDER_COLOR,
             self._hover_progress,
         )
-
-    def _animate_hover(self, hovered):
-        if hovered and not self.isEnabled():
-            return
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(1.0 if hovered else 0.0)
-        self._hover_animation.start()
 
     def viewportEvent(self, event):
         if event.type() == QEvent.Type.Enter:
@@ -533,7 +507,8 @@ class LongTextEdit(QPlainTextEdit):
         self._queue_height_update()
 
 
-class SettingsColorButton(QPushButton):
+class SettingsColorButton(_HoverEvents, QPushButton):
+    _hover_when_disabled = True
     colorChanged = Signal(str)
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
 
@@ -543,9 +518,7 @@ class SettingsColorButton(QPushButton):
         self._color = parsed if parsed.isValid() else QColor("#000000")
         self._scale = 1.0
         self._border_width = self.BORDER_WIDTH
-        self._hover_progress = 0.0
-        self._hover_animation = QPropertyAnimation(self, b"hoverProgress")
-        self._hover_animation.setDuration(180)
+        self._init_hover()
         self.clicked.connect(self._choose_color)
         self._refresh()
 
@@ -592,29 +565,6 @@ class SettingsColorButton(QPushButton):
         self._border_width = max(1, round(self.BORDER_WIDTH * scale))
         self._refresh()
 
-    @Property(float)
-    def hoverProgress(self):
-        return self._hover_progress
-
-    @hoverProgress.setter
-    def hoverProgress(self, value):
-        self._hover_progress = value
-        self.update()
-
-    def enterEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(1.0)
-        self._hover_animation.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(0.0)
-        self._hover_animation.start()
-        super().leaveEvent(event)
-
     def paintEvent(self, event):
         super().paintEvent(event)
         border_color = _interpolate_color(
@@ -628,8 +578,10 @@ class SettingsColorButton(QPushButton):
         painter.end()
 
 
-class DashboardColorButton(QPushButton):
+class DashboardColorButton(_HoverEvents, QPushButton):
     """Flat color action button with search-style hover border and press feedback."""
+
+    _hover_when_disabled = True
 
     DEFAULT_COLOR = QColor("#C8C8C8")
     BORDER_WIDTH = SearchLineEdit.BORDER_WIDTH
@@ -647,13 +599,11 @@ class DashboardColorButton(QPushButton):
         )
         self._disabled_text_color = disabled_text_color
         self._customizable_color = customizable_color
-        self._hover_progress = 0.0
+        self._init_hover()
         self._press_progress = 0.0
         self._border_width = self.BORDER_WIDTH
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_scale(1.0)
-        self._hover_animation = QPropertyAnimation(self, b"hoverProgress", self)
-        self._hover_animation.setDuration(180)
         self._press_animation = QPropertyAnimation(self, b"pressProgress", self)
         self._press_animation.setDuration(20)
 
@@ -676,15 +626,6 @@ class DashboardColorButton(QPushButton):
         )
 
     @Property(float)
-    def hoverProgress(self):
-        return self._hover_progress
-
-    @hoverProgress.setter
-    def hoverProgress(self, value):
-        self._hover_progress = value
-        self.update()
-
-    @Property(float)
     def pressProgress(self):
         return self._press_progress
 
@@ -692,20 +633,6 @@ class DashboardColorButton(QPushButton):
     def pressProgress(self, value):
         self._press_progress = value
         self.update()
-
-    def enterEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(1.0)
-        self._hover_animation.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(0.0)
-        self._hover_animation.start()
-        super().leaveEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

@@ -15,30 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""Launch the modern dashboard and retain its shared entry points."""
+"""Launch the modern dashboard."""
 
-from dashboard.archives import export_uaf_pdf
 from dashboard.bootstrap import main
-from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.navigation import DashboardPageRegistration
-from dashboard.widgets.inputs import (
-    LongTextEdit,
-    NumberSlider,
-    SettingsComboBox,
-    SettingsLineEdit,
-    SettingsSwitch,
-)
-from dashboard.window import Dashboard
-
-
-def __getattr__(name):
-    if name == "DashboardAppPage":
-        from dashboard.pages.app import DashboardAppPage
-        return DashboardAppPage
-    if name == "DashboardSettingsPage":
-        from dashboard.pages.settings import DashboardSettingsPage
-        return DashboardSettingsPage
-    raise AttributeError(name)
 
 
 if __name__ == "__main__":

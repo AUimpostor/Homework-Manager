@@ -214,7 +214,7 @@ def format_assignment(work_list):
                     ):
                         assignments.append({
                             "assignment": text.strip(),
-                            **{key: assignment[key] for key in ("hide_marker", "ignore_prefix", "ignore_suffix") if key in assignment},
+                            "hide_marker": assignment.get("hide_marker") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if assignments:
@@ -228,7 +228,7 @@ def load_document(assignment_data=None):
     config = load_config(CONFIG_FILE)
     data = assignment_data
     if data is None:
-        data = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
+        data = load_assignment_data(ASSIGNMENT_FILE)
     animation_name = config.get("display_animation", DEFAULT_CONFIG["display_animation"])
     animation_defaults = DISPLAY_ANIMATION_DEFAULTS.get(
         animation_name

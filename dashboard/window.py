@@ -313,7 +313,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 card["glyph"], index,
                 prepare=self._refresh_data_page if page_id == "data" else None,
                 lazy_search=(("作业编辑", "overview"),) if page_id == "assignment" else (),
-                legacy_attribute=f"_{page_id}_page",
             ))
 
     def _build_home_features(self):
@@ -647,7 +646,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             page.apply_scale(scale)
         if self._active_page is None:
             self._apply_shared_sidebar_width()
-        if hasattr(self, "_settings_page"):
+        if "settings" in self._page_instances:
             self._sync_settings_titlebar()
         if self._home_initialized:
             self.search.set_border_width(self.search.BORDER_WIDTH * scale)
@@ -796,8 +795,9 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             + round(12 * self._scale)
         )
         self._shared_sidebar.search.configure_responsive(self._scale)
-        if hasattr(self, "_settings_page"):
-            for control in self._settings_page._controls.values():
+        settings_page = self._page_instances.get("settings")
+        if settings_page is not None:
+            for control in settings_page._controls.values():
                 if isinstance(control, SettingsLineEdit):
                     control.setFixedHeight(height)
                 elif isinstance(control, NumberSlider):

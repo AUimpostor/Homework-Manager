@@ -38,7 +38,7 @@ from PIL import Image, ImageDraw, ImageFont
 from config import (
     backup_directory,
     data_directory,
-    default_document,
+    default_assignment_data,
     initialize_data_directory,
     initialize_custom_params,
     load_config,
@@ -133,7 +133,7 @@ def create_assignment_backup(assignment_file, backup_dir):
         shutil.copy2(assignment_file, backup_file)
         return False
     show_windows_notification("活跃的作业文件意外丢失\n已将作业文件重置为空", "备份时出现错误")
-    save_assignment_data(assignment_file, default_document()[1]["data"])
+    save_assignment_data(assignment_file, default_assignment_data())
     return True
 
 
@@ -151,7 +151,7 @@ def reset_assignment_if_new_day():
             assignment_file, backup_directory(RESOURCE_DIR, "assignment")
         )
 
-        assignment = load_assignment_data(assignment_file, CONFIG_FILE)
+        assignment = load_assignment_data(assignment_file)
         for subject in assignment:
             if not isinstance(subject, dict):
                 continue
@@ -184,7 +184,7 @@ def _schedule_key(now):
 
 def update_scheduled_visibility(now=None):
     now = now or datetime.now()
-    assignments = load_assignment_data(ASSIGNMENT_FILE, CONFIG_FILE)
+    assignments = load_assignment_data(ASSIGNMENT_FILE)
     changed = False
 
     for subject_work in assignments:
@@ -627,15 +627,12 @@ def load_open_action():
 
 
 def show_school_class_prompt(force_show=False):
-    if CONFIG_FILE.is_file():
-        saved_config = load_config(CONFIG_FILE)
-        if all(
-            isinstance(saved_config.get(key), str) and saved_config[key].strip()
-            for key in ("school", "class")
-        ):
-            return True, False
-    config_file = CONFIG_FILE if CONFIG_FILE.is_file() else RESOURCE_DIR / "config.json"
-    config = load_config(config_file)
+    config = load_config(CONFIG_FILE)
+    if all(
+        isinstance(config.get(key), str) and config[key].strip()
+        for key in ("school", "class")
+    ):
+        return True, False
     if is_app_registered() and not force_show:
         return True, False
 
@@ -685,7 +682,7 @@ def show_school_class_prompt(force_show=False):
             initialize_custom_params(RESOURCE_DIR)
             assignment_file = DATA_DIR / "assignment.json"
             if not assignment_file.is_file():
-                save_assignment_data(assignment_file, default_document()[1]["data"])
+                save_assignment_data(assignment_file, default_assignment_data())
             register_app()
         except OSError as error:
             messagebox.showerror("保存或应用注册失败", str(error), parent=root)

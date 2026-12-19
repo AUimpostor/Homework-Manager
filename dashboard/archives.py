@@ -151,37 +151,31 @@ def _read_uaf_archive(path, *, existing_subjects=()):
 
 
 def _validate_assignment_archive(raw):
-    groups = [raw] if isinstance(raw, dict) else raw
-    if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+    if not isinstance(raw, dict):
         raise ValueError("作业档案必须按科目分组")
-    archive = {}
-    for group in groups:
-        for subject, items in group.items():
-            if not isinstance(subject, str) or not subject or not isinstance(items, list):
-                raise ValueError("科目名称不能为空，且每科作业须为列表")
-            if subject in archive:
-                raise ValueError(f"档案包含重复的科目“{subject}”")
-            for index, item in enumerate(items, 1):
-                location = f"科目“{subject}”第 {index} 项作业"
-                if isinstance(item, dict):
-                    content = item.get("assignment")
-                    for key in ("hide", "secondary", "hide_marker", "ignore_prefix", "ignore_suffix"):
-                        if key in item and not isinstance(item[key], bool):
-                            raise ValueError(f"{location}的 {key} 必须为布尔值")
-                    try:
-                        normalize_schedule(item.get("schedule"))
-                        if "tags" in item:
-                            _validate_uaf_tags(item["tags"])
-                        if item.get("date_modified") not in (None, ""):
-                            _validate_uaf_date(item["date_modified"])
-                    except ValueError as error:
-                        raise ValueError(f"{location}：{error}") from error
-                else:
-                    content = item
-                if not isinstance(content, str) or not content:
-                    raise ValueError(f"{location}的正文须为非空文本")
-            archive[subject] = items
-    return archive
+    for subject, items in raw.items():
+        if not isinstance(subject, str) or not subject or not isinstance(items, list):
+            raise ValueError("科目名称不能为空，且每科作业须为列表")
+        for index, item in enumerate(items, 1):
+            location = f"科目“{subject}”第 {index} 项作业"
+            if isinstance(item, dict):
+                content = item.get("assignment")
+                for key in ("hide", "secondary", "hide_marker"):
+                    if key in item and not isinstance(item[key], bool):
+                        raise ValueError(f"{location}的 {key} 必须为布尔值")
+                try:
+                    normalize_schedule(item.get("schedule"))
+                    if "tags" in item:
+                        _validate_uaf_tags(item["tags"])
+                    if item.get("date_modified") not in (None, ""):
+                        _validate_uaf_date(item["date_modified"])
+                except ValueError as error:
+                    raise ValueError(f"{location}：{error}") from error
+            else:
+                content = item
+            if not isinstance(content, str) or not content:
+                raise ValueError(f"{location}的正文须为非空文本")
+    return raw
 
 
 def _read_archive_json(path):
@@ -205,72 +199,57 @@ def _read_json_archive(path):
 
 def _validate_config_archive(path):
     raw = _read_archive_json(path)
-    if isinstance(raw, list):
-        if any(not isinstance(item, dict) for item in raw):
-            raise ValueError("旧版配置档案必须包含配置对象")
-        sections = [item["config"] for item in raw if "config" in item]
-    else:
-        sections = [raw.get("config", raw)] if isinstance(raw, dict) else []
-    if not sections or any(not isinstance(section, dict) for section in sections):
+    if not isinstance(raw, dict):
         raise ValueError("配置档案必须包含配置对象")
-    known_fields = DEFAULT_CONFIG.keys() | {
-        "font_color", "title_width", "title_length", "section_spacing",
-        "display_range_left", "display_range_right", "display_range_top", "display_range_bottom",
-    }
-    for section in sections:
-        if section and not known_fields.intersection(section):
-            raise ValueError("JSON 文件中没有可识别的配置项")
-        for key in DEFAULT_CONFIG.keys() & section.keys():
-            expected = type(DEFAULT_CONFIG[key])
-            value = section[key]
-            if expected is int:
-                valid = type(value) in (int, float)
-            else:
-                valid = isinstance(value, expected)
-            if not valid:
-                raise ValueError(f"配置项“{key}”的数据类型无效")
+    if raw and not DEFAULT_CONFIG.keys() & raw.keys():
+        raise ValueError("JSON 文件中没有可识别的配置项")
+    for key in DEFAULT_CONFIG.keys() & raw.keys():
+        expected = type(DEFAULT_CONFIG[key])
+        value = raw[key]
+        if expected is int:
+            valid = type(value) in (int, float)
+        else:
+            valid = isinstance(value, expected)
+        if not valid:
+            raise ValueError(f"配置项“{key}”的数据类型无效")
 
 
 def _uaf_assignments(raw, backup_date):
-    groups = [raw] if isinstance(raw, dict) else raw
-    if not isinstance(groups, list):
+    if not isinstance(raw, dict):
         raise ValueError("作业档案必须按科目分组")
 
     assignments = []
-    for group in groups:
-        if not isinstance(group, dict):
-            raise ValueError("科目分组必须是 JSON 对象")
-        for subject, items in group.items():
-            name = ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
-            if not isinstance(items, list):
-                raise ValueError(f"科目“{name}”的作业必须是列表")
-            for index, item in enumerate(items, 1):
-                # Filter once so hidden text cannot reach either PDF layer.
-                if isinstance(item, dict) and item.get("hide") is True:
-                    continue
-                location = f"科目“{name}”第 {index} 项作业"
-                if not 1 <= len(name) <= 200:
-                    raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
-                if isinstance(item, dict):
-                    content, tags = item.get("assignment"), item.get("tags", [])
-                    assignment_date = item.get("date_modified")
-                else:
-                    content, tags = item, []
-                    assignment_date = None
-                if not isinstance(content, str) or not 1 <= len(content) <= 2000:
-                    raise ValueError(f"{location}的正文须为 1 至 2000 个字符")
+    for subject, items in raw.items():
+        name = ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
+        if not isinstance(items, list):
+            raise ValueError(f"科目“{name}”的作业必须是列表")
+        for index, item in enumerate(items, 1):
+            # Filter once so hidden text cannot reach either PDF layer.
+            if isinstance(item, dict) and item.get("hide") is True:
+                continue
+            location = f"科目“{name}”第 {index} 项作业"
+            if not 1 <= len(name) <= 200:
+                raise ValueError(f"{location}的科目名称须为 1 至 200 个字符")
+            if isinstance(item, dict):
+                content, tags = item.get("assignment"), item.get("tags", [])
+                assignment_date = item.get("date_modified")
+            else:
+                content, tags = item, []
+                assignment_date = None
+            if not isinstance(content, str) or not 1 <= len(content) <= 2000:
+                raise ValueError(f"{location}的正文须为 1 至 2000 个字符")
+            try:
+                _validate_uaf_tags(tags)
+            except ValueError as error:
+                raise ValueError(f"{location}：{error}") from error
+            if assignment_date in (None, ""):
+                assignment_date = backup_date.isoformat()
+            else:
                 try:
-                    _validate_uaf_tags(tags)
+                    _validate_uaf_date(assignment_date)
                 except ValueError as error:
-                    raise ValueError(f"{location}：{error}") from error
-                if assignment_date in (None, ""):
-                    assignment_date = backup_date.isoformat()
-                else:
-                    try:
-                        _validate_uaf_date(assignment_date)
-                    except ValueError as error:
-                        raise ValueError(f"{location}的日期不符合 UAF 日期格式") from error
-                assignments.append((name, assignment_date, content, ";".join(tags)))
+                    raise ValueError(f"{location}的日期不符合 UAF 日期格式") from error
+            assignments.append((name, assignment_date, content, ";".join(tags)))
     if not assignments:
         raise ValueError("没有可导出的作业")
     return assignments

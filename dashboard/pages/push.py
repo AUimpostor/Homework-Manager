@@ -1201,7 +1201,7 @@ class DashboardPushPage(DashboardPage):
             for button in self._push_footer_components.buttons:
                 button.apply_scale(scale)
                 button.setFixedHeight(round(36 * scale))
-        settings_page = getattr(self.dashboard, "_settings_page", None)
+        settings_page = self.dashboard._page_instances.get("settings")
         if settings_page is not None:
             margins = settings_page.search_container.layout().contentsMargins()
             self.search_container.layout().setContentsMargins(
