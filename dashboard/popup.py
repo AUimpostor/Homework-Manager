@@ -281,6 +281,7 @@ class DashboardPopupLayer(QWidget):
         )
         self._back_arrow_animation.setDuration(360)
         self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._back_arrow_animation.finished.connect(self._reset_back_arrow)
         self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
         self._shade_animation.setDuration(170)
         self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
@@ -457,10 +458,14 @@ class DashboardPopupLayer(QWidget):
 
     def _animate_back_arrow(self):
         self._back_arrow_animation.stop()
-        self.back_button.arrowOffset = 0.0
+        self._reset_back_arrow()
         self._back_arrow_animation.setStartValue(0.0)
         self._back_arrow_animation.setEndValue(float(self.back_button.width()))
         self._back_arrow_animation.start()
+
+    def _reset_back_arrow(self):
+        # 循环一周后归零，避免按钮变宽或变窄时仍按旧宽度偏移
+        self.back_button.arrowOffset = 0.0
 
     def _animate_page_transition(self, outgoing, incoming, direction):
         self._clear_page_transition()
