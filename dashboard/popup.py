@@ -40,7 +40,6 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
-from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import build_page_content, standard_dashboard_list_style
 from dashboard.widgets.inputs import LongTextEdit

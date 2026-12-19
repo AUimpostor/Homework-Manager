@@ -267,14 +267,6 @@ def configure_tk_scaling(window):
         return 1.0
 
 
-def set_window_size_percent(window, width_percent, height_percent, lock_minimum=False):
-    width = round(window.winfo_screenwidth() * width_percent / 100)
-    height = round(window.winfo_screenheight() * height_percent / 100)
-    window.geometry("{}x{}".format(width, height))
-    if lock_minimum:
-        window.minsize(width, height)
-
-
 def place_window_bottom_right(window, margin_x=20, margin_y=20):
     """Place a hidden window in its monitor's work area before showing it."""
     window.withdraw()
@@ -414,38 +406,14 @@ def enable_touch_keyboard(window):
 
 
 def notify_config_saved():
-    if sys.platform != "win32":
-        return
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [
-        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    for event_name in CONFIG_RELOAD_EVENTS.values():
-        event = kernel32.OpenEventW(0x0002, False, event_name)
-        if event:
-            kernel32.SetEvent(event)
-            kernel32.CloseHandle(event)
+    if sys.platform == "win32":
+        for name in CONFIG_RELOAD_EVENTS.values():
+            _signal_event(name)
 
 
 def notify_display_refresh():
-    if sys.platform != "win32":
-        return
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [
-        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    event = kernel32.OpenEventW(0x0002, False, CONFIG_RELOAD_EVENTS["display"])
-    if event:
-        kernel32.SetEvent(event)
-        kernel32.CloseHandle(event)
+    if sys.platform == "win32":
+        _signal_event(CONFIG_RELOAD_EVENTS["display"])
 
 
 def create_display_assignment_channel():
@@ -785,212 +753,142 @@ def update_display_startup(enabled):
                 pass
 
 
+def _create_event(name, *, manual_reset=False):
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    kernel32.CreateEventW.argtypes = [
+        ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, ctypes.c_wchar_p
+    ]
+    event = kernel32.CreateEventW(None, manual_reset, False, name)
+    if event and manual_reset:
+        # A named event may already exist in the signalled state
+        kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
+        kernel32.ResetEvent(event)
+    return event
+
+
+def _wait_for_event(event, timeout_ms=0xFFFFFFFF):
+    if event is None:
+        return False
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return kernel32.WaitForSingleObject(event, timeout_ms) == 0
+
+
+def _close_event(event):
+    if event and sys.platform == "win32":
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(event)
+
+
+def _signal_event(name):
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, wintypes.BOOL, ctypes.c_wchar_p]
+    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+    event = kernel32.OpenEventW(0x0002, False, name)
+    if not event:
+        return False
+    try:
+        return bool(kernel32.SetEvent(event))
+    finally:
+        _close_event(event)
+
+
 def create_config_reload_event(component="display"):
     if sys.platform != "win32":
         return None
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p]
-    event_name = CONFIG_RELOAD_EVENTS.get(component, component)
-    return kernel32.CreateEventW(None, False, False, event_name)
+    return _create_event(CONFIG_RELOAD_EVENTS.get(component, component))
 
 
 def wait_for_config_reload(event):
-    if event is None:
-        return False
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    return kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0
+    return _wait_for_event(event)
 
 
 def close_config_reload_event(event):
-    if event is not None and sys.platform == "win32":
-        ctypes.windll.kernel32.CloseHandle(event)
+    _close_event(event)
 
 
 def create_shutdown_event(component):
     if sys.platform != "win32":
         return None
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.CreateEventW.argtypes = [
-        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
-    event_name = SHUTDOWN_EVENTS[component]
-    event = kernel32.CreateEventW(None, True, False, event_name)
-    if event:
-        kernel32.ResetEvent(event)
-    return event
+    return _create_event(SHUTDOWN_EVENTS[component], manual_reset=True)
 
 
 def wait_for_shutdown(event):
-    if event is None:
-        return False
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    return kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0
+    return _wait_for_event(event)
 
 
 def shutdown_requested(event):
-    """Return True when the shutdown event is already signalled."""
-    if event is None:
-        return False
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    return kernel32.WaitForSingleObject(event, 0) == 0
+    return _wait_for_event(event, 0)
 
 
 def request_shutdown(component):
-    if sys.platform != "win32":
-        return
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    event = kernel32.OpenEventW(0x0002, False, SHUTDOWN_EVENTS[component])
-    if event:
-        kernel32.SetEvent(event)
-        kernel32.CloseHandle(event)
+    if sys.platform == "win32":
+        _signal_event(SHUTDOWN_EVENTS[component])
 
 
 def close_shutdown_event(event):
-    if event is not None and sys.platform == "win32":
-        ctypes.windll.kernel32.CloseHandle(event)
+    _close_event(event)
 
 
 def create_dashboard_page_event(page="assignment"):
-    if sys.platform != "win32":
-        return None
     name = DASHBOARD_PAGE_EVENTS.get(page)
-    if not name:
+    if sys.platform != "win32" or not name:
         return None
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.CreateEventW.argtypes = [
-        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    return kernel32.CreateEventW(None, False, False, name)
+    return _create_event(name)
 
 
 def wait_for_dashboard_page(event):
-    if event is None:
-        return False
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    return kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0
+    return _wait_for_event(event)
 
 
 def request_dashboard_page(page="assignment", timeout=2.0):
-    """请求已运行的仪表盘切换到指定页面。"""
-    if sys.platform != "win32":
-        return False
+    """请求已运行的仪表盘切换到指定页面"""
     name = DASHBOARD_PAGE_EVENTS.get(page)
-    if not name:
+    if sys.platform != "win32" or not name:
         return False
 
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     deadline = time.monotonic() + timeout
-    while True:
-        event = kernel32.OpenEventW(0x0002, False, name)
-        if event:
-            kernel32.SetEvent(event)
-            kernel32.CloseHandle(event)
-            return True
+    while not _signal_event(name):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+    return True
 
 
 def create_splash_event(component):
-    """创建“启动画面已显示”事件，由组件在首帧绘制完成后置位。"""
+    """创建“启动画面已显示”事件，由组件在首帧绘制完成后置位"""
     if sys.platform != "win32":
         return None
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.CreateEventW.argtypes = [
-        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
-    event = kernel32.CreateEventW(None, True, False, SPLASH_EVENTS[component])
-    if event:
-        kernel32.ResetEvent(event)
-    return event
+    return _create_event(SPLASH_EVENTS[component], manual_reset=True)
 
 
 def set_splash_event(component):
-    if sys.platform != "win32":
-        return
     name = SPLASH_EVENTS.get(component)
-    if name is None:
-        return
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    event = kernel32.OpenEventW(0x0002, False, name)
-    if event:
-        kernel32.SetEvent(event)
-        kernel32.CloseHandle(event)
+    if sys.platform == "win32" and name is not None:
+        _signal_event(name)
 
 
 def wait_for_splash_event(event, timeout=8.0):
-    """等待启动画面首帧事件，超时返回 False。"""
-    if event is None:
-        return False
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    return kernel32.WaitForSingleObject(event, max(0, int(timeout * 1000))) == 0
+    """等待启动画面首帧事件，超时返回 False"""
+    return _wait_for_event(event, max(0, int(timeout * 1000)))
 
 
 def close_splash_event(event):
-    if event is not None and sys.platform == "win32":
-        ctypes.windll.kernel32.CloseHandle(event)
+    _close_event(event)
 
 
 def request_main_action(action):
-    if sys.platform != "win32":
-        return
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenEventW.restype = ctypes.c_void_p
-    kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
-    kernel32.SetEvent.argtypes = [ctypes.c_void_p]
-    event = kernel32.OpenEventW(0x0002, False, MAIN_CONTROL_EVENTS[action])
-    if event:
-        kernel32.SetEvent(event)
-        kernel32.CloseHandle(event)
+    if sys.platform == "win32":
+        _signal_event(MAIN_CONTROL_EVENTS[action])
 
 
 def create_main_control_events():
     if sys.platform != "win32":
         return {}
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    kernel32.CreateEventW.argtypes = [
-        ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    events = {}
-    for action, event_name in MAIN_CONTROL_EVENTS.items():
-        events[action] = kernel32.CreateEventW(None, False, False, event_name)
-    return events
+    return {action: _create_event(name) for action, name in MAIN_CONTROL_EVENTS.items()}
 
 
 def wait_for_main_action(events):
@@ -1006,7 +904,5 @@ def wait_for_main_action(events):
 
 
 def close_main_control_events(events):
-    if sys.platform == "win32":
-        for event in events.values():
-            if event:
-                ctypes.windll.kernel32.CloseHandle(event)
+    for event in events.values():
+        _close_event(event)

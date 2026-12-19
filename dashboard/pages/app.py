@@ -527,7 +527,6 @@ class DashboardAppPage(DashboardPage):
                     return
                 self._refresh_components()
                 self.dashboard.close_popup_page()
-            controls = {entry['label']: entry['control'] for entry in entries if entry.get('type') == 'checkbox'}
             entries.append({"type": "actions", "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "确定", "callback": commit_permissions, "color": ACCENT},
@@ -567,50 +566,6 @@ class DashboardAppPage(DashboardPage):
             dashboard._popup_layer.push_page("管理权限", entries)
         else:
             dashboard.show_top_level_popup("管理权限", entries=entries)
-
-    def _request_component_permission(self, package, permission, allowed, control):
-        warnings = SENSITIVE_COMPONENT_PERMISSIONS
-        if not allowed or permission not in warnings:
-            self._set_component_permission(package, permission, allowed, control)
-            return
-        control.blockSignals(True)
-        control.setChecked(False)
-        control.blockSignals(False)
-        control.sync_checked_visual()
-        label, explanation = warnings[permission]
-
-        def confirm():
-            if self._set_component_permission(package, permission, True, control):
-                control.blockSignals(True)
-                control.setChecked(True)
-                control.blockSignals(False)
-                control.sync_checked_visual()
-                self.dashboard.close_popup_page()
-
-        self.dashboard.show_top_level_popup("授权敏感权限", entries=[
-            {"type": "text", "text": f"{package.name}（{package.id}）会被启用权限：{label}"},
-            {"type": "text", "text": explanation},
-            {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再启用！"},
-            {"type": "actions", "buttons": [
-                {"label": "启用", "callback": confirm},
-                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
-            ]},
-        ])
-
-    def _set_component_permission(self, package, permission, allowed, control):
-        try:
-            self.dashboard._set_component_permission(package, permission, allowed)
-        except (OSError, ValueError) as error:
-            control.blockSignals(True)
-            control.setChecked(not allowed)
-            control.blockSignals(False)
-            control.sync_checked_visual()
-            self.dashboard.show_message_popup("组件权限未保存", str(error))
-            return False
-        if not allowed:
-            self.dashboard._component_runtime.stop_permission(package.id, permission)
-        self._refresh_components()
-        return True
 
     def _confirm_component_removal(self, package, *, from_details=False):
         def remove():

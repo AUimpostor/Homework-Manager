@@ -35,7 +35,6 @@ from config import (
     next_backup_path,
     normalize_tray_menu_preferences,
     save_config,
-    save_storage,
     save_display_animation_params,
     save_title_theme_params,
     update_stats,
