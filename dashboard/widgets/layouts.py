@@ -16,7 +16,33 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import QPoint, QRect, QSize, QTimer, Qt
-from PySide6.QtWidgets import QLayout, QWidget
+from PySide6.QtWidgets import QLayout, QVBoxLayout, QWidget
+
+
+def anchor_dynamic_content(widget, content_root):
+    """动态内容沿布局链靠上排列，余量留在底部，保留显式对齐和拉伸"""
+    def anchor_branch(layout, child):
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item.widget() is not child:
+                nested = item.layout()
+                if nested is None or not anchor_branch(nested, child):
+                    continue
+            if (isinstance(layout, QVBoxLayout)
+                    and not layout.alignment() & Qt.AlignmentFlag.AlignVertical_Mask
+                    and not layout.expandingDirections() & Qt.Orientation.Vertical
+                    and not any(layout.stretch(i) for i in range(layout.count()))):
+                layout.setAlignment(layout.alignment() | Qt.AlignmentFlag.AlignTop)
+            return True
+        return False
+
+    while widget is not content_root:
+        parent = widget.parentWidget()
+        if parent is None:
+            break
+        if parent.layout() is not None:
+            anchor_branch(parent.layout(), widget)
+        widget = parent
 
 
 class FlowLayout(QLayout):

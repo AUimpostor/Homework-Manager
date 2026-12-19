@@ -48,6 +48,7 @@ class _AutoHideScrollBars(QObject):
         self._timer.timeout.connect(self._hide)
         self._scrollbars = []
         self._collapsed = True
+        self._reserve_vertical = False
 
         self._viewport.setMouseTracking(True)
         self._viewport.installEventFilter(self)
@@ -91,13 +92,30 @@ class _AutoHideScrollBars(QObject):
                 )
         self._apply_extents()
 
+    def reserve_vertical_space(self):
+        """动态列表滚动条显隐时保持视口宽度，收起时仅缩窄滑块"""
+        area = self._scroll_area
+        if (self._reserve_vertical or
+                area.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff):
+            return
+        self._reserve_vertical = True
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        bar = area.verticalScrollBar()
+        bar.rangeChanged.connect(self._update_vertical_state)
+        self._update_vertical_state(bar.minimum(), bar.maximum())
+        self._apply_extents()
+
+    def _update_vertical_state(self, minimum, maximum):
+        self._scroll_area.verticalScrollBar().setEnabled(maximum > minimum)
+
     def _apply_extents(self):
         rules = []
         extents = []
         for scrollbar, orientation, expanded_extent, object_name in self._scrollbars:
+            reserved = self._reserve_vertical and orientation == Qt.Orientation.Vertical
             extent = (
                 expanded_extent
-                if not self._collapsed
+                if not self._collapsed or reserved
                 else self.COLLAPSED_EXTENT
             )
             extents.append((scrollbar, orientation, extent, object_name))
@@ -155,6 +173,15 @@ class _AutoHideScrollBars(QObject):
                     "{0}::add-page:{1}, {0}::sub-page:{1} {{ background: transparent; }}".format(selector, direction),
                     "{0}::add-line:{1}, {0}::sub-line:{1} {{ background: {2}; border: none; }}".format(selector, direction, line),
                 ))
+            if reserved:
+                if self._collapsed:
+                    inset = max(0, extent - self.COLLAPSED_EXTENT)
+                    rules.append(f"{selector}::handle:vertical {{ margin-left: {inset}px; }}")
+                rules.append(
+                    f"{selector}:vertical:disabled, {selector}::handle:vertical:disabled, "
+                    f"{selector}::add-line:vertical:disabled, {selector}::sub-line:vertical:disabled "
+                    "{ background: transparent; border: none; }"
+                )
         if rules:
             stylesheet = "\n".join(
                 item for item in (self._base_stylesheet, "\n".join(rules)) if item

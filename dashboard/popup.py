@@ -379,6 +379,10 @@ class DashboardPopupLayer(QWidget):
         enable_auto_hide_scrollbars(scroll)
         enable_touch_scrolling(scroll)
         layout.addWidget(scroll, 1)
+        footer = getattr(custom_content, "popup_footer", None)
+        if footer is not None:
+            footer.setParent(wrapper)
+            layout.addWidget(footer)
         return wrapper
 
     def _push_page(self, title, entries=None, description="", custom_content=None):

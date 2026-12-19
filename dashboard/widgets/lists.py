@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
-from dashboard.widgets.layouts import _ActionFlowHost
+from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
 
 
 class _TapOnlyActivation:
@@ -805,7 +805,6 @@ class DashboardSchemaList(QWidget):
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         host.setProperty("selected", False)
         host_layout = _CardLayout(host)
-        host_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
         icon_spec = spec.get("add_icon") if add_entry else spec.get("icon")
@@ -985,6 +984,12 @@ class DashboardSchemaList(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        scroll = self._find_scroll_area()
+        if scroll is not None:
+            anchor_dynamic_content(self, scroll.widget())
+            bars = getattr(scroll, "_auto_hide_scrollbars", None)
+            if bars is not None:
+                bars.reserve_vertical_space()
         self._sync_visible_rows()
 
     def moveEvent(self, event):
@@ -1084,7 +1089,6 @@ class DashboardSchemaList(QWidget):
             self._refresh_selection_styles()
             self._sync_visible_rows()
         self._layout.activate()
-        self.updateGeometry()
         self._notify_height_changed()
         # 列表构建时宽度可能还未知，等布局落定后再按真实宽度校正一次
         self._action_refresh_timer.start()
@@ -1154,7 +1158,6 @@ class DashboardSchemaList(QWidget):
             target = action_host._expanded_height if row == self._expanded_index else 0
             action_host.setFixedHeight(max(0, round(start + (target - start) * value)))
         self._layout.invalidate()
-        self.updateGeometry()
         self._notify_height_changed()
 
     def _finish_expansion(self):
@@ -1168,7 +1171,6 @@ class DashboardSchemaList(QWidget):
             action_host.setVisible(target > 0)
         self._expansion_starts.clear()
         self._layout.invalidate()
-        self.updateGeometry()
         self._notify_height_changed()
 
     def _action_layout_width(self, card):
@@ -1220,7 +1222,6 @@ class DashboardSchemaList(QWidget):
         for index in list(self._row_widgets):
             self._refresh_action_height(index, activate=False)
         self._layout.activate()
-        self.updateGeometry()
         self._notify_height_changed()
 
     def resizeEvent(self, event):
@@ -1243,7 +1244,8 @@ class DashboardSchemaList(QWidget):
         return None
 
     def _notify_height_changed(self):
-        """内容高度变化后，通知外层页面重新锁定分类容器高度"""
+        """立即更新列表尺寸，合并同一轮事件中的分类容器高度刷新"""
+        self.updateGeometry()
         if self._height_notify_pending:
             return
         self._height_notify_pending = True
@@ -1251,7 +1253,6 @@ class DashboardSchemaList(QWidget):
 
     def _apply_height_notify(self):
         self._height_notify_pending = False
-        self.updateGeometry()
         host = self._height_host()
         if host is not None:
             host._refresh_category_stack_height()

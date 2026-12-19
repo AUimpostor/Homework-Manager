@@ -16,6 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
+import re
 from datetime import datetime
 
 from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
@@ -60,6 +61,7 @@ from dashboard.widgets.inputs import (
     SettingsSwitch,
 )
 from dashboard.widgets.layouts import FlowLayout
+from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -403,7 +405,24 @@ class DashboardAssignmentPage(DashboardPage):
         dictionary_layout.setContentsMargins(0, 0, 0, 0)
         dictionary_scroll.setWidget(dictionary_host)
 
-        text_editor = LongTextEdit(original.get("assignment", ""))
+        class AssignmentTextEdit(LongTextEdit):
+            def __init__(editor_self, text):
+                super().__init__(text)
+                editor_self.has_input_position = False
+                editor_self.textChanged.connect(editor_self._remember_input_position)
+
+            def _remember_input_position(editor_self):
+                editor_self.has_input_position = True
+
+            def mousePressEvent(editor_self, event):
+                editor_self.has_input_position = True
+                super().mousePressEvent(event)
+
+            def keyPressEvent(editor_self, event):
+                editor_self.has_input_position = True
+                super().keyPressEvent(event)
+
+        text_editor = AssignmentTextEdit(original.get("assignment", ""))
         initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
         form.addWidget(text_editor)
@@ -522,10 +541,76 @@ class DashboardAssignmentPage(DashboardPage):
 
         def append_dictionary_content(value):
             cursor = text_editor.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            cursor.insertText(value)
-            text_editor.setTextCursor(cursor)
-            text_editor.setFocus()
+            if not text_editor.has_input_position:
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+            matches = list(re.finditer(r"%\(([^%\n]+)\)%|%input:([^%\n]+)%|%choose:([^%:\n]+):\(([^%\n]+)\)%", value))
+            fields = []
+            for match in matches:
+                if match.group(1) is not None or match.group(3) is not None:
+                    options = [part.split(":", 1) for part in (match.group(1) or match.group(4)).split("|")]
+                    if not options or any(len(part) != 2 or not part[0] for part in options):
+                        continue
+                    fields.append((match, options))
+                else:
+                    fields.append((match, None))
+            def insert(result):
+                cursor.insertText(result)
+                text_editor.setTextCursor(cursor)
+                text_editor.setFocus()
+            if not fields:
+                insert(value)
+                return
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            layout.addWidget(MarkdownLabel("预览"))
+            preview = MarkdownLabel("")
+            layout.addWidget(preview)
+            controls = []
+            for match, options in fields:
+                if options is None:
+                    layout.addWidget(MarkdownLabel(match.group(2)))
+                    control = SettingsLineEdit("")
+                    control.apply_scale(self._scale)
+                    control.setPlaceholderText(match.group(2))
+                else:
+                    layout.addWidget(MarkdownLabel(match.group(3) or "选择"))
+                    control = SettingsComboBox()
+                    control.apply_scale(self._scale)
+                    for label, result in options:
+                        control.addItem(label, result)
+                layout.addWidget(control)
+                controls.append(control)
+            def rendered():
+                parts = []
+                start = 0
+                for (match, options), control in zip(fields, controls):
+                    parts.append(value[start:match.start()])
+                    parts.append(control.currentData() if options is not None else control.text())
+                    start = match.end()
+                parts.append(value[start:])
+                return "".join(parts)
+            def update_preview(*_args):
+                preview.setText(rendered())
+            for (_, options), control in zip(fields, controls):
+                if options is None:
+                    control.textChanged.connect(update_preview)
+                else:
+                    control.currentIndexChanged.connect(update_preview)
+            update_preview()
+            buttons = QHBoxLayout()
+            cancel = DashboardColorButton("取消")
+            cancel.clicked.connect(self.dashboard.close_popup_page)
+            buttons.addWidget(cancel)
+            confirm = DashboardColorButton("插入", ACCENT)
+            def confirm_insert():
+                result = rendered()
+                self.dashboard.close_popup_page()
+                insert(result)
+            confirm.clicked.connect(confirm_insert)
+            buttons.addWidget(confirm)
+            buttons.addStretch(1)
+            layout.addLayout(buttons)
+            self.dashboard.show_top_level_popup("填写词典内容", custom_content=page)
 
         def open_dictionary_button_editor(button_index=None, initial=None):
             initial = initial or {}
@@ -538,7 +623,7 @@ class DashboardAssignmentPage(DashboardPage):
             name_input.apply_scale(self._scale)
             name_input.setMaxLength(20)
             page_layout.addWidget(name_input)
-            subject_label = MarkdownLabel("科目")
+            subject_label = MarkdownLabel("所属科目")
             subject_label.setObjectName("settingsRowLabel")
             page_layout.addWidget(subject_label)
             subject_input = SettingsComboBox()
@@ -563,6 +648,156 @@ class DashboardAssignmentPage(DashboardPage):
             content_input = LongTextEdit(initial.get("content", ""))
             content_input.apply_scale(self._scale)
             page_layout.addWidget(content_input, 1)
+            format_buttons = QHBoxLayout()
+            format_label = MarkdownLabel("插入格式 ")
+            format_label.setObjectName("settingsRowLabel")
+            format_buttons.addWidget(format_label)
+            choice_button = DashboardColorButton("选择")
+            input_button = DashboardColorButton("输入文本")
+            choice_button.apply_scale(self._scale)
+            input_button.apply_scale(self._scale)
+            choice_button.setFixedHeight(choice_button.sizeHint().height())
+            input_button.setFixedHeight(input_button.sizeHint().height())
+            format_buttons.addWidget(choice_button)
+            format_buttons.addWidget(input_button)
+            format_buttons.addStretch(1)
+            page_layout.addLayout(format_buttons)
+            def show_format_editor(is_choice):
+                format_panel = QWidget()
+                format_layout = QVBoxLayout(format_panel)
+                format_layout.setSpacing(max(2, round(4 * self._scale)))
+                description_input = None
+                if is_choice:
+                    description_row = QHBoxLayout()
+                    description_label = MarkdownLabel("提示：")
+                    description_label.setObjectName("settingsRowLabel")
+                    description_row.addWidget(description_label)
+                    description_input = SettingsLineEdit("")
+                    description_input.apply_scale(self._scale)
+                    description_input.setPlaceholderText("例如：选择页码类型")
+                    description_row.addWidget(description_input, 1)
+                    format_layout.addLayout(description_row)
+                    options_label = MarkdownLabel("选项")
+                    options_label.setObjectName("settingsRowLabel")
+                    format_layout.addWidget(options_label)
+                    options = []
+
+                    def edit_option(record=None, index=None):
+                        editor = QWidget()
+                        form = QVBoxLayout(editor)
+                        fields = []
+                        for title, key in (("显示名称", "name"), ("插入内容", "value")):
+                            label = MarkdownLabel(title)
+                            label.setObjectName("settingsRowLabel")
+                            form.addWidget(label)
+                            field = SettingsLineEdit(record[key] if record else "")
+                            field.apply_scale(self._scale)
+                            form.addWidget(field)
+                            fields.append(field)
+                        name, result = fields
+                        result.setPlaceholderText("留空时不插入文字")
+
+                        def save_option():
+                            title, value = name.text().strip(), result.text().strip()
+                            if not title or any(c in title + value for c in "%|:\n"):
+                                self.dashboard.show_message_popup(
+                                    "输入无效", "请填写显示名称，且不要使用 %、| 或 :"
+                                )
+                                return
+                            item = {
+                                "id": record["id"] if record else object(),
+                                "name": title, "value": value,
+                                "subtitle": value or "不插入文字",
+                            }
+                            if index is None:
+                                options.append(item)
+                            else:
+                                options[index] = item
+                            option_list.set_data(options)
+                            self.dashboard.close_popup_page()
+
+                        buttons = QHBoxLayout()
+                        cancel_edit = DashboardColorButton("取消")
+                        cancel_edit.clicked.connect(self.dashboard.close_popup_page)
+                        save = DashboardColorButton("保存" if record else "添加", ACCENT)
+                        save.clicked.connect(save_option)
+                        buttons.addWidget(cancel_edit)
+                        buttons.addWidget(save)
+                        buttons.addStretch(1)
+                        form.addLayout(buttons)
+                        self.dashboard.show_top_level_popup(
+                            "编辑选项" if record else "添加选项", custom_content=editor
+                        )
+
+                    def delete_option(_record, index):
+                        options.pop(index)
+                        option_list.set_data(options)
+
+                    def reorder_options(records, _order):
+                        options[:] = records
+
+                    option_list = DashboardSchemaList({
+                        "key": "id",
+                        "add_entry": True,
+                        "add_title": "添加选项",
+                        "add_icon": "\uE710",
+                        "add_callback": edit_option,
+                        "item": {"title": "name", "subtitle": "subtitle"},
+                        "empty_text": "暂无选项",
+                        "expandable": {"actions": [
+                            {"label": "编辑", "callback": edit_option},
+                            {"label": "删除", "callback": delete_option},
+                        ]},
+                        "reorder_callback": reorder_options,
+                    })
+                    option_list.apply_scale(self._scale)
+                    format_layout.addWidget(option_list)
+                else:
+                    prompt_row = QHBoxLayout()
+                    prompt_label = MarkdownLabel("提示：")
+                    prompt_label.setObjectName("settingsRowLabel")
+                    prompt_row.addWidget(prompt_label)
+                    prompt = SettingsLineEdit("")
+                    prompt.apply_scale(self._scale)
+                    prompt.setPlaceholderText("例如：描述")
+                    prompt_row.addWidget(prompt, 1)
+                    format_layout.addLayout(prompt_row)
+                actions = QWidget()
+                actions_layout = QHBoxLayout(actions)
+                actions_layout.setContentsMargins(
+                    round(24 * self._scale), round(4 * self._scale),
+                    round(30 * self._scale), round(24 * self._scale),
+                )
+                confirm = DashboardColorButton("插入格式", ACCENT)
+                cancel = DashboardColorButton("取消")
+                cancel.clicked.connect(self.dashboard.close_popup_page)
+                actions_layout.addWidget(cancel)
+                actions_layout.addWidget(confirm)
+                actions_layout.addStretch(1)
+                format_panel.popup_footer = actions
+                def insert_format():
+                    if is_choice and not options:
+                        self.dashboard.show_message_popup("输入无效", "请至少添加一个选项")
+                        return
+                    description = (description_input if is_choice else prompt).text().strip()
+                    if not description or any(c in description for c in "%|:\n"):
+                        self.dashboard.show_message_popup("输入无效", "请填写提示，且不要使用 %、| 或 :")
+                        return
+                    if is_choice:
+                        choices = "|".join(item["name"] + ":" + item["value"] for item in options)
+                        template = f"%choose:{description}:({choices})%"
+                    else:
+                        template = f"%input:{description}%"
+                    content_input.textCursor().insertText(template)
+                    self.dashboard.close_popup_page()
+                    content_input.setFocus()
+                confirm.clicked.connect(insert_format)
+                self.dashboard.show_top_level_popup(
+                    "插入格式 - 选择" if is_choice else "插入格式 - 输入文本",
+                    custom_content=format_panel,
+                )
+            choice_button.clicked.connect(lambda: show_format_editor(True))
+            input_button.clicked.connect(lambda: show_format_editor(False))
             page_buttons = QHBoxLayout()
             cancel_button = DashboardColorButton("取消")
             cancel_button.clicked.connect(self.dashboard.close_popup_page)
@@ -624,7 +859,7 @@ class DashboardAssignmentPage(DashboardPage):
 
             add_button.clicked.connect(save_dictionary_button)
             self.dashboard.show_top_level_popup(
-                "变更词典" if button_index is not None else "添加词典",
+                "变更词典条目" if button_index is not None else "添加词典条目",
                 custom_content=page,
             )
 
@@ -644,6 +879,9 @@ class DashboardAssignmentPage(DashboardPage):
 
         def show_dictionary_button_menu(button, button_index, item):
             menu = self.dashboard._new_action_menu()
+            menu.addAction("插入").triggered.connect(
+                lambda _checked=False: append_dictionary_content(item["content"])
+            )
             menu.addAction("删除").triggered.connect(
                 lambda _checked=False: delete_dictionary_button(button_index)
             )
