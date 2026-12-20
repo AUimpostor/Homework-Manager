@@ -15,14 +15,37 @@
     },
     {
       "type": "title",
-      "label": "整体",
+      "label": "颜色",
       "children": [
         {
           "type": "item",
-          "key": "dashboard_dark_mode",
-          "control_type": "switch",
-          "label": "黑暗模式",
-          "note": "或许是一个更护眼、更优雅的选择"
+          "key": "dashboard_color",
+          "control_type": "combo",
+          "label": "整体",
+          "choices": [
+            ["windows", "当前 Windows（默认）"],
+            ["light", "浅色"],
+            ["dark", "深色"]
+          ]
+        },
+        {
+          "type": "item",
+          "key": "dashboard_accent",
+          "control_type": "combo",
+          "label": "强调色",
+          "choices": [
+            ["preset", "当前整体预设（默认）"],
+            ["windows", "Windows"],
+            ["light", "浅色"],
+            ["dark", "深色"],
+            ["custom", "自定义"]
+          ]
+        },
+        {
+          "type": "item",
+          "key": "dashboard_custom_accent",
+          "control_type": "color",
+          "label": "自定义强调色"
         }
       ]
     }

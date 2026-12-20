@@ -45,6 +45,15 @@ from dashboard.page_renderer import (
 )
 
 
+class _CategoryStack(QStackedWidget):
+    def sizeHint(self):
+        # 滚动区按当前分类锁定高度，避免每次调整宽度都测量隐藏分类的长文本
+        current = self.currentWidget()
+        if current is None:
+            return super().sizeHint()
+        return current.sizeHint().grownBy(self.contentsMargins())
+
+
 def build_standard_dashboard_page(page, categories):
     """构建共享侧边栏与页面专属内容区域"""
     page.setObjectName("settingsPage")
@@ -83,7 +92,7 @@ def build_standard_dashboard_page(page, categories):
     page.category_description.setWordWrap(True)
     header_layout.addWidget(page.category_description)
 
-    page.category_stack = QStackedWidget()
+    page.category_stack = _CategoryStack()
     page.category_stack.setObjectName("settingsCategoryStack")
     # 垂直方向不强制扩张，让高度跟随当前分类页面的 sizeHint，
     # 避免短页面被撑到视口高度从而滚动到空白区域
@@ -334,6 +343,7 @@ def build_standard_dashboard_footer(page, entries):
                 str(spec["label"]), color, footer,
                 disabled_color=spec.get("disabled_color"),
                 disabled_text_color=spec.get("disabled_text_color"),
+                primary=kind == "primary",
             )
             if spec.get("object_name"):
                 widget.setObjectName(spec["object_name"])

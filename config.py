@@ -122,7 +122,9 @@ DEFAULT_CONFIG = {
     "assignment_marker_color": "#E1F1FF",
     "assignment_marker_size_percent": 75,
     "dashboard_full_acrylic": True,
-    "dashboard_dark_mode": False,
+    "dashboard_color": "windows",
+    "dashboard_accent": "preset",
+    "dashboard_custom_accent": "#315E7D",
     "tray_menu_visible_actions": [
         "fluent_dashboard", "assignment_edit", "assignment_preview",
         "restart", "exit",
@@ -379,6 +381,14 @@ def load_config(config_file):
     if not isinstance(document, dict):
         return config
     config.update(document)
+    if "dashboard_color" not in document and isinstance(document.get("dashboard_dark_mode"), bool):
+        config["dashboard_color"] = "dark" if document["dashboard_dark_mode"] else "light"
+    if config.get("dashboard_color") not in ("windows", "light", "dark"):
+        config["dashboard_color"] = "windows"
+    if config.get("dashboard_accent") not in ("preset", "windows", "light", "dark", "custom"):
+        config["dashboard_accent"] = "preset"
+    if not isinstance(config.get("dashboard_custom_accent"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["dashboard_custom_accent"]):
+        config["dashboard_custom_accent"] = DEFAULT_CONFIG["dashboard_custom_accent"]
     try:
         config["assignment_marker_size_percent"] = max(1, min(150, int(config["assignment_marker_size_percent"])))
     except (KeyError, TypeError, ValueError):

@@ -302,17 +302,15 @@ class DashboardPage(QWidget):
         if page_widget is None:
             return
         self.category_stack.layout().activate()
-        page_margins = self.category_stack.contentsMargins()
-        height = (
-            page_widget.sizeHint().height()
-            + page_margins.top()
-            + page_margins.bottom()
-        )
+        height = self._category_height(page_widget)
         if (
             self.category_stack.minimumHeight() != height
             or self.category_stack.maximumHeight() != height
         ):
             self.category_stack.setFixedHeight(height)
+
+    def _category_height(self, page_widget):
+        return self.category_stack.sizeHint().height()
 
     def _select_category(self, index, record=True):
         self._pending_search_row = None

@@ -278,7 +278,9 @@ class _ContentWidthScrollArea(QScrollArea):
 
 
 RESTART_REQUIRED_CONFIG_KEYS = (
-    "dashboard_dark_mode",
+    "dashboard_color",
+    "dashboard_accent",
+    "dashboard_custom_accent",
     "open_action",
     "tray_click_action",
     "tray_menu_action_order",

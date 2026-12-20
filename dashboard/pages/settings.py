@@ -242,6 +242,18 @@ class DashboardSettingsPage(DashboardPage):
         page, _ = self._new_category()
         entries = _load_dashboard_entries("settings/dashboard_appearance.json")
         self._render_schema(page, entries)
+        custom_entry = next(
+            item for section in entries for item in section.get("children", [])
+            if item.get("key") == "dashboard_custom_accent"
+        )
+        accent_control = self._controls["dashboard_accent"]
+
+        def update_custom_accent_visibility(*_args):
+            custom_entry["row"].setVisible(accent_control.currentData() == "custom")
+            self._refresh_category_stack_height()
+
+        accent_control.currentIndexChanged.connect(update_custom_accent_visibility)
+        update_custom_accent_visibility()
         return page
 
     def _load_values(self):

@@ -33,8 +33,6 @@
         "$binding": "save"
       },
       "color": "#315E7D",
-      "disabled_color": "#AAB8C1",
-      "disabled_text_color": "#FFFFFF",
       "object_name": "settingsSave",
       "enabled": false
     }

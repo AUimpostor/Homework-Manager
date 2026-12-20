@@ -621,7 +621,7 @@ class DashboardColorButton(_HoverEvents, QPushButton):
 
     def __init__(
         self, text="", color=theme_color("#C8C8C8"), parent=None, *,
-        disabled_color=None, disabled_text_color=None, customizable_color=True
+        disabled_color=None, disabled_text_color=None, customizable_color=True, primary=False
     ):
         super().__init__(text, parent)
         self._color = QColor(color)
@@ -632,6 +632,7 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         )
         self._disabled_text_color = disabled_text_color
         self._customizable_color = customizable_color
+        self._primary = primary
         self._init_hover()
         self._press_progress = 0.0
         self._border_width = self.BORDER_WIDTH
@@ -697,8 +698,11 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         background = _interpolate_color(
             self._color, pressed_color, self._press_progress
         )
-        if not self.isEnabled() and self._disabled_color is not None:
-            background = QColor(self._disabled_color)
+        if not self.isEnabled():
+            if self._primary:
+                background = _interpolate_color(self._color, QColor("#ffffff"), 0.48)
+            elif self._disabled_color is not None:
+                background = QColor(self._disabled_color)
         border_color = _interpolate_color(
             self._color.darker(115),
             self._color.darker(130),
@@ -711,10 +715,11 @@ class DashboardColorButton(_HoverEvents, QPushButton):
             _paint_pixel_border(self, painter, border_color, self._border_width)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setFont(self.font())
-        text_color = "#242328" if background.lightness() >= 128 else "#ffffff"
-        if not self.isEnabled() and self._disabled_text_color is not None:
+        text_background = self._color if self._primary else background
+        text_color = "#242328" if text_background.lightness() >= 128 else "#ffffff"
+        if not self.isEnabled() and not self._primary and self._disabled_text_color is not None:
             text_color = self._disabled_text_color
-        elif not self.isEnabled():
+        elif not self.isEnabled() and not self._primary:
             text_color = "#777777"
         painter.setPen(QColor(text_color))
         icon = self.icon()

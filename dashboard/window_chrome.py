@@ -339,50 +339,44 @@ class WindowResizeHandler(QObject):
         self._window.setGeometry(QRect(QPoint(left, top), QPoint(right, bottom)))
 
     def eventFilter(self, watched, event):
+        event_type = event.type()
         if watched is self._window and self._input_ring is not None:
-            if event.type() == QEvent.Type.Hide:
+            if event_type == QEvent.Type.Hide:
                 self._input_ring.hide()
-            elif event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.WindowStateChange):
+            elif event_type in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.WindowStateChange):
                 self.sync_input_ring()
-        if watched is self._shell and event.type() == QEvent.Type.Resize:
-            self.sync_input_ring()
-        if watched is not self._input_ring and (
-            not isinstance(watched, QWidget) or watched.window() is not self._window
-        ):
-            return super().eventFilter(watched, event)
+        if event_type == QEvent.Type.Resize:
+            if watched is self._shell:
+                self.sync_input_ring()
+            if watched is self._window._stack:
+                self._window._position_title_bar()
+            home_exit_button = getattr(self._window, "home_exit_button", None)
+            if home_exit_button is not None and watched is home_exit_button.parentWidget():
+                self._window._position_home_exit()
+            return False
 
-        if (
-            watched is self._window._stack
-            and event.type() == QEvent.Type.Resize
-        ):
-            self._window._position_title_bar()
-
-        home_exit_button = getattr(self._window, "home_exit_button", None)
-        if (
-            home_exit_button is not None
-            and watched is home_exit_button.parentWidget()
-            and event.type() == QEvent.Type.Resize
-        ):
-            self._window._position_home_exit()
-
-        if event.type() == QEvent.Type.Leave:
-            if not self._resize_edges(self._shell.mapFromGlobal(QCursor.pos())):
-                self._update_resize_cursor(Qt.Edges())
-            return super().eventFilter(watched, event)
-
-        if event.type() not in (
+        if event_type not in (
+            QEvent.Type.Leave,
             QEvent.Type.MouseButtonPress,
             QEvent.Type.MouseButtonRelease,
             QEvent.Type.MouseMove,
         ):
-            return super().eventFilter(watched, event)
+            return False
+        if watched is not self._input_ring and (
+            not isinstance(watched, QWidget) or watched.window() is not self._window
+        ):
+            return False
+        if event_type == QEvent.Type.Leave:
+            if not self._resize_edges(self._shell.mapFromGlobal(QCursor.pos())):
+                self._update_resize_cursor(Qt.Edges())
+            return False
 
         position = self._shell.mapFromGlobal(event.globalPosition().toPoint())
         edges = self._resize_edges(position)
         if self._is_caption_button(watched):
             edges = Qt.Edges()
         if (
-            event.type() == QEvent.Type.MouseButtonPress
+            event_type == QEvent.Type.MouseButtonPress
             and event.button() == Qt.MouseButton.LeftButton
             and edges
             and not (self._window.isMaximized() or self._window.isFullScreen())
@@ -396,7 +390,7 @@ class WindowResizeHandler(QObject):
             return True
 
         if (
-            event.type() == QEvent.Type.MouseMove
+            event_type == QEvent.Type.MouseMove
             and self._resize_start is not None
             and event.buttons() & Qt.MouseButton.LeftButton
         ):
@@ -405,7 +399,7 @@ class WindowResizeHandler(QObject):
             return True
 
         if (
-            event.type() == QEvent.Type.MouseButtonRelease
+            event_type == QEvent.Type.MouseButtonRelease
             and event.button() == Qt.MouseButton.LeftButton
             and self._resize_start is not None
         ):
@@ -413,7 +407,7 @@ class WindowResizeHandler(QObject):
             event.accept()
             return True
 
-        if event.type() == QEvent.Type.MouseMove and self._resize_start is None:
+        if event_type == QEvent.Type.MouseMove and self._resize_start is None:
             if self._window.isMaximized() or self._window.isFullScreen():
                 self._update_resize_cursor(Qt.Edges())
             else:

@@ -283,7 +283,7 @@ class DashboardPopupLayer(QWidget):
         self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._back_arrow_animation.finished.connect(self._reset_back_arrow)
         self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
-        self._shade_animation.setDuration(170)
+        self._shade_animation.setDuration(350)
         self._shade_animation.setEasingCurve(QEasingCurve.Type.OutQuad)
         self._shade_animation.finished.connect(
             lambda: self.dashboard._input_guard.release("popup_open")
@@ -320,7 +320,7 @@ class DashboardPopupLayer(QWidget):
         QTimer.singleShot(40, self._start_shade)
 
     def _start_shade(self):
-        if not self.isVisible():
+        if not self.isVisible() or self._closing_popup:
             return
         self._shade_animation.setStartValue(0.0)
         self._shade_animation.setEndValue(1.0)
@@ -515,6 +515,11 @@ class DashboardPopupLayer(QWidget):
         self.back_button.style().unpolish(self.back_button)
         self.back_button.style().polish(self.back_button)
         self.back_button.update()
+        self._shade_animation.stop()
+        self._shade_animation.setDuration(self._close_animation.duration())
+        self._shade_animation.setStartValue(self.shadeOpacity)
+        self._shade_animation.setEndValue(0.0)
+        self._shade_animation.start()
         start = self.panel.pos()
         self._close_animation.setStartValue(start)
         self._close_animation.setEndValue(

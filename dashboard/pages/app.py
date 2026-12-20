@@ -90,6 +90,7 @@ class DashboardAppPage(DashboardPage):
         self._stable_host = None
         self._prerelease_host = None
         self._status_label = None
+        self._update_page = None
         self._components_page = None
         super().__init__(dashboard, initial_category=initial_category)
         self._signals = DashboardAppSignals(self)
@@ -643,6 +644,12 @@ class DashboardAppPage(DashboardPage):
 
     def _build_update_category(self):
         page, content = self._new_category()
+        self._update_page = page
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.timeout.connect(self._measure_notes)
+        self._notes_width = None
+        self._notes_height = None
         entries = _load_dashboard_entries("app/update.json", {
             "check_updates": self._check_for_updates,
             "prerelease_notice": PRERELEASE_NOTICE,
@@ -662,6 +669,27 @@ class DashboardAppPage(DashboardPage):
         self._render_placeholder(self._stable_host, "尚未获取正式版本信息")
         self._render_placeholder(self._prerelease_host, "尚未获取预发布版本信息")
         return page
+
+    def _category_height(self, page_widget):
+        if page_widget is self._update_page and self._releases_loaded:
+            width = self.category_stack.contentsRect().width()
+            if width > 0 and width != self._notes_width:
+                # 连续调整宽度时沿用上次高度，避免逐帧测量两份富文本
+                self._notes_width = width
+                self._notes_timer.start(80)
+            if self._notes_height is not None:
+                return self._notes_height
+        return super()._category_height(page_widget)
+
+    def _measure_notes(self):
+        if self.category_stack.currentWidget() is not self._update_page:
+            self._notes_width = None
+            return
+        height = self._update_page.heightForWidth(self._notes_width)
+        margins = self.category_stack.contentsMargins()
+        if height >= 0:
+            self._notes_height = height + margins.top() + margins.bottom()
+            self._refresh_category_stack_height()
 
     def _new_release_host(self):
         host = QWidget()
@@ -773,7 +801,12 @@ class DashboardAppPage(DashboardPage):
 
     def _set_status(self, text):
         if self._status_label is not None:
+            self._reset_notes_height()
             self._status_label.setText(str(text))
+
+    def _reset_notes_height(self):
+        self._notes_timer.stop()
+        self._notes_width = self._notes_height = None
 
     def _clear_host(self, host):
         if host is None:
@@ -800,6 +833,7 @@ class DashboardAppPage(DashboardPage):
     def _render_release(self, host, release, prerelease):
         if host is None:
             return
+        self._reset_notes_height()
         if not release:
             self._render_placeholder(
                 host, "未找到{}".format("预发布版本" if prerelease else "正式版本")

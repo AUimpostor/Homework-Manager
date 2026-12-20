@@ -23,8 +23,38 @@ from config import load_config
 from dashboard.resources import CONFIG_FILE
 
 
-DARK_MODE = bool(load_config(CONFIG_FILE).get("dashboard_dark_mode", False))
-ACCENT = "#69c8d0" if DARK_MODE else "#315E7D"
+def windows_uses_dark_colors():
+    """读取 Windows 应用颜色设置，读取失败时使用浅色"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except (ImportError, OSError):
+        return False
+
+
+def windows_accent_color():
+    """读取 Windows 强调色，读取失败时使用当前整体预设"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM") as key:
+            value = winreg.QueryValueEx(key, "AccentColor")[0]
+            return "#{:02x}{:02x}{:02x}".format(value & 255, (value >> 8) & 255, (value >> 16) & 255)
+    except (ImportError, OSError, TypeError):
+        return None
+
+
+_config = load_config(CONFIG_FILE)
+COLOR_MODE = _config.get("dashboard_color", "windows")
+DARK_MODE = COLOR_MODE == "dark" or (COLOR_MODE == "windows" and windows_uses_dark_colors())
+_preset_accent = "#69c8d0" if DARK_MODE else "#315E7D"
+_accent_mode = _config.get("dashboard_accent", "preset")
+ACCENT = {
+    "windows": windows_accent_color() if _accent_mode == "windows" else None,
+    "light": "#315E7D",
+    "dark": "#69c8d0",
+    "custom": _config.get("dashboard_custom_accent"),
+}.get(_accent_mode) or _preset_accent
 SECONDARY_ACCENT = "#315E7D" if DARK_MODE else "#4c8db4"
 
 
@@ -38,7 +68,7 @@ def theme_color(value):
     if color == "#4c8db4":
         return SECONDARY_ACCENT
     if color == "#69c8d0":
-        return "#315E7D" if DARK_MODE else value
+        return ACCENT if DARK_MODE else value
     if not DARK_MODE:
         return value
     if not re.fullmatch(r"#[0-9a-f]{6}", color):
