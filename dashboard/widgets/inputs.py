@@ -505,6 +505,19 @@ class _TemplateHighlighter(QSyntaxHighlighter):
 class _TextEditStyle:
     _token_matcher = None
 
+    def _animate_hover(self, hovered):
+        super()._animate_hover(hovered or self.hasFocus())
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if hasattr(self, "_hover_animation"):
+            self._animate_hover(True)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if hasattr(self, "_hover_animation"):
+            self._animate_hover(self.underMouse())
+
     def set_template_tokens(self, *tokens):
         self.set_token_matcher(re.compile("|".join(map(re.escape, tokens))).finditer)
 
