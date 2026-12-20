@@ -27,6 +27,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QLineEdit, QSizePolicy, QSpacerItem
 
 from config import data_directory, update_stats
+from assignment_schedule import WEEKDAYS
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
@@ -38,6 +39,7 @@ from dashboard.widgets.inputs import (
     LongTextEdit,
     SettingsComboBox,
     SettingsLineEdit,
+    SettingsSwitch,
 )
 from runtime import request_main_action, show_windows_notification
 
@@ -52,7 +54,7 @@ class DashboardPushPage(DashboardPage):
 
     SIDEBAR_GROUP_LABEL = "推送"
     PUSH_CATEGORIES = (
-        ("定时推送", "设置每日自动推送", "\uE121"),
+        ("定时推送", "设置自动推送计划", "\uE121"),
         ("邮件", "管理收件邮箱和发件邮箱", "\uE715"),
         ("钉钉", "管理钉钉接收群组", "\uE902"),
         ("格式", "编辑消息格式", "\uE790"),
@@ -84,6 +86,7 @@ class DashboardPushPage(DashboardPage):
         self._push_footer_components = None
         from subscriptionService import load_settings
         self.push_settings = load_settings()
+        self.schedule_weekdays = list(self.push_settings.get("schedule_weekdays", range(7)))
         self._source_vars = {}
         self.security = None
         self.smtp_status_label = None
@@ -93,6 +96,12 @@ class DashboardPushPage(DashboardPage):
         super().__init__(dashboard, initial_category=initial_category)
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
+        self._update_send_push_button()
+        self._push_signals = DashboardPushSignals(self)
+        self._push_signals.smtp_checked.connect(self._show_smtp_result)
+        self._push_signals.push_finished.connect(self._show_push_result)
+
+    def _build_footer(self, layout):
         entries = _load_dashboard_entries("push/footer.json", {
             "save_schedule": self._save_schedule,
             "send_push": self._show_send_push_confirm,
@@ -102,7 +111,7 @@ class DashboardPushPage(DashboardPage):
             "save_format": self._save_format,
         })
         footer, widgets = build_standard_dashboard_footer(self, entries)
-        self._footer_layout.addWidget(footer)
+        layout.addWidget(footer)
         self._push_footer_components = widgets
         self.status = widgets["status"]
         self.save_schedule_button = widgets["save_schedule"]
@@ -111,13 +120,6 @@ class DashboardPushPage(DashboardPage):
         self.send_dingtalk_button = widgets["send_dingtalk"]
         self.edit_settings_button = widgets["edit_settings"]
         self.save_format_button = widgets["save_format"]
-        self._update_send_push_button()
-        self._select_category(
-            self.category_stack.currentIndex(), record=False
-        )
-        self._push_signals = DashboardPushSignals(self)
-        self._push_signals.smtp_checked.connect(self._show_smtp_result)
-        self._push_signals.push_finished.connect(self._show_push_result)
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
@@ -687,6 +689,7 @@ class DashboardPushPage(DashboardPage):
             "schedule_dingtalk_enabled": "dingtalk" in schedule_channels,
             "schedule_notification": self.push_settings.get("schedule_notification_enabled", True),
             "schedule_time": self.push_settings.get("schedule_time", "18:00:00"),
+            "select_schedule_weekdays": self._open_schedule_weekdays,
         }
         self._render_schema(page, _load_dashboard_entries("push/schedule.json", values))
         controls = self._category_components[page]
@@ -695,6 +698,7 @@ class DashboardPushPage(DashboardPage):
         self.schedule_dingtalk_enabled = self._configure_component(controls["schedule_dingtalk_enabled"])
         self.schedule_notification = self._configure_component(controls["schedule_notification"])
         self.schedule_time = self._configure_component(controls["schedule_time"])
+        self.schedule_weekdays_link = controls["schedule_weekdays_link"]
         self.schedule_enabled.toggled.connect(
             self._update_schedule_controls_enabled
         )
@@ -708,6 +712,7 @@ class DashboardPushPage(DashboardPage):
             self.schedule_dingtalk_enabled,
             self.schedule_notification,
             self.schedule_time,
+            self.schedule_weekdays_link,
         ):
             control.setEnabled(enabled)
         if not enabled:
@@ -718,9 +723,33 @@ class DashboardPushPage(DashboardPage):
             ):
                 channel.setChecked(False)
 
+    def _open_schedule_weekdays(self):
+        choices = {}
+        entries = []
+        for label, day in WEEKDAYS:
+            control = SettingsSwitch(label, show_state_text=False)
+            control.setChecked(day in self.schedule_weekdays)
+            choices[day] = control
+            entries.append({"type": "checkbox", "label": label, "control": control})
+
+        def confirm():
+            selected = [day for day, control in choices.items() if control.isChecked()]
+            if not selected:
+                self.dashboard.show_message_popup("无法保存", "请至少选择一日")
+                return
+            self.schedule_weekdays = selected
+            self.dashboard.close_popup_page()
+
+        entries.append({"type": "actions", "buttons": [
+            {"label": "取消", "callback": self.dashboard.close_popup_page},
+            {"label": "确定", "callback": confirm, "color": ACCENT},
+        ]})
+        self.dashboard.show_top_level_popup("选择在每周的哪几日推送", entries=entries)
+
     def _save_schedule(self):
-        from subscriptionService import normalize_schedule_time
+        from subscriptionService import normalize_schedule_time, normalize_schedule_weekdays
         try:
+            weekdays = normalize_schedule_weekdays(self.schedule_weekdays)
             value = self.schedule_time.text().strip()
             normalized = normalize_schedule_time(value)
             if value != normalized:
@@ -737,29 +766,32 @@ class DashboardPushPage(DashboardPage):
                 not self.push_settings.get("schedule_enabled")
                 or self.push_settings.get("schedule_time") != value
                 or self.push_settings.get("schedule_channels", ["email"]) != channels
+                or self.push_settings.get("schedule_weekdays", list(range(7))) != weekdays
             ):
                 self.dashboard.show_confirmation_menu(
                     self.save_schedule_button,
                     "\u00a0\u00a0确定启用或更新定时推送",
-                    lambda: self._commit_schedule(enabled, normalized, channels),
+                    lambda: self._commit_schedule(enabled, normalized, channels, weekdays),
                     icon="\uE73E",
                 )
                 return
-            self._commit_schedule(enabled, normalized, channels)
+            self._commit_schedule(enabled, normalized, channels, weekdays)
         except (OSError, ValueError, TypeError) as error:
             self.dashboard.show_message_popup("保存失败", str(error))
 
-    def _commit_schedule(self, enabled, normalized, channels):
+    def _commit_schedule(self, enabled, normalized, channels, weekdays):
         old = {
             key: self.push_settings.get(key)
             for key in (
                 "schedule_enabled", "schedule_time",
                 "schedule_channels", "schedule_notification_enabled",
+                "schedule_weekdays",
             )
         }
         self.push_settings["schedule_enabled"] = enabled
         self.push_settings["schedule_time"] = normalized
         self.push_settings["schedule_channels"] = channels
+        self.push_settings["schedule_weekdays"] = weekdays
         self.push_settings["schedule_notification_enabled"] = (
             self.schedule_notification.isChecked()
         )
@@ -1045,6 +1077,7 @@ class DashboardPushPage(DashboardPage):
                     )
                 self._update_send_push_button()
                 if hasattr(self, "schedule_enabled"):
+                    self.schedule_weekdays = list(self.push_settings.get("schedule_weekdays", range(7)))
                     self.schedule_enabled.setChecked(
                         bool(self.push_settings.get("schedule_enabled"))
                     )

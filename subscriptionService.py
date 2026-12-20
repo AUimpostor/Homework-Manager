@@ -60,6 +60,7 @@ DEFAULTS = {
     "subscribers": [], "dingtalk_subscribers": [],
     "schedule_enabled": False, "schedule_time": "18:00:00",
     "schedule_channels": ["email"],
+    "schedule_weekdays": list(range(7)),
     "schedule_notification_enabled": True,
     "title_template": "%date% Homework",
     "body_template": "<b>%n% %t%，你好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
@@ -67,6 +68,14 @@ DEFAULTS = {
 }
 
 _schedule_lock = threading.Lock()
+
+
+def normalize_schedule_weekdays(value):
+    if (not isinstance(value, list) or not value
+            or any(type(day) is not int or day not in range(7) for day in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("请选择至少一个有效的推送日期")
+    return sorted(value)
 
 
 def normalize_schedule_time(value):
@@ -156,6 +165,9 @@ def load_settings(directory=APP_DIR):
             channel for channel in channels
             if channel in ("email", "dingtalk")
         ]
+        result["schedule_weekdays"] = normalize_schedule_weekdays(
+            result.get("schedule_weekdays", list(range(7)))
+        )
         result.pop("last_sent_date", None)
         try:
             result["schedule_time"] = normalize_schedule_time(result.get("schedule_time", DEFAULTS["schedule_time"]))
@@ -175,6 +187,9 @@ def save_settings(settings, directory=APP_DIR):
     path = data_directory(directory) / SETTINGS_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     value = dict(settings)
+    value["schedule_weekdays"] = normalize_schedule_weekdays(
+        value.get("schedule_weekdays", list(range(7)))
+    )
     value.pop("last_sent_date", None)
     value["source"] = dict(settings["source"])
     value["source"]["password"] = _protect(value["source"].get("password", ""))
@@ -533,6 +548,8 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
     try:
         settings = load_settings(directory)
         if not settings.get("schedule_enabled"):
+            return 0
+        if now.weekday() not in settings.get("schedule_weekdays", range(7)):
             return 0
         try:
             scheduled_time = datetime.strptime(

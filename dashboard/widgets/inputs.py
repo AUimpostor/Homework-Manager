@@ -37,7 +37,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QAbstractTextDocumentLayout, QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen,
+    QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
     QPixmap, QSyntaxHighlighter, QTextDocument, QTextLayout,
 )
 from PySide6.QtWidgets import (
@@ -868,16 +868,11 @@ class DashboardColorButton(_HoverEvents, QPushButton):
 
     def apply_scale(self, scale):
         self._border_width = max(1, round(self.BORDER_WIDTH * scale))
-        font = QFont(self.font())
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        font.setPointSizeF(max(10, 14.5 * scale) * 72 / self.logicalDpiY())
-        self._button_font = QFont(font)
-        self.setFont(font)
-        self.setFixedHeight(max(28, round(SettingsLineEdit.STANDARD_HEIGHT * scale)))
-        metrics = QFontMetrics(self._button_font, self)
+        self.setMinimumHeight(
+            max(round(28 * scale), self.fontMetrics().height() + round(12 * scale))
+        )
         self.setMinimumWidth(
-            max(1, metrics.horizontalAdvance(self.text())
-                + 2 * metrics.horizontalAdvance("aa"))
+            max(1, self.fontMetrics().horizontalAdvance(self.text()) + round(20 * scale))
         )
 
     @Property(float)
@@ -935,7 +930,7 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         if self.isEnabled() and self._hover_progress > 0 and self._press_progress < 1:
             _paint_pixel_border(self, painter, border_color, self._border_width)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        painter.setFont(self._button_font)
+        painter.setFont(self.font())
         text_background = self._color if self._primary else background
         text_color = "#242328" if text_background.lightness() >= 128 else "#ffffff"
         if not self.isEnabled() and not self._primary and self._disabled_text_color is not None:

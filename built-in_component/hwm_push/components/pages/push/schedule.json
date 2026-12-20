@@ -6,7 +6,7 @@
       "children": [
         {
           "type": "text",
-          "text": "每日在指定时间向所选渠道中的已启用订阅发送作业"
+          "text": "在所选日期的指定时间向所选渠道中的已启用订阅发送作业"
         },
         {
           "type": "item",
@@ -52,6 +52,15 @@
           "output": "hh:mm:ss",
           "value": {
             "$binding": "schedule_time"
+          }
+        },
+        {
+          "type": "link",
+          "id": "schedule_weekdays_link",
+          "label": "选择在每周的哪几日推送",
+          "mode": "auto",
+          "action": {
+            "$binding": "select_schedule_weekdays"
           }
         }
       ]

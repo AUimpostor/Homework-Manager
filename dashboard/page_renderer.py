@@ -19,13 +19,33 @@
 
 import html
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QEvent, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.widgets.inputs import SettingsSwitch
+
+
+class SettingsLink(QLabel):
+    def __init__(self, label, accent):
+        super().__init__()
+        self._label = html.escape(str(label))
+        self._accent = accent
+        self._update_color()
+
+    def _update_color(self):
+        color = self._accent if self.isEnabled() else "#99969d"
+        self.setText(
+            f'<a href="page-action" style="color: {color}; '
+            f'text-decoration: underline;">{self._label}</a>'
+        )
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange and hasattr(self, "_label"):
+            self._update_color()
 
 
 class DashboardComponents:
@@ -123,15 +143,11 @@ def build_page_content(
     def add_link(layout, spec):
         if not isinstance(spec, dict) or not spec.get("label"):
             raise ValueError("link 必须是包含 label 的词典")
-        label = QLabel()
+        label = SettingsLink(spec["label"], accent)
         label.setObjectName("settingsLink")
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.LinksAccessibleByMouse
             | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
-        )
-        label.setText(
-            f'<a href="page-action" style="color: {accent}; '
-            f'text-decoration: underline;">{html.escape(str(spec["label"]))}</a>'
         )
         label.linkActivated.connect(lambda _href, item=spec: dispatch_link(item))
         spec["widget"] = label
