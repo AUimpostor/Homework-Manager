@@ -23,7 +23,7 @@
           "control_type": "combo",
           "label": "整体",
           "choices": [
-            ["windows", "当前 Windows（默认）"],
+            ["windows", "Windows（默认）"],
             ["light", "浅色"],
             ["dark", "深色"]
           ]
