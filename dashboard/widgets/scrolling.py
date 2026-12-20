@@ -67,6 +67,7 @@ class _AutoHideScrollBars(QObject):
                 Qt.Orientation.Horizontal,
             ),
         ):
+            scrollbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
             scrollbar.setMouseTracking(True)
             scrollbar.installEventFilter(self)
             scrollbar.sliderPressed.connect(self._show)
