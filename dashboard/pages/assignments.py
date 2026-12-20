@@ -59,6 +59,7 @@ from dashboard.widgets.inputs import (
     SettingsComboBox,
     SettingsLineEdit,
     SettingsSwitch,
+    SettingsTimeEdit,
 )
 from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.lists import DashboardSchemaList
@@ -1055,7 +1056,7 @@ class DashboardAssignmentPage(DashboardPage):
         )
         schedule_type.addItem("无计划", "none")
         schedule_type.addItem("每周", "weekly")
-        schedule_type.addItem("日期区间", "date_time")
+        schedule_type.addItem("时间区间", "date_time")
         current_schedule = original.get("schedule")
         if current_schedule:
             schedule_type.setCurrentIndex(
@@ -1078,12 +1079,14 @@ class DashboardAssignmentPage(DashboardPage):
             check.setChecked(day in selected_days)
             weekday_checks[day] = check
             weekday_layout.addWidget(check)
-        range_start = SettingsLineEdit(
+        range_start = SettingsTimeEdit(self.dashboard, include_date=True)
+        range_start.setText(
             current_schedule.get("start", "").replace("T", " ")
             if current_schedule and current_schedule.get("type") == "date_time"
             else ""
         )
-        range_end = SettingsLineEdit(
+        range_end = SettingsTimeEdit(self.dashboard, include_date=True)
+        range_end.setText(
             current_schedule.get("end", "").replace("T", " ")
             if current_schedule and current_schedule.get("type") == "date_time"
             else ""
@@ -1159,9 +1162,10 @@ class DashboardAssignmentPage(DashboardPage):
                             values[field] = datetime.strptime(
                                 value, "%Y-%m-%d %H:%M"
                             ).isoformat(timespec="minutes")
-                    schedule = normalize_schedule({
-                        "type": "date_time", **values
-                    })
+                    if values:
+                        schedule = normalize_schedule({
+                            "type": "date_time", **values
+                        })
             except ValueError as error:
                 self.dashboard.show_message_popup("计划无效", str(error))
                 return

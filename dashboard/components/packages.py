@@ -18,6 +18,7 @@
 """Read declarative dashboard component packages without extracting archives."""
 
 import json
+import calendar
 import hashlib
 from io import BytesIO
 import copy
@@ -635,7 +636,7 @@ def _entries(
         elif kind == "item":
             _fields(entry, {
                 "type", "control_type", "data_key", "label", "note",
-                "minimum", "maximum", "max_length",
+                "minimum", "maximum", "max_length", "output", "ranges",
             })
             control_type = entry.get("control_type")
             data_key = _identifier(entry.get("data_key"), "组件数据键")
@@ -648,6 +649,8 @@ def _entries(
             if "note" in entry:
                 _string(entry["note"], "note", 2000)
             default = data_defaults[data_key]
+            if control_type != "time" and any(key in entry for key in ("output", "ranges")):
+                raise ValueError("只有 time 控件支持时间配置")
             if control_type == "text":
                 if not isinstance(default, str):
                     raise ValueError(f"text 控件默认值必须是文本：{data_key}")
@@ -658,6 +661,46 @@ def _entries(
                     raise ValueError(f"text 默认值超过 max_length：{data_key}")
                 if "minimum" in entry or "maximum" in entry:
                     raise ValueError("text 控件不支持 minimum/maximum")
+            elif control_type == "time":
+                if not isinstance(default, str):
+                    raise ValueError(f"time 控件默认值必须是文本：{data_key}")
+                output = entry.get("output", "hh:mm")
+                if not isinstance(output, str) or not output or len(output) > 100:
+                    raise ValueError("无效的时间输出格式")
+                tokens = re.findall(r"YYYY|MM|DD|hh|mm|ss", output)
+                remaining = re.sub(r"YYYY|MM|DD|hh|mm|ss", "", output)
+                if not tokens or len(tokens) != len(set(tokens)) or re.search(r"[A-Za-z]", remaining):
+                    raise ValueError("无效的时间输出格式")
+                ranges = entry.get("ranges", {})
+                defaults = {
+                    "year": (2020, 2050, 1, 9999), "month": (1, 12, 1, 12),
+                    "day": (1, 31, 1, 31), "hour": (0, 23, 0, 23),
+                    "minute": (0, 59, 0, 59), "second": (0, 59, 0, 59),
+                }
+                if not isinstance(ranges, dict) or set(ranges) - defaults.keys():
+                    raise ValueError("无效的时间可选范围")
+                resolved = {}
+                for name, (default_min, default_max, allowed_min, allowed_max) in defaults.items():
+                    bounds = ranges.get(name, {})
+                    if not isinstance(bounds, dict) or set(bounds) - {"minimum", "maximum"}:
+                        raise ValueError(f"无效的时间范围：{name}")
+                    minimum = bounds.get("minimum", default_min)
+                    maximum = bounds.get("maximum", default_max)
+                    if (type(minimum) is not int or type(maximum) is not int
+                            or not allowed_min <= minimum <= maximum <= allowed_max):
+                        raise ValueError(f"无效的时间范围：{name}")
+                    resolved[name] = (minimum, maximum)
+                if "DD" in tokens and "MM" in tokens:
+                    year_min, year_max = resolved["year"]
+                    month_min, month_max = resolved["month"]
+                    day_min = resolved["day"][0]
+                    years = range(year_min, year_max + 1) if "YYYY" in tokens else (2024,)
+                    if any(day_min > calendar.monthrange(year, month)[1]
+                           for year in years
+                           for month in range(month_min, month_max + 1)):
+                        raise ValueError("日期范围包含没有可选日期的年月")
+                if any(key in entry for key in ("minimum", "maximum", "max_length")):
+                    raise ValueError("time 控件不支持范围或 max_length")
             elif control_type == "number":
                 if type(default) is not int:
                     raise ValueError(f"number 控件默认值必须是整数：{data_key}")

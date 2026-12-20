@@ -16,8 +16,12 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import re
+import calendar
+from datetime import datetime
 
 from PySide6.QtCore import (
+    QAbstractListModel,
+    QModelIndex,
     Property,
     QEasingCurve,
     QEvent,
@@ -78,6 +82,177 @@ class ComboPopupView(QListView):
             force_single_pixel=True,
         )
         painter.end()
+
+
+class _YearListModel(QAbstractListModel):
+    """Provide the years available in the date picker."""
+
+    def __init__(self, minimum, maximum, parent=None):
+        super().__init__(parent)
+        self.minimum = minimum
+        self.maximum = maximum
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.maximum - self.minimum + 1
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < self.rowCount():
+            return None
+        year = index.row() + self.minimum
+        if role == Qt.ItemDataRole.DisplayRole:
+            return str(year)
+        if role == Qt.ItemDataRole.UserRole:
+            return year
+        return None
+
+
+class SettingsTimeEdit(QWidget):
+    """A compact text field with an in-window time picker."""
+
+    textChanged = Signal(str)
+
+    def __init__(self, dashboard, precision="minute", parent=None, *, include_date=False, ranges=None, output=None):
+        super().__init__(parent)
+        self.dashboard = dashboard
+        self.precision = precision
+        self.include_date = include_date
+        self.output = output or (("YYYY-MM-DD " if include_date else "") + {"hour": "hh", "minute": "hh:mm", "second": "hh:mm:ss"}[precision])
+        self.ranges = {
+            "year": (2020, 2050), "month": (1, 12), "day": (1, 31),
+            "hour": (0, 23), "minute": (0, 59), "second": (0, 59),
+        }
+        for key, bounds in (ranges or {}).items():
+            default_min, default_max = self.ranges[key]
+            self.ranges[key] = (bounds.get("minimum", default_min), bounds.get("maximum", default_max))
+        self._scale = 1.0
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.editor = SettingsLineEdit()
+        self.editor.textChanged.connect(self.textChanged)
+        self.button = DashboardColorButton("选择时间")
+        self.button.clicked.connect(self._open_picker)
+        layout.addWidget(self.editor)
+        layout.addWidget(self.button)
+        layout.addStretch(1)
+
+    def text(self):
+        return self.editor.text()
+
+    def setText(self, value):
+        self.editor.setText(value)
+
+    def apply_scale(self, scale):
+        self._scale = scale
+        self.layout().setSpacing(round(8 * scale))
+        self.editor.apply_scale(scale)
+        self.editor.setFixedWidth(round((200 if len(self.output) > 8 else 120) * scale))
+        self.button.apply_scale(scale)
+        self.button.setFixedWidth(max(round(100 * scale), self.button.minimumWidth()))
+
+    def _open_picker(self):
+        from PySide6.QtWidgets import QVBoxLayout
+        from dashboard.widgets.layouts import FlowLayout
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(round(16 * self._scale))
+
+        def add_field(row, label, selector):
+            group = QWidget()
+            group_layout = QHBoxLayout(group)
+            group_layout.setContentsMargins(0, 0, 0, 0)
+            group_layout.setSpacing(round(8 * self._scale))
+            title = MarkdownLabel(label)
+            title.setFixedWidth(round(20 * self._scale))
+            group_layout.addWidget(title)
+            selector.apply_scale(self._scale)
+            selector.setFixedWidth(round(100 * self._scale))
+            group_layout.addWidget(selector)
+            row.addWidget(group)
+
+        tokens = {"YYYY": ("年", "year"), "MM": ("月", "month"), "DD": ("日", "day"),
+                  "hh": ("时", "hour"), "mm": ("分", "minute"), "ss": ("秒", "second")}
+        pattern = re.compile("YYYY|MM|DD|hh|mm|ss")
+        present = pattern.findall(self.output)
+        parse_pattern = ""
+        offset = 0
+        for match in pattern.finditer(self.output):
+            parse_pattern += re.escape(self.output[offset:match.start()]) + rf"(?P<{tokens[match.group()][1]}>\d{{{4 if match.group() == 'YYYY' else 2}}})"
+            offset = match.end()
+        parse_pattern += re.escape(self.output[offset:])
+        match = re.fullmatch(parse_pattern, self.text().strip())
+        now = datetime.now()
+        selected = {key: int(value) for key, value in match.groupdict().items()} if match else {}
+        controls = {}
+        if any(token in present for token in ("YYYY", "MM", "DD")):
+            date_row = FlowLayout(spacing=round(12 * self._scale), alignment=Qt.AlignmentFlag.AlignLeft)
+            for token, label, key in (
+                ("YYYY", "年", "year"), ("MM", "月", "month"), ("DD", "日", "day"),
+            ):
+                if token not in present:
+                    continue
+                current = selected.get(key, getattr(now, key))
+                selector = SettingsComboBox()
+                minimum, maximum = self.ranges[key]
+                if key == "year":
+                    selector.setModel(_YearListModel(minimum, maximum, selector))
+                    selector.view().setUniformItemSizes(True)
+                else:
+                    for value in range(minimum, maximum + 1):
+                        selector.addItem(str(value), value)
+                selector.setCurrentIndex(max(minimum, min(maximum, current)) - minimum)
+                add_field(date_row, label, selector)
+                controls[key] = selector
+            def update_days():
+                day = controls.get("day")
+                if day is None:
+                    return
+                year = controls["year"].currentData() if "year" in controls else 2024
+                month = controls["month"].currentData() if "month" in controls else None
+                minimum, maximum = self.ranges["day"]
+                last = min(maximum, calendar.monthrange(year, month)[1] if month else 31)
+                previous = day.currentData()
+                with QSignalBlocker(day):
+                    day.clear()
+                    for value in range(minimum, last + 1):
+                        day.addItem(str(value), value)
+                    day.setCurrentIndex(day.findData(max(minimum, min(previous, last))))
+            for key in ("year", "month"):
+                if key in controls:
+                    controls[key].currentIndexChanged.connect(update_days)
+            update_days()
+            layout.addLayout(date_row)
+        row = FlowLayout(spacing=round(12 * self._scale), alignment=Qt.AlignmentFlag.AlignLeft)
+        for token, label, key in (("hh", "时", "hour"), ("mm", "分", "minute"), ("ss", "秒", "second")):
+            if token not in present:
+                continue
+            selector = SettingsComboBox()
+            minimum, maximum = self.ranges[key]
+            for value in range(minimum, maximum + 1):
+                selector.addItem(f"{value:02d}", value)
+            value = selected.get(key, getattr(now, key))
+            selector.setCurrentIndex(max(minimum, min(maximum, value)) - minimum)
+            add_field(row, label, selector)
+            controls[key] = selector
+        layout.addLayout(row)
+        buttons = QHBoxLayout()
+        cancel = DashboardColorButton("取消")
+        confirm = DashboardColorButton("确定", ACCENT)
+        for button in (cancel, confirm):
+            button.apply_scale(self._scale)
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        cancel.clicked.connect(self.dashboard.close_popup_page)
+
+        def commit():
+            value = pattern.sub(lambda m: f"{controls[tokens[m.group()][1]].currentData():0{4 if m.group() == 'YYYY' else 2}d}", self.output)
+            self.setText(value)
+            self.dashboard.close_popup_page()
+
+        confirm.clicked.connect(commit)
+        self.dashboard.show_top_level_popup("选择时间", custom_content=content)
 
 
 class _HoverAnimation:

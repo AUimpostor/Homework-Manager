@@ -47,9 +47,9 @@
         {
           "type": "item",
           "label": "定时",
-          "note": "HH:MM:SS，例如 18:30:00",
           "id": "schedule_time",
-          "control_type": "text",
+          "control_type": "time",
+          "output": "hh:mm:ss",
           "value": {
             "$binding": "schedule_time"
           }

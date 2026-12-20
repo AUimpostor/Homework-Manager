@@ -53,6 +53,7 @@ from dashboard.widgets.inputs import (
     SettingsComboBox,
     SettingsLineEdit,
     SettingsSwitch,
+    SettingsTimeEdit,
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.painting import _font_glyph_icon
@@ -154,8 +155,7 @@ class DashboardPage(QWidget):
         layout.addRow(title, control)
         return title
 
-    @staticmethod
-    def _create_standard_control(spec):
+    def _create_standard_control(self, spec):
         kind = spec["control_type"]
         name = "settingsControl"
         if kind in ("slider", "number"):
@@ -172,6 +172,11 @@ class DashboardPage(QWidget):
             signal = control.currentIndexChanged
         elif kind == "text":
             control = SettingsLineEdit()
+            signal = control.textChanged
+        elif kind == "time":
+            control = SettingsTimeEdit(
+                self.dashboard, output=spec.get("output", "hh:mm"), ranges=spec.get("ranges"),
+            )
             signal = control.textChanged
         elif kind == "long_text":
             control = LongTextEdit()
@@ -570,7 +575,8 @@ class DashboardPage(QWidget):
         elif isinstance(control, SettingsLineEdit):
             control.setFixedWidth(round(SettingsLineEdit.STANDARD_WIDTH * scale))
         if isinstance(control, (SettingsLineEdit, LongTextEdit, SettingsComboBox,
-                                SettingsColorButton, NumberSlider, SettingsSwitch)):
+                                SettingsColorButton, NumberSlider, SettingsSwitch,
+                                SettingsTimeEdit)):
             control.apply_scale(scale)
 
     def apply_scale(self, scale):
