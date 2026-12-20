@@ -37,7 +37,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
+    QAbstractTextDocumentLayout, QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen,
     QPixmap, QSyntaxHighlighter, QTextDocument, QTextLayout,
 )
 from PySide6.QtWidgets import (
@@ -292,6 +292,8 @@ class _HoverEvents(_HoverAnimation):
 
 
 class SettingsComboBox(_HoverEvents, QComboBox):
+    STANDARD_WIDTH = 260
+    STANDARD_HEIGHT = 36
     BORDER_WIDTH = 2
     BACKGROUND = QColor(theme_color("#ffffff"))
     NORMAL_BORDER_COLOR = QColor(theme_color("#c8c8c8"))
@@ -338,7 +340,7 @@ class SettingsComboBox(_HoverEvents, QComboBox):
         font = QFont(self.font())
         font.setPixelSize(max(10, round(16 * scale)))
         self.setFont(font)
-        self.setFixedHeight(max(28, round(36 * scale)))
+        self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
         self.view().setFont(font)
         if not isinstance(self.view().itemDelegate(), TouchComboBoxItemDelegate):
             self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
@@ -506,7 +508,7 @@ class _TextEditStyle:
     def set_template_tokens(self, *tokens):
         self.set_token_matcher(re.compile("|".join(map(re.escape, tokens))).finditer)
 
-    FONT_SIZE = 14
+    FONT_SIZE = 15
     TEXT_PADDING = 8
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
     NORMAL_BORDER_COLOR = SettingsComboBox.NORMAL_BORDER_COLOR
@@ -789,7 +791,10 @@ class SettingsColorButton(_HoverEvents, QPushButton):
         self.setIcon(QIcon(swatch))
         self.setIconSize(QSize(size, size))
         self.setText(self.color())
-        self.setFixedSize(round(260 * self._scale), round(32 * self._scale))
+        self.setFixedSize(
+            round(SettingsComboBox.STANDARD_WIDTH * self._scale),
+            max(28, round(SettingsComboBox.STANDARD_HEIGHT * self._scale)),
+        )
         self.setStyleSheet(theme_stylesheet("""
             QPushButton { background: #ffffff; color: #242328;
                 border: none; border-radius: 0px;
@@ -863,11 +868,16 @@ class DashboardColorButton(_HoverEvents, QPushButton):
 
     def apply_scale(self, scale):
         self._border_width = max(1, round(self.BORDER_WIDTH * scale))
-        self.setMinimumHeight(
-            max(round(28 * scale), self.fontMetrics().height() + round(12 * scale))
-        )
+        font = QFont(self.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPointSizeF(max(10, 14.5 * scale) * 72 / self.logicalDpiY())
+        self._button_font = QFont(font)
+        self.setFont(font)
+        self.setFixedHeight(max(28, round(SettingsLineEdit.STANDARD_HEIGHT * scale)))
+        metrics = QFontMetrics(self._button_font, self)
         self.setMinimumWidth(
-            max(1, self.fontMetrics().horizontalAdvance(self.text()) + round(20 * scale))
+            max(1, metrics.horizontalAdvance(self.text())
+                + 2 * metrics.horizontalAdvance("aa"))
         )
 
     @Property(float)
@@ -925,7 +935,7 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         if self.isEnabled() and self._hover_progress > 0 and self._press_progress < 1:
             _paint_pixel_border(self, painter, border_color, self._border_width)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        painter.setFont(self.font())
+        painter.setFont(self._button_font)
         text_background = self._color if self._primary else background
         text_color = "#242328" if text_background.lightness() >= 128 else "#ffffff"
         if not self.isEnabled() and not self._primary and self._disabled_text_color is not None:

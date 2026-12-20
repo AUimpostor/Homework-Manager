@@ -345,6 +345,7 @@ def build_standard_dashboard_footer(page, entries):
                 disabled_text_color=spec.get("disabled_text_color"),
                 primary=kind == "primary",
             )
+            widget.apply_scale(getattr(page, "_scale", 1.0))
             if spec.get("object_name"):
                 widget.setObjectName(spec["object_name"])
             if spec.get("accessible_name"):
