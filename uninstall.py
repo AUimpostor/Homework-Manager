@@ -20,7 +20,10 @@
 import base64
 import ctypes
 import os
+import errno
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -29,16 +32,15 @@ from pathlib import Path
 from tkinter import messagebox
 
 from appInfo import APP_ID, APP_NAME
+from runtime import (
+    MAIN_CONTROL_EVENTS, SHUTDOWN_EVENTS, STARTUP_REGISTRY_PATH, STARTUP_VALUE_NAME,
+    _export_location_directory, _is_export_location_token, get_display_startup_command,
+)
 
 REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
 UNINSTALL_REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_ID
-APPLICATION_EVENTS = (
-    "Local\\HomeworkManagerExit",
-    "Local\\displayShutdown",
-    "Local\\fluentDashboardShutdown",
-    "Local\\editorShutdown",
-    "Local\\previewShutdown",
-)
+PROTOCOL_REGISTRY_PATH = "Software\\Classes\\" + APP_ID
+APPLICATION_EVENTS = (MAIN_CONTROL_EVENTS["exit"], *SHUTDOWN_EVENTS.values())
 
 
 def exe_dir():
@@ -60,25 +62,102 @@ def find_install_dir():
     return None
 
 
-def remove_registration():
+def startup_command_matches(value, install_dir):
+    if not isinstance(value, str):
+        return False
+    if install_dir is None and not getattr(sys, "frozen", False):
+        return value.strip().casefold() == get_display_startup_command().casefold()
+    if install_dir is None:
+        return False
+    match = re.fullmatch(r'\s*(?:"([^"]+)"|(.+?))\s+--autostart\s*', value, re.IGNORECASE)
+    if not match:
+        return False
+    target = match.group(1) or match.group(2)
+    return os.path.normcase(os.path.normpath(target)) == os.path.normcase(
+        os.path.normpath(str(install_dir / (APP_NAME + ".exe")))
+    )
+
+
+def remove_registration(install_dir=None):
     import winreg
-    for path in (REGISTRY_PATH, UNINSTALL_REGISTRY_PATH):
+    errors = []
+    for path in (
+        PROTOCOL_REGISTRY_PATH + "\\shell\\open\\command",
+        PROTOCOL_REGISTRY_PATH + "\\shell\\open",
+        PROTOCOL_REGISTRY_PATH + "\\shell",
+        PROTOCOL_REGISTRY_PATH, REGISTRY_PATH, UNINSTALL_REGISTRY_PATH,
+    ):
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
         except FileNotFoundError:
             pass
-    link = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs" / (APP_NAME + ".lnk")
-    link.unlink(missing_ok=True)
+        except OSError as error:
+            errors.append("{}: {}".format(path, error))
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REGISTRY_PATH, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            value, _ = winreg.QueryValueEx(key, STARTUP_VALUE_NAME)
+            # The value name is generic, so only remove our own command.
+            if startup_command_matches(value, install_dir):
+                winreg.DeleteValue(key, STARTUP_VALUE_NAME)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        errors.append("开机启动项: {}".format(error))
+    try:
+        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / (APP_NAME + ".lnk")
+        link.unlink(missing_ok=True)
+    except (OSError, KeyError) as error:
+        errors.append("开始菜单快捷方式: {}".format(error))
+    return errors
 
 
-def request_application_shutdown():
+def remove_temporary_files():
+    errors = []
+    directory = _export_location_directory()
+    try:
+        # Do not traverse a redirected directory or remove unrelated files.
+        for parent in (directory.parent, directory):
+            try:
+                attributes = parent.lstat().st_file_attributes
+            except FileNotFoundError:
+                continue
+            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                errors.append("临时目录为重解析点，已跳过清理: {}".format(parent))
+                break
+        else:
+            parent = None
+        if parent is None and directory.is_dir():
+            for path in directory.iterdir():
+                if path.suffix == ".json" and _is_export_location_token(path.stem):
+                    try:
+                        path.unlink()
+                    except OSError as error:
+                        errors.append("{}: {}".format(path, error))
+            for parent in (directory, directory.parent):
+                try:
+                    parent.rmdir()
+                except OSError as error:
+                    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST) and getattr(error, "winerror", None) != 145:
+                        errors.append("{}: {}".format(parent, error))
+    except OSError as error:
+        errors.append("{}: {}".format(directory, error))
+    splash = directory.parent.parent / "homework-manager-splash.png"
+    try:
+        splash.unlink(missing_ok=True)
+    except OSError as error:
+        errors.append("{}: {}".format(splash, error))
+    return errors
+
+
+def request_application_shutdown(events=APPLICATION_EVENTS):
     kernel32 = ctypes.windll.kernel32
     kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.OpenEventW.restype = ctypes.c_void_p
     kernel32.SetEvent.argtypes = [ctypes.c_void_p]
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 
-    for event_name in APPLICATION_EVENTS:
+    for event_name in events:
         event = kernel32.OpenEventW(0x0002, False, event_name)
         if event:
             try:
@@ -90,7 +169,7 @@ def request_application_shutdown():
             raise ctypes.WinError()
 
 
-def wait_for_application_shutdown(timeout=30):
+def wait_for_application_shutdown(timeout=30, events=APPLICATION_EVENTS):
     kernel32 = ctypes.windll.kernel32
     kernel32.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.OpenEventW.restype = ctypes.c_void_p
@@ -99,7 +178,7 @@ def wait_for_application_shutdown(timeout=30):
 
     while time.monotonic() < deadline:
         active_events = []
-        for event_name in APPLICATION_EVENTS:
+        for event_name in events:
             event = kernel32.OpenEventW(0x00100000, False, event_name)
             if event:
                 active_events.append(event)
@@ -110,6 +189,16 @@ def wait_for_application_shutdown(timeout=30):
             return True
         time.sleep(0.2)
     return False
+
+
+def shutdown_application():
+    main_event = (MAIN_CONTROL_EVENTS["exit"],)
+    request_application_shutdown(main_event)
+    if not wait_for_application_shutdown(events=main_event):
+        return False
+    component_events = tuple(SHUTDOWN_EVENTS.values())
+    request_application_shutdown(component_events)
+    return wait_for_application_shutdown(events=component_events)
 
 
 def schedule_install_dir_removal(install_dir):
@@ -158,26 +247,31 @@ def main():
     if not messagebox.askyesno("卸载 Homework Manager", message, parent=root):
         root.destroy()
         return
-    if install_dir:
-        try:
-            request_application_shutdown()
-            if not wait_for_application_shutdown():
-                messagebox.showerror(
-                    "无法卸载",
-                    "Homework Manager 仍在运行。请关闭程序及其窗口后重试。",
-                    parent=root,
-                )
-                root.destroy()
-                return
-            schedule_install_dir_removal(install_dir)
-        except OSError as error:
-            messagebox.showerror("无法卸载", "无法关闭或删除程序文件：{}".format(error), parent=root)
+    try:
+        if not shutdown_application():
+            messagebox.showerror(
+                "无法卸载",
+                "Homework Manager 仍在运行，请关闭程序及其窗口后重试",
+                parent=root,
+            )
             root.destroy()
             return
-    remove_registration()
+        if install_dir:
+            schedule_install_dir_removal(install_dir)
+    except OSError as error:
+        messagebox.showerror("无法卸载", "无法关闭或删除程序文件：{}".format(error), parent=root)
+        root.destroy()
+        return
+    errors = remove_registration(install_dir) + remove_temporary_files()
     if not install_dir:
         data_dir = exe_dir() / "data"
-        data_dir.exists() and shutil.rmtree(data_dir)
+        try:
+            if data_dir.exists():
+                shutil.rmtree(data_dir)
+        except OSError as error:
+            errors.append("{}: {}".format(data_dir, error))
+    if errors:
+        messagebox.showwarning("卸载清理未完成", "部分项目无法清理：\n\n" + "\n".join(errors), parent=root)
     root.destroy()
 
 
