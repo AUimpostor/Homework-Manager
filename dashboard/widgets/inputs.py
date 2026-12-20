@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QListView,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -65,6 +66,18 @@ class TouchComboBoxItemDelegate(MarkdownItemDelegate):
         option = QStyleOptionViewItem(option)
         option.state &= ~QStyle.StateFlag.State_HasFocus
         super().paint(painter, option, index)
+
+
+class ComboPopupView(QListView):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        _paint_pixel_border(
+            self.viewport(), painter, QColor(theme_color("#9a9a9a")), 1,
+            force_single_pixel=True,
+        )
+        painter.end()
 
 
 class _HoverAnimation:
@@ -111,6 +124,8 @@ class SettingsComboBox(_HoverEvents, QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setView(ComboPopupView(self))
+        self.view().setFrameShape(QFrame.Shape.NoFrame)
         self._border_width = self.BORDER_WIDTH
         self._init_hover()
         self._popup_animation = None
@@ -157,8 +172,8 @@ class SettingsComboBox(_HoverEvents, QComboBox):
             QAbstractItemView {{
                 background: #e8e8e8;
                 color: #242328;
-                border: 1px solid #9a9a9a;
-                padding: 2px 0px;
+                border: none;
+                padding: 0px;
                 selection-background-color: #315E7D;
                 selection-color: #ffffff;
             }}
@@ -181,6 +196,11 @@ class SettingsComboBox(_HoverEvents, QComboBox):
         self.update()
 
     def showPopup(self):
+        popup = self.view().window()
+        if popup is not self.window() and isinstance(popup, QFrame):
+            popup.setFrameShape(QFrame.Shape.NoFrame)
+        if popup is not self.window() and not popup.windowFlags() & Qt.WindowType.NoDropShadowWindowHint:
+            popup.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
         super().showPopup()
         popup = self.view().window()
         final_geometry = popup.geometry()
