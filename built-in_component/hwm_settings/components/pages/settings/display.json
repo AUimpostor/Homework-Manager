@@ -3,49 +3,23 @@
     {
       "type": "title",
       "label": "显示区域",
-      "note": "使用屏幕百分比定位作业浮窗",
-      "children": [
+      "children": []
+    },
+    {
+      "type": "actions",
+      "buttons": [
         {
-          "type": "item",
-          "key": "display_range_left_percent",
-          "control_type": "slider",
-          "label": "左侧",
-          "note": "显示区域边界",
-          "minimum": 0,
-          "maximum": 100,
-          "suffix": " %"
-        },
-        {
-          "type": "item",
-          "key": "display_range_right_percent",
-          "control_type": "slider",
-          "label": "右侧",
-          "note": "显示区域边界",
-          "minimum": 0,
-          "maximum": 100,
-          "suffix": " %"
-        },
-        {
-          "type": "item",
-          "key": "display_range_top_percent",
-          "control_type": "slider",
-          "label": "顶部",
-          "note": "显示区域边界",
-          "minimum": 0,
-          "maximum": 100,
-          "suffix": " %"
-        },
-        {
-          "type": "item",
-          "key": "display_range_bottom_percent",
-          "control_type": "slider",
-          "label": "底部",
-          "note": "显示区域边界",
-          "minimum": 0,
-          "maximum": 100,
-          "suffix": " %"
+          "label": "选择区域",
+          "callback": {"$binding": "select_display_range"},
+          "color": {"$binding": "accent"}
         }
       ]
+    },
+    {
+      "type": "link",
+      "label": "手动调整显示区域",
+      "mode": "goto",
+      "action": {"$binding": "edit_display_range"}
     },
     {
       "type": "title",

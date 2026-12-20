@@ -243,6 +243,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "PySide6.QtNetwork",
         "--hidden-import", "dashboard.theme",
         "--hidden-import", "dashboard.widgets.text",
+        "--hidden-import", "dashboard.widgets.display_range",
         "--hidden-import", "inline_markdown",
         "--hidden-import", "_hwm_builtin_components",
         "--hidden-import", "PySide6.QtSvg",

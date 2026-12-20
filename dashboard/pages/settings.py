@@ -22,6 +22,7 @@ from PySide6.QtCore import QPoint, QSize
 from PySide6.QtGui import QColor, QFont
 
 from config import (
+    DEFAULT_CONFIG,
     DISPLAY_ANIMATION_REGISTRY,
     TITLE_THEME_REGISTRY,
     TRAY_MENU_ACTIONS,
@@ -48,6 +49,7 @@ from dashboard.page_layout import (
 )
 from dashboard.popup import AnimatedActionMenu
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.widgets.inputs import (
     DashboardColorButton,
     NumberSlider,
@@ -75,6 +77,7 @@ class DashboardSettingsPage(DashboardPage):
 
     SIDEBAR_GROUP_LABEL = "设置"
     SEARCH_DIRECTORY = "settings"
+    RANGE_KEYS = tuple(f"display_range_{side}_percent" for side in ("left", "right", "top", "bottom"))
 
     CATEGORY_DEFINITIONS = (
         {
@@ -197,9 +200,64 @@ class DashboardSettingsPage(DashboardPage):
                 (key, entry["label"]) for key, entry in DISPLAY_ANIMATION_REGISTRY.items()
             ],
             "edit_animation_parameters": self._edit_animation_parameters,
+            "select_display_range": self._select_display_range,
+            "edit_display_range": self._edit_display_range,
+            "accent": ACCENT,
         })
         self._animation_params_link = None
         return self._render_schema(page, entries)
+
+    def _set_display_range(self, bounds):
+        if bounds != self._display_range:
+            self._display_range = bounds
+            self._mark_dirty("display_range")
+
+    def _edit_display_range(self):
+        sliders = []
+        entries = []
+        for label, value in zip(("左侧", "右侧", "顶部", "底部"), self._display_range):
+            slider = NumberSlider(0, 100, " %", self)
+            slider.apply_scale(self._scale)
+            slider.setValue(value)
+            sliders.append(slider)
+            entries.append({"type": "item", "label": label, "control": slider})
+
+        def commit():
+            bounds = tuple(slider.value() for slider in sliders)
+            left, right, top, bottom = bounds
+            if left >= right or top >= bottom:
+                self.dashboard.show_message_popup("显示区域无效", "左侧必须小于右侧，顶部必须小于底部")
+                return
+            self._set_display_range(bounds)
+            self.dashboard.close_popup_page()
+
+        entries.append({"type": "actions", "buttons": [
+            {"label": "取消", "callback": self.dashboard.close_popup_page},
+            {"label": "确定", "callback": commit, "color": ACCENT},
+        ]})
+        self.dashboard.show_top_level_popup("手动调整显示区域", entries=entries)
+
+    def _select_display_range(self):
+        window = self.window()
+        picker = DisplayRangePicker(
+            self._display_range,
+            tuple(DEFAULT_CONFIG[key] for key in self.RANGE_KEYS),
+            self._scale, window,
+        )
+
+        def finish(result):
+            if result == picker.DialogCode.Accepted:
+                self._set_display_range(picker.bounds)
+            picker.deleteLater()
+            if not window._closing:
+                window.show()
+                window.activateWindow()
+
+        picker.finished.connect(finish)
+        window._shutdown_bridge.requested.connect(picker.reject)
+        window.hide()
+        picker.showFullScreen()
+        picker.activateWindow()
 
     def _build_appearance_category(self):
         page, _ = self._new_category()
@@ -258,6 +316,7 @@ class DashboardSettingsPage(DashboardPage):
 
     def _load_values(self):
         self._loading = True
+        self._display_range = tuple(int(self._config.get(key, DEFAULT_CONFIG[key])) for key in self.RANGE_KEYS)
         for key, control in self._controls.items():
             self._set_control_value(control, self._config.get(key))
         self._loading = False
@@ -538,6 +597,7 @@ class DashboardSettingsPage(DashboardPage):
 
     def _save(self):
         updated = dict(self._config)
+        updated.update(zip(self.RANGE_KEYS, self._display_range))
         updated["builtin_components"] = load_config(CONFIG_FILE).get("builtin_components", {})
         for key, control in self._controls.items():
             updated[key] = self._control_value(control)
