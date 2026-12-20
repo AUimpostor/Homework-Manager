@@ -176,11 +176,13 @@ def build_standard_dashboard_page(page, categories):
 
 def standard_dashboard_list_style(scale):
     """返回页面和顶层浮窗共用的列表卡片外观"""
+    accent = theme_color(ACCENT)
+    red, green, blue = (int(accent[index:index + 2], 16) for index in (1, 3, 5))
     return f"""
         QWidget#dashboardSchemaListCard {{
             background: transparent;
             border: 1px solid transparent;
-            border-bottom: 1px solid #e5e5e5;
+            border-left: {max(1, round(4 * scale))}px solid transparent;
             color: #25252a;
             font-family: "Segoe UI", "Microsoft YaHei UI";
             font-size: {max(10, round(14 * scale))}px;
@@ -189,9 +191,9 @@ def standard_dashboard_list_style(scale):
             background: rgba(255, 255, 255, {20 if DARK_MODE else 100});
         }}
         QWidget#dashboardSchemaListCard[selected="true"] {{
-            background: {"rgba(255, 255, 255, 36)" if DARK_MODE else "rgba(0, 0, 0, 8)"};
+            background: rgba({red}, {green}, {blue}, {30 if DARK_MODE else 20});
             color: #25252a;
-            border: 1px solid #315E7D;
+            border-left: {max(1, round(4 * scale))}px solid {accent};
         }}
         QLabel#dashboardSchemaListEmpty {{
             color: #8a8f98;

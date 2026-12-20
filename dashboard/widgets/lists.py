@@ -19,8 +19,8 @@ from bisect import bisect_left, bisect_right
 import time
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, QSize, QTimer, QVariantAnimation, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEasingCurve, QEvent, QLineF, QPropertyAnimation, QRect, QSize, QTimer, QVariantAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsOpacityEffect,
@@ -38,6 +38,8 @@ from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
+from dashboard.theme import DARK_MODE, theme_color
+from dashboard.constants import ACCENT
 
 
 class _TapOnlyActivation:
@@ -125,7 +127,6 @@ class DashboardListTitle(_TapOnlyActivation, MarkdownLabel):
         super().__init__(text, parent)
         self._set_tap_only(tap_only)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
     def mousePressEvent(self, event):
         if self._touch_active:
             event.accept()
@@ -201,6 +202,51 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
         super().__init__(parent)
         self._set_tap_only(tap_only)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._deselect_progress = 0.0
+        self._deselect_animation = QVariantAnimation(self)
+        self._deselect_animation.setDuration(300)
+        self._deselect_animation.setStartValue(1.0)
+        self._deselect_animation.setEndValue(0.0)
+        self._deselect_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._deselect_animation.valueChanged.connect(self._set_deselect_progress)
+
+    def _set_deselect_progress(self, value):
+        self._deselect_progress = value
+        self.update()
+
+    def set_selected(self, selected):
+        was_selected = bool(self.property("selected"))
+        self._deselect_animation.stop()
+        self.setProperty("selected", selected)
+        if was_selected and not selected:
+            self._set_deselect_progress(1.0)
+            self._deselect_animation.start()
+        else:
+            self._set_deselect_progress(0.0)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._deselect_progress > 0:
+            painter = QPainter(self)
+            color = QColor(theme_color(ACCENT))
+            color.setAlpha(30 if DARK_MODE else 20)
+            painter.fillRect(0, 0, round(self.width() * self._deselect_progress), self.height(), color)
+            painter.end()
+        parent = self.parentWidget()
+        index = self.property("rowIndex")
+        if self.property("selected") or (
+            isinstance(index, int) and index >= 0
+            and isinstance(parent, DashboardSchemaList)
+            and parent.selected_index() == index + 1
+        ):
+            return
+        painter = QPainter(self)
+        pen = QPen(QColor(theme_color("#e5e5e5")))
+        pen.setCosmetic(True)
+        pen.setWidth(0)
+        painter.setPen(pen)
+        y = self.height() - 0.5 / self.devicePixelRatioF()
+        painter.drawLine(QLineF(0, y, self.width(), y))
 
     def mousePressEvent(self, event):
         if self._touch_active:
@@ -675,8 +721,9 @@ class DashboardSchemaList(QWidget):
             card = self._row_widgets[index][0]
             selected = index == self._selected_index
             if card.property("selected") == selected:
+                card.update()
                 continue
-            card.setProperty("selected", selected)
+            card.set_selected(selected)
             style = card.style()
             style.unpolish(card)
             style.polish(card)
