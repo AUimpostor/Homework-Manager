@@ -130,6 +130,7 @@ from runtime import (
 )
 from config import (
     assignment_marker,
+    numbered_assignments,
     DEFAULT_CONFIG,
     DISPLAY_ANIMATION_DEFAULTS,
     DISPLAY_ANIMATION_REGISTRY,
@@ -215,6 +216,7 @@ def format_assignment(work_list):
                         assignments.append({
                             "assignment": text.strip(),
                             "hide_marker": assignment.get("hide_marker") is True,
+                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if assignments:
@@ -521,7 +523,7 @@ class AssignmentDisplay(QWidget):
                     )
 
                 cursor = y + header_block
-                for number, assignment in enumerate(assignments, 1):
+                for number, assignment in numbered_assignments(assignments):
                     is_secondary = assignment.get("secondary", False)
                     metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
                     text = assignment_text(assignment, config, number)
@@ -608,7 +610,7 @@ class AssignmentDisplay(QWidget):
         occurrence_counts = {}
         keys = set()
         for subject_name, assignments in sections:
-            for number, assignment in enumerate(assignments, 1):
+            for number, assignment in numbered_assignments(assignments):
                 text = assignment_text(assignment, self.config, number)
                 occurrence_key = (subject_name, text)
                 occurrence = occurrence_counts.get(occurrence_key, 0)

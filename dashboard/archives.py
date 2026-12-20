@@ -160,7 +160,7 @@ def _validate_assignment_archive(raw):
             location = f"科目“{subject}”第 {index} 项作业"
             if isinstance(item, dict):
                 content = item.get("assignment")
-                for key in ("hide", "secondary", "hide_marker"):
+                for key in ("hide", "secondary", "hide_marker", "exclude_from_numbering"):
                     if key in item and not isinstance(item[key], bool):
                         raise ValueError(f"{location}的 {key} 必须为布尔值")
                 try:

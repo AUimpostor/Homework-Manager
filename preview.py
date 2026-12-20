@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
     QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from config import assignment_marker, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
+from config import assignment_marker, numbered_assignments, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
 from display import assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
@@ -74,6 +74,7 @@ def visible_sections(data=None):
                         visible.append({
                             "assignment": text.strip(),
                             "hide_marker": assignment.get("hide_marker") is True,
+                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
@@ -165,7 +166,7 @@ class PreviewContent(QWidget):
                 x = 4 + width - metrics.horizontalAdvance(name) if right else 4
                 painter.drawText(int(x), int(y + metrics.ascent()), name)
             y += metrics.height()
-            for number, assignment in enumerate(assignments, 1):
+            for number, assignment in numbered_assignments(assignments):
                 font = fonts[1 if assignment.get("secondary") else 0]
                 metrics = QFontMetricsF(font)
                 body_width = max(1, width - sum(columns))

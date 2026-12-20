@@ -1035,15 +1035,34 @@ class DashboardAssignmentPage(DashboardPage):
             marker_control = SettingsSwitch("隐藏项目标记", show_state_text=False)
             marker_control.apply_scale(self._scale)
             marker_control.setChecked(state["hide_marker"])
-            marker_control.toggled.connect(lambda checked: state.update(hide_marker=checked))
+            number_control = SettingsSwitch("不计项目序号", show_state_text=False)
+            number_control.apply_scale(self._scale)
+            number_control.setChecked(state["exclude_from_numbering"])
+
+            def marker_changed(checked):
+                state["hide_marker"] = checked
+                if not checked:
+                    number_control.setChecked(False)
+
+            def number_changed(checked):
+                state["exclude_from_numbering"] = checked
+                if checked:
+                    marker_control.setChecked(True)
+
+            marker_control.toggled.connect(marker_changed)
+            number_control.toggled.connect(number_changed)
             layout.addWidget(marker_control)
+            layout.addWidget(number_control)
             layout.addStretch(1)
             self.dashboard.show_top_level_popup(
                 ("更改作业" if editing else "添加作业") + " - 拓展选项",
                 custom_content=page,
             )
 
-        state = {"hide_marker": hide_marker_value}
+        state = {
+            "hide_marker": hide_marker_value,
+            "exclude_from_numbering": original.get("exclude_from_numbering") is True,
+        }
         advanced_options.clicked.connect(open_advanced_options)
 
         schedule_box = QGroupBox("计划")
@@ -1178,6 +1197,7 @@ class DashboardAssignmentPage(DashboardPage):
                     if schedule is not None else hide.isChecked()
                 ),
                 "hide_marker": state["hide_marker"],
+                "exclude_from_numbering": state["exclude_from_numbering"],
                 "secondary": secondary.isChecked(),
                 "date_modified": now,
             })

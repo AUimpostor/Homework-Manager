@@ -41,7 +41,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from config import assignment_marker, data_directory, load_config, load_assignment_data
+from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data
 from appIdentity import APP_ID
 
 
@@ -215,6 +215,7 @@ def assignment_text(directory=APP_DIR):
                         visible.append({
                             "assignment": text.strip(),
                             "hide_marker": assignment.get("hide_marker") is True,
+                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
@@ -240,7 +241,7 @@ def _render_assignment_html(sections, app_config):
     alignment = "left" if app_config.get("assignment_alignment") == "靠左" else "right"
     for name, assignments in sections:
         html_assignments = []
-        for number, assignment in enumerate(assignments, 1):
+        for number, assignment in numbered_assignments(assignments):
             marker = assignment_marker(assignment, app_config, number)
             marker_html = html.escape(marker)
             source = assignment["assignment"].replace("\r\n", "\n").replace("\r", "\n")
@@ -275,7 +276,7 @@ def _render_push_content(settings, person, sections, app_config):
     lines = []
     for name, assignments in sections:
         lines.append(name + "：")
-        for number, assignment in enumerate(assignments, 1):
+        for number, assignment in numbered_assignments(assignments):
             marker = assignment_marker(assignment, app_config, number)
             body_text = "".join(part for part, _ in inline_parts(assignment["assignment"]))
             text = marker + body_text if app_config.get("assignment_marker_side") == "左侧" else body_text + marker

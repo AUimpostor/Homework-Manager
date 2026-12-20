@@ -39,7 +39,15 @@ BACKUP_EXTENSIONS = {
 
 
 def marker_hidden(assignment):
-    return assignment.get("hide_marker") is True
+    return assignment.get("hide_marker") is True or assignment.get("exclude_from_numbering") is True
+
+
+def numbered_assignments(assignments):
+    number = 0
+    for assignment in assignments:
+        if assignment.get("exclude_from_numbering") is not True:
+            number += 1
+        yield number, assignment
 
 
 def assignment_marker(assignment, config, number):
