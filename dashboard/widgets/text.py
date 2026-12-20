@@ -86,6 +86,9 @@ class MarkdownLineEdit(QLineEdit):
         painter.end()
 
     def paintEvent(self, event):
+        if not self.isEnabled():
+            super().paintEvent(event)
+            return
         displayed = self.displayText()
         placeholder = not displayed
         if placeholder:

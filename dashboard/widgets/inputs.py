@@ -492,6 +492,11 @@ class _TemplateHighlighter(QSyntaxHighlighter):
 
     def highlightBlock(self, text):
         for span in _token_formats(text, self.matcher):
+            editor = self.document().parent()
+            if isinstance(editor, QWidget) and not editor.isEnabled():
+                fmt = span.format
+                fmt.setForeground(QColor("#8a8a8a"))
+                span.format = fmt
             self.setFormat(span.start, span.length, span.format)
 
 
@@ -521,7 +526,8 @@ class _TextEditStyle:
         selector = "QPlainTextEdit" if multiline else "QLineEdit"
         self.setStyleSheet(theme_stylesheet(
             f"{selector} {{ background: #ffffff; border: none; color: #242328; "
-            f"padding: 0px {0 if multiline else padding}px; }}"
+            f"padding: 0px {0 if multiline else padding}px; }} "
+            f"{selector}:disabled {{ color: #8a8a8a; }}"
         ))
         self.update()
 
@@ -572,6 +578,14 @@ class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
     """A full-width, wrapping text editor that grows to fit its document."""
 
     MINIMUM_LINES = 3
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self._preview_key = None
+            if hasattr(self, "_highlighter"):
+                self._highlighter.rehighlight()
+            self.viewport().update()
 
     def set_token_matcher(self, matcher):
         self._token_matcher = matcher
@@ -629,6 +643,8 @@ class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
         return super().viewportEvent(event)
 
     def _formatted_preview(self):
+        if not self.isEnabled():
+            return None
         if self.hasFocus() and not self.isReadOnly():
             return None
         source = self.toPlainText()
