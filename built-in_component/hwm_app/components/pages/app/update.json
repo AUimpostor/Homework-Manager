@@ -13,7 +13,7 @@
       "type": "title",
       "id": "stable",
       "label": "正式版本",
-      "note": "来自 GitHub Releases 的最新正式版本"
+      "note": "来自主分支 GitHub Releases 的最新正式版本"
     },
     {
       "type": "title",
@@ -24,7 +24,7 @@
     {
       "type": "link",
       "id": "releases",
-      "label": "在 GitHub 上查看所有版本",
+      "label": "在 GitHub 上查看主分支的所有版本",
       "action": {"$binding": "open_releases"}
     }
   ]

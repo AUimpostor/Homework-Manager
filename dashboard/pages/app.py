@@ -27,7 +27,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from appInfo import APP_NAME, APP_VERSION
+from appInfo import (
+    APP_NAME, APP_VERSION, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION,
+    UPSTREAM_URL,
+)
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
@@ -635,6 +638,8 @@ class DashboardAppPage(DashboardPage):
         return self._render_schema(page, _load_dashboard_entries("app/about.json", {
             "name": self.dashboard._builtin_packages["hwm"].name,
             "version": f"版本 {APP_VERSION}",
+            "upstream_base_version": f"基于主分支版本：{UPSTREAM_BASE_VERSION or '无数据'}",
+            "upstream_compatible_version": f"兼容主分支版本：{UPSTREAM_COMPATIBLE_VERSION or '无数据'}",
             "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
             "show_updates": lambda: self._select_category(1),
             "open_license": lambda: self._open_license_file("LICENSE.md"),
@@ -653,7 +658,7 @@ class DashboardAppPage(DashboardPage):
         entries = _load_dashboard_entries("app/update.json", {
             "check_updates": self._check_for_updates,
             "prerelease_notice": PRERELEASE_NOTICE,
-            "open_releases": lambda: self.dashboard.open_builtin_target(PROJECT_URL + "/releases"),
+            "open_releases": lambda: self.dashboard.open_builtin_target(UPSTREAM_URL.rstrip("/") + "/releases"),
         })
         self._stable_host = self._new_release_host()
         self._prerelease_host = self._new_release_host()
@@ -764,7 +769,7 @@ class DashboardAppPage(DashboardPage):
         self._render_release(self._stable_host, stable, False)
         self._render_release(self._prerelease_host, prerelease, True)
         self._set_status("\n".join((
-            "当前版本：{}".format(APP_VERSION),
+            "基于主分支版本：{}".format(UPSTREAM_BASE_VERSION or APP_VERSION),
             "正式版本：{}".format(self._release_state(stable)),
             "预发布版本：{}".format(self._release_state(prerelease)),
         )))
@@ -792,12 +797,12 @@ class DashboardAppPage(DashboardPage):
         if not release:
             return "未找到"
         tag = str(release.get("tag_name") or release.get("name") or "未知版本")
-        comparison = _compare_release_versions(tag, APP_VERSION)
+        comparison = _compare_release_versions(tag, UPSTREAM_BASE_VERSION or APP_VERSION)
         if comparison > 0:
-            return "{}（有新版本可用）".format(tag)
+            return "{}（主分支有新版本）".format(tag)
         if comparison == 0:
-            return "{}（已是最新）".format(tag)
-        return "{}（当前版本更新）".format(tag)
+            return "{}（与基于的版本相同）".format(tag)
+        return "{}（基于的版本更新）".format(tag)
 
     def _set_status(self, text):
         if self._status_label is not None:

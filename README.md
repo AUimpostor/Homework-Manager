@@ -50,6 +50,20 @@ The official version, in addition to basic verification, has been tested in actu
 3. 用 `python main.py` 启动应用。
 4. 运行 `python build.py`，以在 `./release/` 中创建可执行程序。
 
+### Fork 与重新发布
+
+Fork、修改后独立发布或以自己的项目身份分发前，请先在 `appInfo.py` 中按需更新以下信息
+
+- `APP_NAME` 为应用名称，`APP_PUBLISHER` 为发布者名称
+- `APP_ID` 为 Windows 应用标识，独立发布时应使用唯一值。修改后 Windows 可能将其识别为独立应用，原有通知和卸载注册信息可能需要单独清理
+- `APP_URL` 应指向自己的 GitHub 仓库主页，`UPSTREAM_URL` 指向主分支的 GitHub 仓库主页
+- `APP_VERSION` 应与发布标签保持一致
+- `UPSTREAM_BASE_VERSION` 记录衍生版本基于的主分支版本，`UPSTREAM_COMPATIBLE_VERSION` 记录声明兼容的主分支版本，可留空
+
+更新页面检查 `UPSTREAM_URL` 对应仓库的发布版本，并与 `UPSTREAM_BASE_VERSION` 比较。该字段为空时使用 `APP_VERSION` 比较，兼容版本字段仅用于展示
+
+发布前还请检查邮件模板、文件名等处的项目名称和链接，并保留原项目的版权及 GPL 许可声明
+
 ## 许可证
 
 本项目采用 GNU 通用公共许可证第 3 版授权，或（由你选择）任何后续版本。详情见 `LICENSE.md`。第三方组件保留各自的许可；详情见 `THIRD_PARTY_NOTICES.md`。
@@ -97,6 +111,20 @@ AI models used: Human, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.3 Astra/6.2 Sol/6.1
 2. Install the dependencies listed in `requirements.txt` with `python -m pip install -r requirements.txt`.
 3. Start the application with `python main.py`.
 4. Run `python build.py` to create an executable in `./release/`.
+
+### Forking and Publishing
+
+Before publishing a modified fork or distributing under your own project identity, update the relevant values in `appInfo.py`
+
+- Set `APP_NAME` to the application name and `APP_PUBLISHER` to the publisher name
+- Use a unique `APP_ID` for an independent release. Windows may recognize it as a separate application, and old notification and uninstall registrations may require separate cleanup
+- Set `APP_URL` to your GitHub repository homepage and `UPSTREAM_URL` to the upstream GitHub repository homepage
+- Keep `APP_VERSION` consistent with the release tag
+- Use `UPSTREAM_BASE_VERSION` for the upstream version on which the fork is based and `UPSTREAM_COMPATIBLE_VERSION` for the upstream version it claims to support. Both may be left empty
+
+The update page checks releases from `UPSTREAM_URL` against `UPSTREAM_BASE_VERSION`. If that field is empty, it compares against `APP_VERSION`. The compatible version is displayed as information only
+
+Before publishing, also review names and links in email templates and filenames, and retain the original copyright and GPL license notices
 
 ## License
 

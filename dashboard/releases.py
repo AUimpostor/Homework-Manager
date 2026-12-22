@@ -18,13 +18,13 @@
 import re
 from urllib.parse import urlsplit
 
-from appInfo import APP_URL
+from appInfo import APP_URL, UPSTREAM_URL
 
 
 PROJECT_URL = APP_URL
 
 GITHUB_RELEASES_API_URL = (
-    "https://api.github.com/repos/{}/releases".format(urlsplit(APP_URL).path.strip("/"))
+    "https://api.github.com/repos/{}/releases".format(urlsplit(UPSTREAM_URL).path.strip("/"))
 )
 
 PRERELEASE_NOTICE = (

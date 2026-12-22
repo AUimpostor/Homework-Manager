@@ -6,6 +6,8 @@
       "children": [
         {"type": "text", "text": "适用于信息化教学的简单作业显示工具"},
         {"type": "text", "text": {"$binding": "version"}},
+        {"type": "text", "text": {"$binding": "upstream_base_version"}},
+        {"type": "text", "text": {"$binding": "upstream_compatible_version"}},
         {"type": "link", "label": "在 GitHub 上查看项目", "action": {"$binding": "open_project"}},
         {"type": "link", "label": "检查更新", "action": {"$binding": "show_updates"}}
       ]
