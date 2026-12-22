@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QStyle,
+    QStyleOptionSlider,
     QStyleOptionViewItem,
     QWidget,
 )
@@ -145,9 +146,9 @@ class SettingsTimeEdit(QWidget):
         self._scale = scale
         self.layout().setSpacing(round(8 * scale))
         self.editor.apply_scale(scale)
-        self.editor.setFixedWidth(round((200 if len(self.output) > 8 else 120) * scale))
         self.button.apply_scale(scale)
         self.button.setFixedWidth(max(round(100 * scale), self.button.minimumWidth()))
+        self.editor.setFixedWidth(max(1, round(NumberSlider.SLIDER_WIDTH * scale) - self.button.width() - self.layout().spacing()))
 
     def _open_picker(self):
         from PySide6.QtWidgets import QVBoxLayout
@@ -292,7 +293,7 @@ class _HoverEvents(_HoverAnimation):
 
 
 class SettingsComboBox(_HoverEvents, QComboBox):
-    STANDARD_WIDTH = 260
+    STANDARD_WIDTH = 310
     STANDARD_HEIGHT = 36
     BORDER_WIDTH = 2
     BACKGROUND = QColor(theme_color("#ffffff"))
@@ -557,7 +558,7 @@ class _TextEditStyle:
 
 
 class SettingsLineEdit(_TextEditStyle, _HoverEvents, MarkdownLineEdit):
-    STANDARD_WIDTH = 260
+    STANDARD_WIDTH = 310
     STANDARD_HEIGHT = 36
 
     def __init__(self, text="", parent=None):
@@ -1142,10 +1143,34 @@ class SliderValueLabel(MarkdownLabel):
         super().mouseReleaseEvent(event)
 
 
+class _NumberSliderTrack(QSlider):
+    def paintEvent(self, event):
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        style = self.style()
+        groove = style.subControlRect(QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderGroove, self)
+        handle = style.subControlRect(QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self)
+        dpr = self.devicePixelRatioF()
+        y = round((groove.center().y() + 0.5) * dpr - 1.5) / dpr
+        height = 3 / dpr
+        left = float(groove.left())
+        right = float(groove.right() + 1)
+        center = handle.center().x() + 0.5
+        painter = QPainter(self)
+        painter.fillRect(QRectF(left, y, right - left, height), QColor(theme_color("#999999")))
+        if option.upsideDown:
+            painter.fillRect(QRectF(center, y, right - center, height), QColor(ACCENT))
+        else:
+            painter.fillRect(QRectF(left, y, center - left, height), QColor(ACCENT))
+        option.subControls = QStyle.SubControl.SC_SliderHandle
+        style.drawComplexControl(QStyle.ComplexControl.CC_Slider, option, painter, self)
+        painter.end()
+
+
 class NumberSlider(QWidget):
     valueChanged = Signal(int)
 
-    SLIDER_WIDTH = 260
+    SLIDER_WIDTH = 310
     VALUE_WIDTH = 58
 
     def __init__(self, minimum, maximum, suffix="", parent=None):
@@ -1160,7 +1185,7 @@ class NumberSlider(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        self._slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._slider = _NumberSliderTrack(Qt.Orientation.Horizontal, self)
         self._slider.setRange(minimum, maximum)
         self._slider.setPageStep(max(1, (maximum - minimum) // 10))
         self._slider.valueChanged.connect(self._on_slider_value)
@@ -1233,30 +1258,31 @@ class NumberSlider(QWidget):
     def apply_scale(self, scale):
         value_width = round(self.VALUE_WIDTH * scale)
         self._slider.setFixedWidth(round(self.SLIDER_WIDTH * scale))
-        self._slider.setMinimumHeight(max(24, round(28 * scale)))
-        groove_height = max(2, round(4 * scale))
-        handle_size = max(12, round(16 * scale))
-        handle_margin = max(4, round((handle_size - groove_height) / 2))
+        self._slider.setMinimumHeight(max(24, round(32 * scale)))
+        groove_height = max(2, round(2.5 * scale))
+        handle_width = max(6, round(9 * scale))
+        handle_height = max(18, round(27 * scale))
+        handle_margin = max(1, round((handle_height - groove_height) / 2))
         handle_hover_color = QColor(ACCENT).darker(120).name()
         self._slider.setStyleSheet(theme_stylesheet(
             f"""
             QSlider::groove:horizontal {{
                 height: {groove_height}px;
-                background: #d8d8d8;
+                background: #999999;
                 border: none;
             }}
             QSlider::sub-page:horizontal {{
                 background: #315E7D;
             }}
             QSlider::add-page:horizontal {{
-                background: #d8d8d8;
+                background: #999999;
             }}
             QSlider::handle:horizontal {{
-                width: {handle_size}px;
+                width: {handle_width}px;
                 margin: -{handle_margin}px 0px;
                 background: #315E7D;
                 border: none;
-                border-radius: {handle_size // 2}px;
+                border-radius: {(handle_width + 1) // 2}px;
             }}
             QSlider::handle:horizontal:hover {{
                 background: {handle_hover_color};
