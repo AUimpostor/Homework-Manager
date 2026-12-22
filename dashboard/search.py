@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -62,7 +62,10 @@ class SearchLineEdit(MarkdownLineEdit):
         # for the animated reveal; the editor always owns its right edge.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        border = _paint_pixel_border(self, painter, QColor(ACCENT), self._border_width)
+        color = QColor(ACCENT if self.hasFocus() else "#303030")
+        if not self.hasFocus():
+            color.setAlpha(150)
+        border = _paint_pixel_border(self, painter, color, self._border_width)
         if border is None:
             painter.end()
             return
@@ -78,6 +81,10 @@ class SearchLineEdit(MarkdownLineEdit):
         center_x = self.width() - border - margin - handle * 0.4 - diameter / 2
         center_y = height / 2 - handle * 0.3
         pen = QPen(QColor(theme_color("#6e6a72")))
+        if not self.hasFocus():
+            color = pen.color()
+            color.setAlpha(150)
+            pen.setColor(color)
         pen.setWidthF(max(0.8, height * 0.035))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -235,9 +242,27 @@ class GlobalSearchController(QObject):
         self.popup.activated.connect(self._activate)
         self._active_source = None
         self._ime_composing = False
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setSingleShot(True)
+        self._focus_timer.timeout.connect(self._focus_home_search)
+        dashboard._stack.currentChanged.connect(self.restore_home_focus)
         for source in self.sources:
             source.installEventFilter(self)
             source.textChanged.connect(self._text_changed)
+
+    def restore_home_focus(self):
+        self._focus_timer.start(0)
+
+    def _focus_home_search(self):
+        window = self.dashboard
+        search = getattr(window, "search", None)
+        if (search is not None and search.isVisible() and not search.hasFocus()
+                and window._stack.currentWidget() is window._home_scroll_area
+                and QApplication.activeWindow() is window
+                and QApplication.mouseButtons() == Qt.MouseButton.NoButton
+                and QApplication.activePopupWidget() is None
+                and window._popup_layer is None and not window._closing):
+            search.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def register_source(self, source):
         if source in self.sources:
@@ -313,6 +338,15 @@ class GlobalSearchController(QObject):
             self._update(self._active_source)
 
     def eventFilter(self, watched, event):
+        if ((watched is self.dashboard and event.type() == QEvent.Type.WindowActivate)
+                # Restoring focus during a press cancels the button's click.
+                or (event.type() == QEvent.Type.MouseButtonRelease
+                    and isinstance(watched, QWidget) and watched.window() is self.dashboard)
+                or (watched is getattr(self.dashboard, "search", None)
+                    and event.type() in (QEvent.Type.Show, QEvent.Type.FocusOut))
+                or (event.type() == QEvent.Type.Hide and isinstance(watched, QWidget)
+                    and watched.windowType() == Qt.WindowType.Popup)):
+            self.restore_home_focus()
         if watched in self.sources:
             if event.type() == QEvent.Type.InputMethod:
                 self._ime_composing = bool(event.preeditString())

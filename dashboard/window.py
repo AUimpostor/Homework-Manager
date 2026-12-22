@@ -700,6 +700,9 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 padding: 0px {search_pad_right}px 0px {search_pad_left}px;
                 font-size: {search_size}px;
             }}
+            QLineEdit#searchBox:!focus, QLineEdit#settingsSearch:!focus {{
+                background: rgba(255, 255, 255, 150);
+            }}
             QPushButton#featureCard {{
                 text-align: left;
                 background: #ffffff;
@@ -1037,6 +1040,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
 
     def _popup_closed(self):
         self._popup_layer = None
+        self._global_search.restore_home_focus()
 
     def close_popup_page(self):
         if self._popup_layer is not None:

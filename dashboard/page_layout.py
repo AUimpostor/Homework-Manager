@@ -281,6 +281,9 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             padding: 0px {search_pad_right}px 0px {search_pad_left}px;
             font-size: {max(10, round(16 * scale))}px;
         }}
+        QLineEdit#settingsSearch:!focus {{
+            background: rgba(255, 255, 255, 150);
+        }}
     """
 
 
