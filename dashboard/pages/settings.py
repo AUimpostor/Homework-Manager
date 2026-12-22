@@ -28,6 +28,9 @@ from config import (
     TRAY_MENU_ACTIONS,
     backup_directory,
     create_custom_backup,
+    data_directory,
+    load_assignment_data,
+    save_assignment_data,
     ensure_backup_layout,
     load_config,
     load_storage,
@@ -41,7 +44,7 @@ from config import (
     update_stats,
 )
 from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, assignment_subjects
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import (
     build_standard_dashboard_footer,
@@ -54,6 +57,7 @@ from dashboard.widgets.inputs import (
     DashboardColorButton,
     NumberSlider,
     SettingsColorButton,
+    SettingsLineEdit,
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.text import MarkdownLabel
@@ -95,6 +99,13 @@ class DashboardSettingsPage(DashboardPage):
             "builder": "_build_appearance_category",
         },
         {
+            "display_name": "编辑",
+            "content": "启用概述、所有科目",
+            "glyph": "\uE70F",
+            "id": "editing",
+            "builder": "_build_editing_category",
+        },
+        {
             "display_name": "信息",
             "content": "学校、班级",
             "glyph": "\uE77B",
@@ -127,6 +138,7 @@ class DashboardSettingsPage(DashboardPage):
         self._loading = True
         self._dirty = False
         self._config = load_config(CONFIG_FILE)
+        self._subjects = None
         self._animation_params = {}
         self._title_theme_params = {}
         self._title_theme_params_link = None
@@ -290,6 +302,114 @@ class DashboardSettingsPage(DashboardPage):
         self._render_schema(page, entries)
         return page
 
+    def _read_subjects(self):
+        path = data_directory(APPLICATION_DIR) / "assignment.json"
+        try:
+            data = load_assignment_data(path) if path.is_file() else []
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("读取作业失败", str(error))
+            data = []
+        records = assignment_subjects(self._config, (key for item in data for key in item))
+        return [dict(row, original_key=row["key"]) for row in records]
+
+    def _build_editing_category(self):
+        page, _ = self._new_category()
+        self._saved_subjects = self._read_subjects()
+        self._subjects = self._saved_subjects.copy()
+        entries = _load_dashboard_entries("settings/editing.json", {
+            "subjects": self._subjects,
+            "icon": lambda record: record["icon"],
+            "add_subject": lambda *_: self._edit_subject(),
+            "edit_subject": lambda record, index: self._edit_subject(index),
+            "delete_subject": self._delete_subject,
+        })
+        self._render_schema(page, entries)
+        self._subject_list = self._category_components[page]["subjects"]
+        return page
+
+    def _refresh_subject_list(self):
+        self._subject_list.set_data(self._subjects, force=True)
+        self._refresh_category_stack_height()
+        self._mark_dirty("assignment_subjects")
+
+    def _delete_subject(self, record, index):
+        key = record.get("original_key")
+        path = data_directory(APPLICATION_DIR) / "assignment.json"
+        if key is not None and path.is_file():
+            try:
+                data = load_assignment_data(path)
+            except (OSError, ValueError) as error:
+                self.dashboard.show_message_popup("读取作业失败", str(error))
+                return
+            if any(group.get(key, []) != [] for group in data):
+                self.dashboard.show_message_popup(
+                    "无法删除此科目", "我们发现此科目下还有作业，为了保证这不是错误的删除，请先移走或移除此科目的全部作业",
+                )
+                return
+
+        def confirm():
+            self.dashboard.close_popup_page()
+            del self._subjects[index]
+            self._refresh_subject_list()
+
+        self.dashboard.show_top_level_popup("删除科目", entries=[
+            {"type": "text", "text": f"确定删除科目「{record['name']}」吗？保存设置后生效"},
+            {"type": "actions", "buttons": [
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "删除", "callback": confirm, "color": ACCENT},
+            ]},
+        ])
+
+    def _edit_subject(self, index=None):
+        current = self._subjects[index] if index is not None else {"icon": "\uE8D6"}
+        fields = {}
+        for key in ("icon", "name", "key"):
+            field = SettingsLineEdit()
+            field.apply_scale(self._scale)
+            value = current.get(key, "")
+            if key == "icon" and len(value) == 1 and "\uE000" <= value <= "\uF8FF":
+                value = f"U+{ord(value):04X}"
+            field.setText(value)
+            fields[key] = field
+
+        def commit():
+            item = {key: field.text().strip() for key, field in fields.items()}
+            icon = item["icon"]
+            if icon.upper().startswith("U+"):
+                try:
+                    icon = chr(int(icon[2:], 16))
+                except (ValueError, OverflowError):
+                    icon = ""
+            if len(icon) != 1 or not (icon.isprintable() or "\uE000" <= icon <= "\uF8FF") or icon.isspace():
+                self.dashboard.show_message_popup("图标无效", "请输入单个可见字符或有效的图标编码")
+                return
+            item["icon"] = icon
+            for key, label in (("name", "显示名"), ("key", "内部名")):
+                if not item[key] or any(i != index and row[key] == item[key]
+                                        for i, row in enumerate(self._subjects)):
+                    self.dashboard.show_message_popup("科目无效", f"{label}不能为空或与其他科目重复")
+                    return
+            if item["key"] == "global":
+                self.dashboard.show_message_popup("科目无效", "内部名 global 已用于全局词典")
+                return
+            item["original_key"] = current.get("original_key")
+            if index is None:
+                self._subjects.append(item)
+            else:
+                self._subjects[index] = item
+            self._refresh_subject_list()
+            self.dashboard.close_popup_page()
+
+        entries = _load_dashboard_entries("popup/settings/subject.json", {
+            **fields,
+            "close": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup(
+            "添加科目" if index is None else "更改科目", entries=entries,
+        )
+
     def _build_custom_info_category(self):
         page, _ = self._new_category()
         entries = _load_dashboard_entries("settings/custom_info.json")
@@ -350,6 +470,10 @@ class DashboardSettingsPage(DashboardPage):
         if not self._dirty:
             return
         self.cancel_menu.close()
+        if self._subjects is not None:
+            self._subjects = self._saved_subjects.copy()
+            self._subject_list.set_data(self._subjects, force=True)
+            self._refresh_category_stack_height()
         self._animation_params.clear()
         self._title_theme_params.clear()
         self._tray_menu_prefs = None
@@ -595,10 +719,57 @@ class DashboardSettingsPage(DashboardPage):
             description="调整托盘菜单项的顺序和显示状态",
         )
 
+    def _save_editing_config(self, updated):
+        if self._subjects is None or self._subjects == self._saved_subjects:
+            save_config(CONFIG_FILE, updated)
+            return
+        updated["assignment_subjects"] = {
+            row["key"]: {"name": row["name"], "icon": row["icon"]}
+            for row in self._subjects
+        }
+        updated["assignment_subjects_empty"] = not self._subjects
+        retained = {row["original_key"]: row["key"] for row in self._subjects
+                    if row["original_key"] is not None}
+        removed = {row["key"]: row["name"] for row in self._saved_subjects
+                   if row["key"] not in retained}
+        renamed = {key: target for key, target in retained.items() if key != target}
+        if not removed and not renamed and len(self._subjects) == len(self._saved_subjects):
+            save_config(CONFIG_FILE, updated)
+            self._saved_subjects = self._subjects.copy()
+            return
+        buttons = updated.get("assignment_dictionary_buttons")
+        if isinstance(buttons, list):
+            for button in buttons:
+                if isinstance(button, dict) and isinstance(button.get("subject"), str):
+                    button["subject"] = renamed.get(button["subject"], button["subject"])
+        path = data_directory(APPLICATION_DIR) / "assignment.json"
+        original = load_assignment_data(path) if path.exists() else []
+        migrated = {}
+        for group in original:
+            for key, assignments in group.items():
+                if key in removed:
+                    if assignments != []:
+                        raise ValueError(f"科目「{removed[key]}」仍有作业，无法删除")
+                    continue
+                target = renamed.get(key, key)
+                if target in migrated:
+                    raise ValueError(f"内部名 {target} 已有作业，请选择其他内部名")
+                migrated[target] = assignments
+        for key in updated["assignment_subjects"]:
+            migrated.setdefault(key, [])
+        save_assignment_data(path, migrated)
+        try:
+            save_config(CONFIG_FILE, updated)
+        except (OSError, TypeError, ValueError):
+            save_assignment_data(path, original)
+            raise
+        for row in self._subjects:
+            row["original_key"] = row["key"]
+        self._saved_subjects = self._subjects.copy()
+
     def _save(self):
-        updated = dict(self._config)
+        updated = load_config(CONFIG_FILE)
         updated.update(zip(self.RANGE_KEYS, self._display_range))
-        updated["builtin_components"] = load_config(CONFIG_FILE).get("builtin_components", {})
         for key, control in self._controls.items():
             updated[key] = self._control_value(control)
 
@@ -635,7 +806,10 @@ class DashboardSettingsPage(DashboardPage):
                     automatic=True,
                 )
                 shutil.copy2(CONFIG_FILE, backup)
-            save_config(CONFIG_FILE, updated)
+            self._save_editing_config(updated)
+            if any(updated[key] != self._config.get(key)
+                   for key in ("assignment_subjects", "assignment_subjects_empty", "assignment_overview")):
+                self.dashboard.invalidate_assignment_page()
             update_display_startup(updated["auto_start_display"])
         except (OSError, TypeError, ValueError) as error:
             self.dashboard.show_message_popup("保存失败", str(error))

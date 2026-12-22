@@ -1,0 +1,27 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "label": "图标",
+      "note":"U+E8D6 形式的 Segoe MDL2 Assets 图标编码",
+      "control": {"$binding": "icon"}
+    },
+    {
+      "type": "item",
+      "label": "显示名",
+      "control": {"$binding": "name"}
+    },
+    {
+      "type": "item",
+      "label": "内部名",
+      "control": {"$binding": "key"}
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {"label": "取消", "callback": {"$binding": "close"}},
+        {"label": "确定", "callback": {"$binding": "commit"}, "color": {"$binding": "accent"}}
+      ]
+    }
+  ]
+}

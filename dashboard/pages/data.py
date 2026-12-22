@@ -226,7 +226,7 @@ class DashboardDataPage(DashboardPage):
             if export_type == "uaf":
                 raw = _read_archive_json(source)
                 backup_date = datetime.fromtimestamp(source.stat().st_mtime).date()
-                export_uaf_pdf(raw, Path(path), backup_date)
+                export_uaf_pdf(raw, Path(path), backup_date, load_config(CONFIG_FILE))
             elif export_type == "tar":
                 copy_custom_archive(source, path, directories)
             else:
@@ -340,7 +340,7 @@ class DashboardDataPage(DashboardPage):
                 copy_custom_archive(source, destination, directories)
             elif backup_type == "assignment":
                 if source.suffix.lower() == ".pdf":
-                    archive, watermark_found = _read_uaf_archive(source)
+                    archive, watermark_found = _read_uaf_archive(source, config=load_config(CONFIG_FILE))
                 else:
                     archive = _read_json_archive(source)
                 save_assignment_data(destination, archive)
@@ -468,6 +468,7 @@ class DashboardDataPage(DashboardPage):
             settings_page._tray_menu_prefs = None
             settings_page._load_values()
         if self._backup_type == "config":
+            self.dashboard.invalidate_assignment_page()
             config = load_config(CONFIG_FILE)
             try:
                 update_display_startup(

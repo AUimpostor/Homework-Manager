@@ -108,6 +108,9 @@ def ensure_backup_layout(application_dir):
 
 
 DEFAULT_CONFIG = {
+    "assignment_overview": True,
+    "assignment_subjects": {},
+    "assignment_subjects_empty": False,
     "builtin_components": {},
     "title_width_permill": 55,
     "title_length_permill": 55,
@@ -157,7 +160,7 @@ TRAY_MENU_ACTIONS = (
     ("exit", "退出"),
 )
 DEFAULT_SUBJECTS = (
-    "chinese", "maths", "english", "history", "politics", "physics",
+    "chinese", "maths", "foreign_language", "history", "politics", "physics",
     "chemistry", "biology", "geography", "it", "pe", "music", "art", "other",
 )
 DISPLAY_ANIMATION_REGISTRY = {
@@ -375,8 +378,21 @@ def initialize_data_directory(application_dir):
     return data_directory(application_dir)
 
 
-def default_assignment_data():
-    return [{subject: []} for subject in DEFAULT_SUBJECTS]
+def subject_names(config, defaults):
+    subjects = config.get("assignment_subjects")
+    if subjects == {} and config.get("assignment_subjects_empty"):
+        return {}
+    if not isinstance(subjects, dict) or not subjects:
+        return defaults
+    return {
+        key: item["name"] for key, item in subjects.items()
+        if key.strip() and isinstance(item, dict)
+        and isinstance(item.get("name"), str) and item["name"].strip()
+    } or defaults
+
+
+def default_assignment_data(config=None):
+    return [{subject: []} for subject in subject_names(config or {}, DEFAULT_SUBJECTS)]
 
 
 def load_config(config_file):
@@ -389,6 +405,20 @@ def load_config(config_file):
     if not isinstance(document, dict):
         return config
     config.update(document)
+    subjects = config.get("assignment_subjects")
+    if isinstance(subjects, dict):
+        legacy = subjects.get("english")
+        if (isinstance(legacy, dict) and legacy.get("name") == "外语"
+                and "foreign_language" not in subjects):
+            subjects = config["assignment_subjects"] = {
+                ("foreign_language" if key == "english" else key): item
+                for key, item in subjects.items()
+            }
+        buttons = config.get("assignment_dictionary_buttons")
+        if "english" not in subjects and isinstance(buttons, list):
+            for button in buttons:
+                if isinstance(button, dict) and button.get("subject") == "english":
+                    button["subject"] = "foreign_language"
     if "dashboard_color" not in document and isinstance(document.get("dashboard_dark_mode"), bool):
         config["dashboard_color"] = "dark" if document["dashboard_dark_mode"] else "light"
     if config.get("dashboard_color") not in ("windows", "light", "dark"):
@@ -449,6 +479,13 @@ def load_assignment_data(assignment_file):
         with assignment_path.open("r", encoding="utf-8") as source:
             data = json.load(source)
         if isinstance(data, dict):
+            if "english" in data and "foreign_language" not in data:
+                config = load_config(assignment_path.with_name("config.json"))
+                if "english" not in subject_names(config, DEFAULT_SUBJECTS):
+                    data = {
+                        ("foreign_language" if key == "english" else key): items
+                        for key, items in data.items()
+                    }
             return [{subject: assignments} for subject, assignments in data.items()]
         raise ValueError("assignment.json 必须是 JSON 对象")
     except FileNotFoundError:
@@ -460,7 +497,7 @@ def load_assignment_data(assignment_file):
         except Exception:
             pass
 
-    data = default_assignment_data()
+    data = default_assignment_data(load_config(assignment_path.with_name("config.json")))
     save_assignment_data(assignment_path, data)
     return data
 

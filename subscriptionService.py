@@ -41,7 +41,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data
+from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data, subject_names
 from appIdentity import APP_ID
 
 
@@ -50,7 +50,7 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 SETTINGS_NAME = "subscriptions.json"
 
 SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
     "geography": "地理", "it": "信息", "pe": "体育", "music": "音乐", "art": "美术", "other": "其他",
 }
@@ -215,6 +215,7 @@ def save_settings(settings, directory=APP_DIR):
 def assignment_text(directory=APP_DIR):
     data_dir = data_directory(directory)
     data = load_assignment_data(data_dir / "assignment.json")
+    names = subject_names(load_config(data_dir / "config.json"), SUBJECT_NAMES)
     sections = []
     for item in data:
         if not isinstance(item, dict):
@@ -234,7 +235,7 @@ def assignment_text(directory=APP_DIR):
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
-                sections.append((SUBJECT_NAMES.get(subject, subject), visible))
+                sections.append((names.get(subject, subject), visible))
     return sections
 
 

@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""现代仪表盘的启动时主题和颜色转换"""
+"""仪表盘的启动时主题和颜色转换"""
 
 import re
 

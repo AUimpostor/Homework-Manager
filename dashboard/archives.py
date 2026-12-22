@@ -26,7 +26,7 @@ from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter
 
 from assignment_schedule import normalize_schedule
-from config import DEFAULT_CONFIG, DEFAULT_SUBJECTS
+from config import DEFAULT_CONFIG, subject_names
 from dashboard.constants import ASSIGNMENT_SUBJECT_NAMES
 
 
@@ -98,7 +98,7 @@ def _parse_uaf_payload(payload):
     return records
 
 
-def _read_uaf_archive(path, *, existing_subjects=()):
+def _read_uaf_archive(path, *, existing_subjects=(), config=None):
     try:
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
@@ -138,10 +138,13 @@ def _read_uaf_archive(path, *, existing_subjects=()):
         raise ValueError(f"无法读取 UAF PDF：{error}") from error
 
     archive = {}
-    subject_keys = {name: key for key, name in ASSIGNMENT_SUBJECT_NAMES.items()}
-    known_subjects = set(DEFAULT_SUBJECTS).union(existing_subjects)
+    names = subject_names(config or {}, ASSIGNMENT_SUBJECT_NAMES)
+    subject_keys = {name: key for key, name in names.items()}
+    known_subjects = set(names).union(existing_subjects)
+    if "foreign_language" in names and "english" not in known_subjects:
+        subject_keys.setdefault("english", "foreign_language")
     for subject, date, content, tags in records:
-        key = subject if subject in known_subjects else subject_keys.get(subject, "other")
+        key = subject_keys.get(subject, subject if subject in known_subjects else "other")
         archive.setdefault(key, []).append({
             "assignment": content,
             "date_modified": date,
@@ -214,13 +217,16 @@ def _validate_config_archive(path):
             raise ValueError(f"配置项“{key}”的数据类型无效")
 
 
-def _uaf_assignments(raw, backup_date):
+def _uaf_assignments(raw, backup_date, config=None):
+    names = subject_names(config or {}, ASSIGNMENT_SUBJECT_NAMES)
+    if "foreign_language" in names:
+        names = {"english": names["foreign_language"], **names}
     if not isinstance(raw, dict):
         raise ValueError("作业档案必须按科目分组")
 
     assignments = []
     for subject, items in raw.items():
-        name = ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
+        name = names.get(subject, subject)
         if not isinstance(items, list):
             raise ValueError(f"科目“{name}”的作业必须是列表")
         for index, item in enumerate(items, 1):
@@ -255,7 +261,7 @@ def _uaf_assignments(raw, backup_date):
     return assignments
 
 
-def export_uaf_pdf(raw, output_path, backup_date):
+def export_uaf_pdf(raw, output_path, backup_date, config=None):
     from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSaveFile, QSizeF
     from PySide6.QtGui import (
         QAbstractTextDocumentLayout,
@@ -275,7 +281,7 @@ def export_uaf_pdf(raw, output_path, backup_date):
     except ImportError as error:
         raise ValueError("生成 UAF PDF 需要 pypdf") from error
 
-    assignments = _uaf_assignments(raw, backup_date)
+    assignments = _uaf_assignments(raw, backup_date, config)
     payload_buffer = io.StringIO(newline="")
     payload_buffer.write(_UAF_HEADER + "\n")
     # 为所有数据字段加引号，包括含独立 CR 的字段

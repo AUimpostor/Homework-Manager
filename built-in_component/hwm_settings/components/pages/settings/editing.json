@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "编辑",
+      "children": [
+        {
+          "type": "item",
+          "key": "assignment_overview",
+          "control_type": "switch",
+          "label": "启用概述",
+          "note": "在一页中快速编辑作业"
+        }
+      ]
+    },
+    {"type": "title", "label": "所有科目"},
+    {
+      "type": "list",
+      "id": "subjects",
+      "schema": {
+        "key": "key",
+        "item": {"title": "name", "subtitle": "key"},
+        "icon": {"$binding": "icon"},
+        "add_entry": true,
+        "add_title": "添加科目",
+        "add_icon": "\uE710",
+        "add_callback": {"$binding": "add_subject"},
+        "expandable": {
+          "actions": [
+            {"label": "更改", "callback": {"$binding": "edit_subject"}},
+            {"label": "删除", "callback": {"$binding": "delete_subject"}}
+          ]
+        }
+      },
+      "data": {"$binding": "subjects"}
+    }
+  ]
+}

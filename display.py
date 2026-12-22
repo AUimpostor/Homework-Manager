@@ -139,6 +139,7 @@ from config import (
     data_directory,
     load_config,
     load_assignment_data,
+    subject_names,
     load_display_animation_params,
     load_title_theme_params,
 )
@@ -156,7 +157,7 @@ ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 SUBJECT_NAMES = {
     "chinese": "语文",
     "maths": "数学",
-    "english": "外语",
+    "foreign_language": "外语",
     "history": "历史",
     "politics": "政治",
     "physics": "物理",
@@ -193,7 +194,8 @@ def acquire_single_instance():
     return mutex
 
 
-def format_assignment(work_list):
+def format_assignment(work_list, config=None):
+    names = subject_names(config or {}, SUBJECT_NAMES)
     sections = []
     for subject_work in work_list:
         if not isinstance(subject_work, dict):
@@ -221,7 +223,7 @@ def format_assignment(work_list):
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if assignments:
-                subject_name = SUBJECT_NAMES.get(subject, subject)
+                subject_name = names.get(subject, subject)
                 sections.append((subject_name, assignments))
 
     return sections
@@ -314,7 +316,7 @@ def load_document(assignment_data=None):
         if not isinstance(config.get(key), str) or not config[key].strip():
             config[key] = defaults[key]
 
-    return config, format_assignment(data), data
+    return config, format_assignment(data, config), data
 
 
 def blend_color(color, opacity):
@@ -567,7 +569,7 @@ class AssignmentDisplay(QWidget):
 
     def apply_assignment_snapshot(self, data):
         try:
-            new_sections = format_assignment(data)
+            new_sections = format_assignment(data, self.config)
         except (TypeError, ValueError) as error:
             print("接收作业更新失败：{}".format(error))
             return
@@ -913,7 +915,10 @@ class AssignmentDisplay(QWidget):
     # --- 刷新与退出 ---------------------------------------------------
     def reload(self):
         try:
-            config, _sections, _data = load_document(self.assignment_data)
+            config, sections, data = load_document(self.assignment_data)
+            if config["assignment_subjects"] != self.config["assignment_subjects"]:
+                data = load_assignment_data(ASSIGNMENT_FILE)
+                sections = format_assignment(data, config)
         except (OSError, json.JSONDecodeError, ValueError) as error:
             print("刷新作业列表失败：{}".format(error))
             return
@@ -927,6 +932,8 @@ class AssignmentDisplay(QWidget):
         self.generation += 1
         self.cancel_schedule()
         self.config = config
+        self.assignment_data = data
+        self.sections = sections
         self.max_alpha = config["window_alpha"] * 0.01
         self.alpha = self.max_alpha
         self.offset = 0.0

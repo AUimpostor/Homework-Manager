@@ -292,13 +292,33 @@ class _HoverEvents(_HoverAnimation):
         super().leaveEvent(event)
 
 
-class SettingsComboBox(_HoverEvents, QComboBox):
+class _StandardFieldSize:
     STANDARD_WIDTH = 310
     STANDARD_HEIGHT = 36
+    _field_scale = 1.0
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(round(self.STANDARD_WIDTH * self._field_scale))
+        return size
+
+    def _apply_field_size(self, scale):
+        self._field_scale = scale
+        self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
+        self.updateGeometry()
+
+
+class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
     BORDER_WIDTH = 2
     BACKGROUND = QColor(theme_color("#ffffff"))
     NORMAL_BORDER_COLOR = QColor(theme_color("#c8c8c8"))
     HOVER_BORDER_COLOR = QColor(theme_color("#9a9a9a"))
+
+    def minimumSizeHint(self):
+        # Long option labels must not widen the entire settings page.
+        size = super().minimumSizeHint()
+        size.setWidth(min(size.width(), self.sizeHint().width()))
+        return size
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -341,7 +361,7 @@ class SettingsComboBox(_HoverEvents, QComboBox):
         font = QFont(self.font())
         font.setPixelSize(max(10, round(16 * scale)))
         self.setFont(font)
-        self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
+        self._apply_field_size(scale)
         self.view().setFont(font)
         if not isinstance(self.view().itemDelegate(), TouchComboBoxItemDelegate):
             self.view().setItemDelegate(TouchComboBoxItemDelegate(self.view()))
@@ -557,10 +577,7 @@ class _TextEditStyle:
         _paint_pixel_border(self, painter, color, self._border_width)
 
 
-class SettingsLineEdit(_TextEditStyle, _HoverEvents, MarkdownLineEdit):
-    STANDARD_WIDTH = 310
-    STANDARD_HEIGHT = 36
-
+class SettingsLineEdit(_StandardFieldSize, _TextEditStyle, _HoverEvents, MarkdownLineEdit):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self._init_hover()
@@ -581,7 +598,7 @@ class SettingsLineEdit(_TextEditStyle, _HoverEvents, MarkdownLineEdit):
 
     def apply_scale(self, scale, *, compact=False):
         self._apply_text_style(scale, compact=compact)
-        self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
+        self._apply_field_size(scale)
 
     def paintEvent(self, event):
         super().paintEvent(event)

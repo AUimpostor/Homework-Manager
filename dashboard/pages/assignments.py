@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
 
 from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
 from config import (
-    DEFAULT_SUBJECTS,
     data_directory,
     load_assignment_data,
     load_config,
@@ -47,8 +46,7 @@ from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import (
     ACCENT,
-    ASSIGNMENT_SUBJECT_GLYPHS,
-    ASSIGNMENT_SUBJECT_NAMES,
+    assignment_subjects,
 )
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content
@@ -93,30 +91,29 @@ class DashboardAssignmentPage(DashboardPage):
         self._recent_subjects = []
         self._subject_view_state = {}
         self._assignment_cards_scale = dashboard._scale
-        self._assignment_subjects = list(DEFAULT_SUBJECTS)
-        for subject in self.assignments:
-            if subject not in self._assignment_subjects:
-                self._assignment_subjects.append(subject)
-        self.CATEGORY_DEFINITIONS = (
+        config = load_config(CONFIG_FILE)
+        subjects = assignment_subjects(config, self.assignments)
+        self._subject_names = {item["key"]: item["name"] for item in subjects}
+        self._assignment_subjects = list(self._subject_names)
+        self._subject_offset = int(not subjects or bool(config["assignment_overview"]))
+        overview = (
             {
-                "display_name": "概述",
+                "display_name": "概述" if subjects else "暂无科目",
                 "content": "按科目管理全部作业",
                 "glyph": "\uE74C",
                 "id": "overview",
                 "builder": "_build_assignment_category",
             },
-            *(
-                {
-                    "display_name": ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
-                    "content": "管理{}的作业".format(
-                        ASSIGNMENT_SUBJECT_NAMES.get(subject, subject)
-                    ),
-                    "glyph": ASSIGNMENT_SUBJECT_GLYPHS.get(subject, "\uE8D6"),
-                    "id": f"subject:{subject}",
-                    "builder": "_build_assignment_category",
-                }
-                for subject in self._assignment_subjects
-            ),
+        )
+        self.CATEGORY_DEFINITIONS = overview[:self._subject_offset] + tuple(
+            {
+                "display_name": item["name"],
+                "content": f"管理{item['name']}的作业",
+                "glyph": item["icon"],
+                "id": f"subject:{item['key']}",
+                "builder": "_build_assignment_category",
+            }
+            for item in subjects
         )
         super().__init__(dashboard, initial_category=initial_category)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
@@ -163,7 +160,7 @@ class DashboardAssignmentPage(DashboardPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if not index:
+        if index < self._subject_offset:
             return
         if index in self._recent_subjects:
             self._recent_subjects.remove(index)
@@ -171,7 +168,7 @@ class DashboardAssignmentPage(DashboardPage):
         # The overview retains every subject. Bound duplicate, inactive views.
         if len(self._recent_subjects) > 3:
             expired = self._recent_subjects.pop(0)
-            subject = self._assignment_subjects[expired - 1]
+            subject = self._assignment_subjects[expired - self._subject_offset]
             view = self._assignment_lists.pop((expired, subject))
             self._subject_view_state[subject] = view.view_state()
             title, description, old = self._categories[expired]
@@ -182,12 +179,14 @@ class DashboardAssignmentPage(DashboardPage):
 
     def _build_assignment_category(self):
         index = self._current_category_index
-        subject = None if index == 0 else self._assignment_subjects[index - 1]
+        subject = None if index < self._subject_offset else self._assignment_subjects[index - self._subject_offset]
         host = QWidget()
         host_layout = QVBoxLayout(host)
         host_layout.setContentsMargins(0, 0, 0, 0)
         host_layout.setSpacing(round(8 * self._scale))
         if subject is None:
+            if not self._assignment_subjects:
+                host_layout.addWidget(MarkdownLabel("请在设置的「编辑」分类中添加科目"))
             for item_subject in self._assignment_subjects:
                 self._add_assignment_list(host_layout, index, item_subject, heading=True)
         else:
@@ -245,12 +244,12 @@ class DashboardAssignmentPage(DashboardPage):
         if heading:
             entries.insert(0, {
                 "type": "title",
-                "label": ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
+                "label": self._subject_names[subject],
             })
         components = DashboardComponents()
         build_page_content(layout, entries, self, components=components)
         assignment_list = components["assignments"]
-        if category_index and subject in self._subject_view_state:
+        if not heading and subject in self._subject_view_state:
             assignment_list.restore_view_state(self._subject_view_state.pop(subject))
         self._assignment_lists[(category_index, subject)] = assignment_list
 
@@ -356,7 +355,7 @@ class DashboardAssignmentPage(DashboardPage):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         for key in targets:
-            selector.addItem(ASSIGNMENT_SUBJECT_NAMES.get(key, key), key)
+            selector.addItem(self._subject_names[key], key)
         form.addWidget(selector)
         buttons = QHBoxLayout()
         cancel = DashboardColorButton("取消")
@@ -635,7 +634,7 @@ class DashboardAssignmentPage(DashboardPage):
             subject_input.addItem("全局", "global")
             for option_subject in self._assignment_subjects:
                 subject_input.addItem(
-                    ASSIGNMENT_SUBJECT_NAMES.get(option_subject, option_subject),
+                    self._subject_names[option_subject],
                     option_subject,
                 )
             initial_subject = initial.get(
@@ -1222,20 +1221,10 @@ class DashboardAssignmentPage(DashboardPage):
     def global_search_entries(self):
         return [
             {
-                "title": title,
-                "description": description,
-                "glyph": glyph,
+                "title": category["display_name"],
+                "description": category["content"],
+                "glyph": category["glyph"],
                 "target": ("assignment", index, None),
             }
-            for index, (title, description, glyph) in enumerate(
-                (("概述", "按科目浏览所有作业", "\uE80F"),)
-                + tuple(
-                    (
-                        ASSIGNMENT_SUBJECT_NAMES.get(subject, subject),
-                        "管理该科目的作业",
-                        ASSIGNMENT_SUBJECT_GLYPHS.get(subject, "\uE8D6"),
-                    )
-                    for subject in self._assignment_subjects
-                )
-            )
+            for index, category in enumerate(self.CATEGORY_DEFINITIONS)
         ]

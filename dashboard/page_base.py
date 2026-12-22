@@ -570,10 +570,6 @@ class DashboardPage(QWidget):
 
     @staticmethod
     def _scale_control(control, scale):
-        if isinstance(control, SettingsComboBox):
-            control.setFixedWidth(round(SettingsComboBox.STANDARD_WIDTH * scale))
-        elif isinstance(control, SettingsLineEdit):
-            control.setFixedWidth(round(SettingsLineEdit.STANDARD_WIDTH * scale))
         if isinstance(control, (SettingsLineEdit, LongTextEdit, SettingsComboBox,
                                 SettingsColorButton, NumberSlider, SettingsSwitch,
                                 SettingsTimeEdit)):

@@ -30,6 +30,7 @@ from dashboard.constants import PAGE_TRANSITION_INPUT_LOCK_MS
 BUILTIN_PAGE_ROUTES = {
     "settings/display": ("settings", "display"),
     "settings/appearance": ("settings", "appearance"),
+    "settings/editing": ("settings", "editing"),
     "settings/custom_info": ("settings", "custom_info"),
     "settings/preferences": ("settings", "preferences"),
     "settings/dashboard_appearance": ("settings", "dashboard_appearance"),

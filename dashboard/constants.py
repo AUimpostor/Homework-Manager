@@ -46,16 +46,32 @@ MAX_UI_SCALE = 1.8
 PAGE_TRANSITION_INPUT_LOCK_MS = 160
 
 ASSIGNMENT_SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学",
     "biology": "生物", "geography": "地理", "it": "信息", "pe": "体育",
     "music": "音乐", "art": "美术", "other": "其他",
 }
 
 ASSIGNMENT_SUBJECT_GLYPHS = {
-    "chinese": "\uE982", "maths": "\uE8EF", "english": "\uE774",
+    "chinese": "\uE982", "maths": "\uE8EF", "foreign_language": "\uE774",
     "history": "\uE81C", "politics": "\uE825", "physics": "\uE781",
     "chemistry": "\uE71C", "biology": "\uE8BE", "geography": "\uE909",
     "it": "\uE99A", "pe": "\uE805", "music": "\uE8D6",
     "art": "\uE771", "other": "\uECA5",
 }
+
+
+def assignment_subjects(config, existing):
+    from config import subject_names
+
+    names = subject_names(config, ASSIGNMENT_SUBJECT_NAMES)
+    configured = config.get("assignment_subjects")
+    records = []
+    for key in dict.fromkeys([*names, *existing]):
+        item = configured.get(key) if isinstance(configured, dict) else None
+        icon = item.get("icon") if isinstance(item, dict) else None
+        records.append({
+            "key": key, "name": names.get(key, key),
+            "icon": icon if isinstance(icon, str) and icon else ASSIGNMENT_SUBJECT_GLYPHS.get(key, "\uE8D6"),
+        })
+    return records

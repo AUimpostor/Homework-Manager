@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
     QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from config import assignment_marker, numbered_assignments, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data
+from config import assignment_marker, numbered_assignments, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, subject_names
 from display import assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
@@ -46,13 +46,16 @@ DATA_DIR = data_directory(APPLICATION_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "english": "外语", "history": "历史",
+    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
     "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
     "geography": "地理", "it": "信息", "pe": "体育", "art": "美术", "other": "其他",
 }
 
 
 def visible_sections(data=None):
+    names = subject_names(load_config(CONFIG_FILE), SUBJECT_NAMES)
+    if "foreign_language" in names:
+        names = {"english": names["foreign_language"], **names}
     if data is None:
         data = load_assignment_data(ASSIGNMENT_FILE)
     if isinstance(data, dict):
@@ -78,7 +81,7 @@ def visible_sections(data=None):
                             "secondary": assignment.get("secondary", False) is True,
                         })
             if visible:
-                sections.append((SUBJECT_NAMES.get(subject, subject), visible))
+                sections.append((names.get(subject, subject), visible))
     return sections
 
 

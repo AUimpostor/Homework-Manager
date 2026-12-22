@@ -133,7 +133,7 @@ def create_assignment_backup(assignment_file, backup_dir):
         shutil.copy2(assignment_file, backup_file)
         return False
     show_windows_notification("活跃的作业文件意外丢失\n已将作业文件重置为空", "备份时出现错误")
-    save_assignment_data(assignment_file, default_assignment_data())
+    save_assignment_data(assignment_file, default_assignment_data(load_config(CONFIG_FILE)))
     return True
 
 
@@ -682,7 +682,7 @@ def show_school_class_prompt(force_show=False):
             initialize_custom_params(RESOURCE_DIR)
             assignment_file = DATA_DIR / "assignment.json"
             if not assignment_file.is_file():
-                save_assignment_data(assignment_file, default_assignment_data())
+                save_assignment_data(assignment_file, default_assignment_data(config))
             register_app()
         except OSError as error:
             messagebox.showerror("保存或应用注册失败", str(error), parent=root)
