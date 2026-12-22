@@ -17,11 +17,12 @@
 
 """Application metadata shared by application components."""
 
-APP_NAME = "Homework Manager"
-APP_ID = "AUimpostor.HomeworkManager"
-APP_PUBLISHER = "AUimpostor"
-APP_URL = "https://github.com/AUimpostor/Homework-Manager"
-APP_VERSION = "v1.6.1-Beta-4"
-UPSTREAM_URL = "https://github.com/AUimpostor/Homework-Manager"
-UPSTREAM_BASE_VERSION = ""
-UPSTREAM_COMPATIBLE_VERSION = ""
+APP_NAME = "Homework Manager" # 应用名
+APP_ID = "AUimpostor.HomeworkManager" # 应用 ID，将会用于注册信息，如果是分支，先修改这个
+APP_PUBLISHER = "AUimpostor" # 发行者，如果是分支，这里填你自己
+APP_URL = "https://github.com/AUimpostor/Homework-Manager" # 主分支仓库，不要更改！
+APP_VERSION = "v1.6.1-Beta-4" # 如果是分支，你的分支的自有版本（按你自己的版本来算，不需要参考主分支版本）
+IS_BRANCH = False # 声明这是否是一个分支，如果是分支，先修改这个
+UPSTREAM_URL = "你的分支仓库"
+UPSTREAM_BASE_VERSION = "你的分支基于哪个主分支版本"
+UPSTREAM_COMPATIBLE_VERSION = "你的分支兼容哪个主分支版本"

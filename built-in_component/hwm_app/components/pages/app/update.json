@@ -19,7 +19,7 @@
       "type": "title",
       "id": "prerelease",
       "label": "预发布版本",
-      "children": [{"type": "text", "text": {"$binding": "prerelease_notice"}}]
+      "note": "不推荐使用 Beta 版本，除非你希望格外参与先进构建，因为它们可能在某些部分存在缺陷"
     },
     {
       "type": "link",

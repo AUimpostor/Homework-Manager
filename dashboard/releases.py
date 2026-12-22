@@ -18,18 +18,14 @@
 import re
 from urllib.parse import urlsplit
 
-from appInfo import APP_URL, UPSTREAM_URL
+from appInfo import APP_URL, IS_BRANCH, UPSTREAM_URL
 
 
 PROJECT_URL = APP_URL
+RELEASES_PROJECT_URL = UPSTREAM_URL.strip() if IS_BRANCH else APP_URL
 
 GITHUB_RELEASES_API_URL = (
-    "https://api.github.com/repos/{}/releases".format(urlsplit(UPSTREAM_URL).path.strip("/"))
-)
-
-PRERELEASE_NOTICE = (
-    "不推荐使用 Beta 版本，除非你希望格外参与先进构建，"
-    "因为它们可能在某些部分存在缺陷"
+    "https://api.github.com/repos/{}/releases".format(urlsplit(RELEASES_PROJECT_URL).path.strip("/"))
 )
 
 _VERSION_STAGE_RANK = {

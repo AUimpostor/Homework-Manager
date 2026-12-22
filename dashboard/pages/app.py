@@ -16,32 +16,27 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from datetime import datetime
-import html
 import json
 import shutil
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from appInfo import (
-    APP_NAME, APP_VERSION, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION,
-    UPSTREAM_URL,
+    APP_NAME, APP_VERSION, IS_BRANCH, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION, UPSTREAM_URL,
 )
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
-from dashboard.theme import theme_stylesheet
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content, build_standard_dashboard_footer
 from dashboard.releases import (
-    GITHUB_RELEASES_API_URL,
-    PRERELEASE_NOTICE,
     PROJECT_URL,
-    _compare_release_versions,
 )
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
@@ -84,16 +79,17 @@ class DashboardAppPage(DashboardPage):
         },
     )
     REQUEST_TIMEOUT = 15
-    MAX_RELEASE_NOTES = 2000
 
     def __init__(self, dashboard, *, initial_category=None):
         self._updating = False
         self._releases_loaded = False
         self._releases = []
+        self._branch_releases = []
+        self._release_errors = {}
+        self._branch_hosts = {}
         self._stable_host = None
         self._prerelease_host = None
         self._status_label = None
-        self._update_page = None
         self._components_page = None
         super().__init__(dashboard, initial_category=initial_category)
         self._signals = DashboardAppSignals(self)
@@ -635,35 +631,42 @@ class DashboardAppPage(DashboardPage):
 
     def _build_about_category(self):
         page, _ = self._new_category()
-        return self._render_schema(page, _load_dashboard_entries("app/about.json", {
+        entries = _load_dashboard_entries("app/about.json", {
             "name": self.dashboard._builtin_packages["hwm"].name,
-            "version": f"版本 {APP_VERSION}",
-            "upstream_base_version": f"基于主分支版本：{UPSTREAM_BASE_VERSION or '无数据'}",
-            "upstream_compatible_version": f"兼容主分支版本：{UPSTREAM_COMPATIBLE_VERSION or '无数据'}",
+            "version": f"{'分支版本' if IS_BRANCH else '版本'} {APP_VERSION}",
+            "upstream_base_version": f"基于主分支版本：{UPSTREAM_BASE_VERSION}" if IS_BRANCH and UPSTREAM_BASE_VERSION else "",
+            "upstream_compatible_version": f"兼容主分支版本：{UPSTREAM_COMPATIBLE_VERSION}" if IS_BRANCH and UPSTREAM_COMPATIBLE_VERSION else "",
             "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
             "show_updates": lambda: self._select_category(1),
             "open_license": lambda: self._open_license_file("LICENSE.md"),
             "open_notices": lambda: self._open_license_file("THIRD_PARTY_NOTICES.md"),
             "open_license_folder": self._open_license_folder,
-        }))
+        })
+        entries[0]["children"] = [
+            entry for entry in entries[0]["children"]
+            if entry.get("type") != "text" or entry.get("text")
+        ]
+        return self._render_schema(page, entries)
 
     def _build_update_category(self):
         page, content = self._new_category()
-        self._update_page = page
-        self._notes_timer = QTimer(self)
-        self._notes_timer.setSingleShot(True)
-        self._notes_timer.timeout.connect(self._measure_notes)
-        self._notes_width = None
-        self._notes_height = None
         entries = _load_dashboard_entries("app/update.json", {
             "check_updates": self._check_for_updates,
-            "prerelease_notice": PRERELEASE_NOTICE,
-            "open_releases": lambda: self.dashboard.open_builtin_target(UPSTREAM_URL.rstrip("/") + "/releases"),
+            "open_releases": lambda: self.dashboard.open_builtin_target(PROJECT_URL.rstrip("/") + "/releases"),
         })
         self._stable_host = self._new_release_host()
         self._prerelease_host = self._new_release_host()
         components = DashboardComponents()
         for entry in entries:
+            if entry.get("id") == "stable" and IS_BRANCH:
+                for key, title in (("stable", "此分支的最新正式版本"), ("prerelease", "此分支的最新预发布版本")):
+                    build_page_content(content, [{"type": "title", "label": title}], self)
+                    host = self._new_release_host()
+                    self._branch_hosts[key] = host
+                    content.addWidget(host)
+                    self._render_placeholder(host, "尚未获取版本信息")
+            if entry.get("id") in ("stable", "prerelease"):
+                entry["label"] = "主分支的最新正式版本" if entry["id"] == "stable" else "主分支的最新预发布版本"
             build_page_content(content, [entry], self, components=components)
             if entry.get("id") == "stable":
                 content.addWidget(self._stable_host)
@@ -674,27 +677,6 @@ class DashboardAppPage(DashboardPage):
         self._render_placeholder(self._stable_host, "尚未获取正式版本信息")
         self._render_placeholder(self._prerelease_host, "尚未获取预发布版本信息")
         return page
-
-    def _category_height(self, page_widget):
-        if page_widget is self._update_page and self._releases_loaded:
-            width = self.category_stack.contentsRect().width()
-            if width > 0 and width != self._notes_width:
-                # 连续调整宽度时沿用上次高度，避免逐帧测量两份富文本
-                self._notes_width = width
-                self._notes_timer.start(80)
-            if self._notes_height is not None:
-                return self._notes_height
-        return super()._category_height(page_widget)
-
-    def _measure_notes(self):
-        if self.category_stack.currentWidget() is not self._update_page:
-            self._notes_width = None
-            return
-        height = self._update_page.heightForWidth(self._notes_width)
-        margins = self.category_stack.contentsMargins()
-        if height >= 0:
-            self._notes_height = height + margins.top() + margins.bottom()
-            self._refresh_category_stack_height()
 
     def _new_release_host(self):
         host = QWidget()
@@ -725,32 +707,32 @@ class DashboardAppPage(DashboardPage):
         ).start()
 
     def _fetch_releases(self):
-        request = urllib.request.Request(
-            GITHUB_RELEASES_API_URL,
-            headers={
-                "User-Agent": "{}/{}".format(APP_NAME.replace(" ", "-"), APP_VERSION),
-                "Accept": "application/vnd.github+json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(
-                request, timeout=self.REQUEST_TIMEOUT
-            ) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError) as error:
-            self._emit_releases(self._signals.releases_failed, str(error))
-            return
-        if not isinstance(payload, list):
-            self._emit_releases(
-                self._signals.releases_failed,
-                "GitHub 返回了无法解析的版本数据",
+        results = {}
+        sources = [("main", PROJECT_URL)]
+        if IS_BRANCH:
+            sources.insert(0, ("branch", UPSTREAM_URL.strip()))
+        for key, url in sources:
+            if not url:
+                results[key] = {"error": "未填写此分支的仓库地址"}
+                continue
+            api_url = "https://api.github.com/repos/{}/releases".format(
+                urlsplit(url).path.strip("/")
             )
-            return
-        releases = [
-            item for item in payload
-            if isinstance(item, dict) and not item.get("draft")
-        ]
-        self._emit_releases(self._signals.releases_ready, releases)
+            try:
+                request = urllib.request.Request(api_url, headers={
+                    "User-Agent": "{}/{}".format(APP_NAME.replace(" ", "-"), APP_VERSION),
+                    "Accept": "application/vnd.github+json",
+                })
+                with urllib.request.urlopen(request, timeout=self.REQUEST_TIMEOUT) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                if not isinstance(payload, list):
+                    raise ValueError("GitHub 返回了无法解析的版本数据")
+                results[key] = {"releases": [
+                    item for item in payload if isinstance(item, dict) and not item.get("draft")
+                ]}
+            except (urllib.error.URLError, OSError, ValueError) as error:
+                results[key] = {"error": str(error)}
+        self._emit_releases(self._signals.releases_ready, results)
 
     @staticmethod
     def _emit_releases(signal, value):
@@ -760,19 +742,23 @@ class DashboardAppPage(DashboardPage):
         except RuntimeError:
             pass
 
-    def _apply_releases(self, releases):
+    def _apply_releases(self, results):
         self._updating = False
         self._releases_loaded = True
-        self._releases = list(releases or [])
-        stable = self._latest_release(prerelease=False)
-        prerelease = self._latest_release(prerelease=True)
-        self._render_release(self._stable_host, stable, False)
-        self._render_release(self._prerelease_host, prerelease, True)
-        self._set_status("\n".join((
-            "基于主分支版本：{}".format(UPSTREAM_BASE_VERSION or APP_VERSION),
-            "正式版本：{}".format(self._release_state(stable)),
-            "预发布版本：{}".format(self._release_state(prerelease)),
-        )))
+        self._releases = results.get("main", {}).get("releases", [])
+        self._branch_releases = results.get("branch", {}).get("releases", [])
+        self._release_errors = {key: value["error"] for key, value in results.items() if "error" in value}
+        self._render_all_releases()
+        lines = []
+        for key, label, releases in (("branch", "此分支", self._branch_releases), ("main", "主分支", self._releases)):
+            if key not in results:
+                continue
+            if key in self._release_errors:
+                lines.append(f"{label}检查失败：{self._release_errors[key]}")
+                continue
+            for pre, suffix in ((False, "正式版本"), (True, "预发布版本")):
+                lines.append(f"{label}的最新{suffix}：{self._release_state(self._latest_release(pre, releases))}")
+        self._set_status("\n".join(lines))
         QTimer.singleShot(0, self._refresh_category_stack_height)
 
     def _show_release_error(self, message):
@@ -787,31 +773,38 @@ class DashboardAppPage(DashboardPage):
             )
         QTimer.singleShot(0, self._refresh_category_stack_height)
 
-    def _latest_release(self, prerelease):
-        for release in self._releases:
+    def _latest_release(self, prerelease, releases=None):
+        for release in self._releases if releases is None else releases:
             if bool(release.get("prerelease")) == prerelease:
                 return release
         return None
 
+    def _render_all_releases(self):
+        for key, releases, hosts in (
+            ("main", self._releases, {"stable": self._stable_host, "prerelease": self._prerelease_host}),
+            ("branch", self._branch_releases, self._branch_hosts),
+        ):
+            for kind, host in hosts.items():
+                if key in self._release_errors:
+                    self._render_placeholder(host, "无法从 GitHub 获取版本信息")
+                else:
+                    pre = kind == "prerelease"
+                    self._render_release(host, self._latest_release(pre, releases), pre)
+
     def _release_state(self, release):
         if not release:
             return "未找到"
-        tag = str(release.get("tag_name") or release.get("name") or "未知版本")
-        comparison = _compare_release_versions(tag, UPSTREAM_BASE_VERSION or APP_VERSION)
-        if comparison > 0:
-            return "{}（主分支有新版本）".format(tag)
-        if comparison == 0:
-            return "{}（与基于的版本相同）".format(tag)
-        return "{}（基于的版本更新）".format(tag)
+        return str(release.get("tag_name") or release.get("name") or "未知版本")
 
     def _set_status(self, text):
         if self._status_label is not None:
-            self._reset_notes_height()
-            self._status_label.setText(str(text))
-
-    def _reset_notes_height(self):
-        self._notes_timer.stop()
-        self._notes_width = self._notes_height = None
+            versions = [f"{'分支版本' if IS_BRANCH else '当前版本'}：{APP_VERSION}"]
+            if IS_BRANCH and UPSTREAM_BASE_VERSION:
+                versions.append(f"基于主分支版本：{UPSTREAM_BASE_VERSION}")
+            if IS_BRANCH and UPSTREAM_COMPATIBLE_VERSION:
+                versions.append(f"兼容主分支版本：{UPSTREAM_COMPATIBLE_VERSION}")
+            lines = versions + str(text).splitlines()
+            self._status_label.setText("\n\n".join(lines))
 
     def _clear_host(self, host):
         if host is None:
@@ -835,103 +828,47 @@ class DashboardAppPage(DashboardPage):
         DashboardPage._align_label(label)
         layout.addWidget(label)
 
+    def _show_release_notes(self, version, body):
+        notes = MarkdownLabel(body or "该版本没有提供更新日志")
+        notes.setObjectName("settingsPageDescription")
+        notes.setWordWrap(True)
+        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.dashboard.show_top_level_popup(
+            "更新日志", description=version, custom_content=notes
+        )
+
     def _render_release(self, host, release, prerelease):
         if host is None:
             return
-        self._reset_notes_height()
         if not release:
             self._render_placeholder(
                 host, "未找到{}".format("预发布版本" if prerelease else "正式版本")
             )
             return
         layout = self._clear_host(host)
-        scale = self._scale
         tag = str(release.get("tag_name") or "")
         name = str(release.get("name") or "").strip() or tag or "未命名版本"
 
-        card = QWidget()
-        card.setObjectName("appReleaseCard")
-        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        card_layout = QVBoxLayout(card)
-        margin = max(8, round(14 * scale))
-        card_layout.setContentsMargins(margin, margin, margin, margin)
-        card_layout.setSpacing(max(4, round(8 * scale)))
-
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(max(4, round(8 * scale)))
-        title = MarkdownLabel(name)
-        title.setObjectName("settingsRowLabel")
-        title.setWordWrap(True)
-        header.addWidget(title, 1)
-        if prerelease:
-            badge = MarkdownLabel("预发布")
-            badge.setObjectName("appReleaseBadge")
-            header.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
-        card_layout.addLayout(header)
-
-        meta_parts = []
-        if tag:
-            meta_parts.append("版本 {}".format(tag))
         published = self._format_release_date(
             release.get("published_at") or release.get("created_at")
         )
-        if published:
-            meta_parts.append("{} 发布".format(published))
-        meta = MarkdownLabel(" ".join(meta_parts) if meta_parts else "版本信息未知")
-        meta.setObjectName("settingsRowDescription")
-        card_layout.addWidget(meta)
-
+        display_name = f"{name}（{published}）" if published else name
         body = str(release.get("body") or "").strip()
-        if len(body) > self.MAX_RELEASE_NOTES:
-            body = body[: self.MAX_RELEASE_NOTES].rstrip() + "…"
-        notes = MarkdownLabel(body or "该版本没有提供更新说明")
-        notes.setObjectName("appReleaseNotes")
-        notes.setWordWrap(True)
-        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        card_layout.addWidget(notes)
-
+        buttons = [{
+            "type": "secondary", "label": "查看更新日志",
+            "callback": lambda: self._show_release_notes(tag or name, body),
+        }]
         url = str(release.get("html_url") or "")
         if url:
-            link = QLabel()
-            link.setObjectName("settingsLink")
-            link.setText(
-                '<a href="{}" style="color: {}; text-decoration: underline;">'
-                "在 GitHub 上查看此版本</a>".format(
-                    html.escape(url, quote=True), ACCENT
-                )
-            )
-            link.setTextFormat(Qt.TextFormat.RichText)
-            link.setOpenExternalLinks(True)
-            link.setTextInteractionFlags(
-                Qt.TextInteractionFlag.LinksAccessibleByMouse
-                | Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-            card_layout.addWidget(link)
-
-        card.setStyleSheet(theme_stylesheet(
-            f"""
-            QWidget#appReleaseCard {{
-                background: #f7f9fb;
-                border: 1px solid #e3e6ea;
-                font-family: "Segoe UI", "Microsoft YaHei UI";
-                font-size: {max(9, round(13 * scale))}px;
-            }}
-            QLabel#appReleaseBadge {{
-                color: #8a5a00;
-                background: #fbf0dc;
-                border: 1px solid #ecd2a4;
-                padding: {max(1, round(2 * scale))}px {max(4, round(7 * scale))}px;
-                font-size: {max(8, round(11 * scale))}px;
-            }}
-            QLabel#appReleaseNotes {{
-                color: #46434a;
-                background: transparent;
-                font-size: {max(9, round(13 * scale))}px;
-            }}
-            """
-        ))
-        layout.addWidget(card)
+            buttons.append({
+                "type": "primary", "label": "在 GitHub 上查看此版本",
+                "callback": lambda: self.dashboard.open_builtin_target(url),
+            })
+        build_page_content(layout, [
+            {"type": "text", "text": display_name},
+        ], self)
+        footer, _ = build_standard_dashboard_footer(self, buttons)
+        layout.addWidget(footer)
 
     @staticmethod
     def _format_release_date(value):
@@ -975,12 +912,7 @@ class DashboardAppPage(DashboardPage):
         if self._stable_host is None:
             return
         if self._releases_loaded:
-            self._render_release(
-                self._stable_host, self._latest_release(prerelease=False), False
-            )
-            self._render_release(
-                self._prerelease_host, self._latest_release(prerelease=True), True
-            )
+            self._render_all_releases()
         else:
             self._render_placeholder(
                 self._stable_host, "尚未获取正式版本信息"
@@ -988,4 +920,6 @@ class DashboardAppPage(DashboardPage):
             self._render_placeholder(
                 self._prerelease_host, "尚未获取预发布版本信息"
             )
+            for host in self._branch_hosts.values():
+                self._render_placeholder(host, "尚未获取版本信息")
         self._refresh_category_stack_height()
