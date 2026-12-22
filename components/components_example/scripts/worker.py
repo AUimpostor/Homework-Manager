@@ -19,6 +19,7 @@
 
 import json
 import sys
+from datetime import datetime
 
 
 def send(message):
@@ -38,12 +39,27 @@ for line in sys.stdin.buffer:
     if message.get("type") != "invoke":
         continue
     action = message.get("action")
+    success = True
     if action == "message":
         send({"type": "message", "title": "Worker 示例", "text": "收到参数：" + json.dumps(message.get("args", []), ensure_ascii=False)})
     elif action == "save":
         send({"type": "save_data", "values": {"note": "由 worker 更新的示例备注"}})
         send({"type": "message", "title": "Worker 示例", "text": "已请求保存示例备注"})
+    elif action in ("record_start", "record_exit"):
+        key = "last_start" if action == "record_start" else "last_exit"
+        timestamp = datetime.now().isoformat(sep=" ", timespec="seconds")
+        send({"type": "save_data", "values": {key: timestamp}})
+    elif action == "show_times":
+        data = message["data"]
+        start = data.get("last_start") or "暂无记录"
+        end = data.get("last_exit") or "暂无记录"
+        send({"type": "message", "title": "最近记录", "text": f"启动：{start}\n退出：{end}"})
     elif action == "open_web":
         send({"type": "open_web", "target": "https://example.com"})
     elif action == "page":
         send({"type": "page", "id": "components_example:details"})
+    else:
+        success = False
+
+    if message.get("request_id"):
+        send({"type": "completed", "request_id": message["request_id"], "success": success})

@@ -1,9 +1,10 @@
 {
   "id": "components_example",
   "name": "组件开发示例",
-  "description": "一切你想要的第三方组件示例",
-  "details": "包含了所有页面配置、操作、运行的示例",
-  "version": "2.0.0",
+  "description": "演示第三方组件的功能与用法",
+  "details": "为第三方组件开发者提供可参考的组件包，展示页面、浮窗、数据控件、卡片列表和外部动作的配置方式\n也可用于了解托盘选项、常驻 worker 及应用启动和退出时的自动运行机制",
+  "version": "2.1.0",
+  "website": "https://github.com/AUimpostor/Homework-Manager",
   "author": "AUimpostor",
   "icon": "\uE74C",
   "tray_items": [
@@ -15,6 +16,20 @@
         "target": "https://github.com/AUimpostor/Homework-Manager"
       },
       "default_enabled": true
+    }
+  ],
+  "startup_items": [
+    {
+      "id": "record_start",
+      "name": "记录应用启动时间",
+      "run": {"type": "worker", "action": "record_start"}
+    }
+  ],
+  "shutdown_items": [
+    {
+      "id": "record_exit",
+      "name": "记录应用退出时间",
+      "run": {"type": "worker", "action": "record_exit"}
     }
   ],
   "permissions": [

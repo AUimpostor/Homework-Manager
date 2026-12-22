@@ -130,6 +130,21 @@ def _unprotect(value, label="SMTP 密码"):
     finally:
         ctypes.windll.kernel32.LocalFree(result.pbData)
 
+def load_push_schedule(directory=APP_DIR):
+    """Read only scheduling fields without decrypting delivery credentials."""
+    path = data_directory(directory) / SETTINGS_NAME
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            settings = json.load(stream)
+    except FileNotFoundError:
+        return None
+    if not isinstance(settings, dict) or not settings.get("schedule_enabled"):
+        return None
+    days = normalize_schedule_weekdays(settings.get("schedule_weekdays", DEFAULTS["schedule_weekdays"]))
+    scheduled = normalize_schedule_time(settings.get("schedule_time", DEFAULTS["schedule_time"]))
+    return days, tuple(map(int, scheduled.split(":")))
+
+
 def load_settings(directory=APP_DIR):
     path = data_directory(directory) / SETTINGS_NAME
     try:

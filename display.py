@@ -17,16 +17,19 @@
 
 import ctypes
 import json
+import math
 import sys
 import threading
 import time
+from bisect import bisect_right
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
-from inline_markdown import inline_layout as assignment_layout
+from inline_markdown import formatted_text_layout
 from appInfo import APP_NAME
 
 
@@ -36,7 +39,7 @@ def wrapped_assignment_lines(text, font, width, right_aligned=False):
     rows = []
     height = max(1, round(metrics.height()))
     for row in text.split("\n"):
-        layout, line = assignment_layout(row, font)
+        layout = formatted_text_layout(row, font)
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         option.setAlignment(Qt.AlignmentFlag.AlignRight if right_aligned else Qt.AlignmentFlag.AlignLeft)
@@ -55,11 +58,11 @@ def wrapped_assignment_lines(text, font, width, right_aligned=False):
     return rows, height
 
 
-def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False, width=None):
+def draw_assignment_lines(painter, x, baseline, text, font, right_aligned=False, width=None, prepared=None):
     """Draw wrapped lines at the requested baseline and alignment."""
     if width is None:
         width = max(1, painter.device().width() - 2)
-    rows, height = wrapped_assignment_lines(text, font, width, right_aligned)
+    rows, height = prepared or wrapped_assignment_lines(text, font, width, right_aligned)
     left = x - width if right_aligned else x
     top = baseline - QFontMetricsF(font).ascent()
     for layout, count in rows:
@@ -92,7 +95,30 @@ def marker_widths(config, fonts, width, count):
     return (marker_width, 0) if config["assignment_marker_side"] == "left" else (0, marker_width)
 
 
-def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color, marker_percent):
+def draw_text_effects(painter, config, draw):
+    """Paint the same shaped text behind its normal foreground."""
+    def paint_ring(radius, color):
+        steps = max(8, radius * 8)
+        for index in range(steps):
+            angle = 2 * math.pi * index / steps
+            painter.save()
+            painter.translate(radius * math.cos(angle), radius * math.sin(angle))
+            draw(color)
+            painter.restore()
+
+    if config["display_text_shadow_enabled"]:
+        radius = config["display_text_shadow_radius"]
+        color = QColor(0, 0, 0, round(255 * config["display_text_shadow_strength"] / 100 / (radius * 8)))
+        for distance in range(1, radius + 1):
+            paint_ring(distance, color)
+    if config["display_text_outline_enabled"]:
+        color = QColor(config["display_text_outline_color"])
+        for distance in range(1, config["display_text_outline_radius"] + 1):
+            paint_ring(distance, color)
+    draw(None)
+
+
+def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width, columns, marker_color, marker_percent, prepared=None, effect_color=None):
     left = x - width if right_aligned else x
     prefix, body, suffix = item
     left_width, right_width = columns
@@ -103,19 +129,19 @@ def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width,
     body_metrics = QFontMetricsF(font)
     marker_baseline = baseline - body_metrics.ascent() + (body_metrics.height() - metrics.height()) / 2 + metrics.ascent()
     painter.save()
-    painter.setPen(QColor(marker_color))
+    painter.setPen(QColor(effect_color or marker_color))
     painter.setClipRect(QRectF(left, marker_baseline - metrics.ascent(), left_width, metrics.height()), Qt.ClipOperation.IntersectClip)
     painter.drawText(QPointF(left, marker_baseline), prefix.replace("\n", " "))
     painter.restore()
     painter.save()
-    painter.setPen(QColor(marker_color))
+    painter.setPen(QColor(effect_color or marker_color))
     painter.setClipRect(QRectF(left + width - right_width, marker_baseline - metrics.ascent(), right_width, metrics.height()), Qt.ClipOperation.IntersectClip)
     suffix = suffix.replace("\n", " ")
     painter.drawText(QPointF(left + width - metrics.horizontalAdvance(suffix), marker_baseline), suffix)
     painter.restore()
     painter.setFont(font)
     return draw_assignment_lines(painter, left + left_width + (body_width if right_aligned else 0),
-                                 baseline, body, font, right_aligned, body_width)
+                                 baseline, body, font, right_aligned, body_width, prepared)
 
 from runtime import (
     close_config_reload_event,
@@ -310,6 +336,17 @@ def load_document(assignment_data=None):
     for key in ("assignment_marker",):
         if not isinstance(config.get(key), str):
             config[key] = DEFAULT_CONFIG[key]
+    for key, maximum in (("display_text_shadow_radius", 8), ("display_text_shadow_strength", 100), ("display_text_outline_radius", 5)):
+        try:
+            config[key] = min(maximum, max(0 if key.endswith("strength") else 1, int(config[key])))
+        except (TypeError, ValueError, KeyError):
+            config[key] = defaults[key]
+    for key in ("display_text_shadow_enabled", "display_text_outline_enabled"):
+        if not isinstance(config.get(key), bool):
+            config[key] = defaults[key]
+    outline_color = config.get("display_text_outline_color")
+    if not isinstance(outline_color, str) or not QColor(outline_color).isValid():
+        config["display_text_outline_color"] = defaults["display_text_outline_color"]
     if config.get("assignment_marker_side") not in ("left", "right"):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     for key in ("title_font_color", "assignment_font_color", "secondary_assignment_font_color", "title_primary_color", "title_secondary_color", "assignment_marker_color"):
@@ -350,7 +387,8 @@ class AssignmentDisplay(QWidget):
         self.alpha = self.max_alpha
         self.block_height = 0
         self.loop_start = 0
-        self.content_pixmap = None
+        self._tiles = OrderedDict()
+        self._layout_width = None
         self.assignment_positions = {}
         self._transition_suppressed = set()
         self._transition_items = []
@@ -422,7 +460,7 @@ class AssignmentDisplay(QWidget):
         font.setBold(bold)
         return font
 
-    def build_content(self):
+    def build_content(self, *, reuse_layout=False):
         config = self.config
         width = max(1, self.width())
         header_font = self.make_font(config["title_font_size"], bold=True)
@@ -447,125 +485,151 @@ class AssignmentDisplay(QWidget):
         spacing = self.permill_y(config["section_spacing_permill"])
         main_x = 0 if title_is_left else width - main_width - guide_width
 
-        total_height = 0
         text_width = max(1, width - 2)
         self._marker_columns = marker_widths(config, (assignment_font, secondary_font), text_width,
                                             max((len(items) for _, items in self.sections), default=0))
         body_width = max(1, text_width - sum(self._marker_columns))
-        for _subject_name, assignments in self.sections:
-            total_height += header_block
-            for assignment in assignments:
-                font = secondary_font if assignment.get("secondary") else assignment_font
-                rows, line_height = wrapped_assignment_lines(
-                    assignment["assignment"], font, body_width, not assignment_is_left
-                )
-                extra = max(0, round(QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"])).height() - QFontMetricsF(font).height()))
-                total_height += 4 + line_height * sum(count for _, count in rows) + extra
-            total_height += spacing
-        self.block_height = max(0, total_height)
-        self.loop_start = self.block_height + self.permill_y(
-            config.get("seamless_loop_gap_permill", 0)
-        )
+        # Snapshot updates can reuse unchanged text unless numbering widened the gutter.
+        previous = self._layouts if reuse_layout and self._body_width == body_width else {}
+        self._body_width = body_width
+        self._layouts = {}
+        self._layout_width = width
+        self._tiles.clear()
+        self.assignment_positions = {}
+        self._items = []
+        self._ends = []
+        occurrence_counts = {}
+        if title_background_enabled:
+            opacity = max(
+                0,
+                min(100, int(config.get("title_outline_opacity", 25))),
+            ) / 100.0
+            primary_color = QColor(config["title_primary_color"])
+            secondary_color = QColor(config["title_secondary_color"])
+            primary_outline = blend_color(
+                config["title_primary_color"], opacity
+            )
+            secondary_outline = blend_color(
+                config["title_secondary_color"], opacity
+            )
 
-        ratio = self.devicePixelRatioF() or 1.0
-        pixmap = QPixmap(
-            max(1, int(round(width * ratio))),
-            max(1, int(round(max(1, total_height) * ratio))),
-        )
+        def draw_header(painter, y, subject_name):
+            primary_rect = QRectF(main_x, y, main_width, header_height)
+            guide_rect = QRectF(main_x + main_width, y, guide_width, header_height)
+            if title_background_enabled:
+                painter.fillRect(primary_rect, primary_color)
+                painter.fillRect(guide_rect, secondary_color)
+                if primary_outline is not None:
+                    painter.setPen(QPen(primary_outline, 1))
+                    painter.drawRect(primary_rect)
+                if secondary_outline is not None:
+                    painter.setPen(QPen(secondary_outline, 1))
+                    painter.drawRect(guide_rect)
+
+            painter.setFont(header_font)
+            baseline = y + header_height / 2 + (
+                header_metrics.ascent() - header_metrics.descent()
+            ) / 2
+            text_x = main_x + 10 if title_is_left else main_x + main_width - 10 - header_metrics.horizontalAdvance(subject_name)
+
+            def draw_title(effect_color):
+                painter.setPen(effect_color or QColor(config["title_font_color"]))
+                painter.drawText(QPointF(text_x, baseline), subject_name)
+
+            draw_text_effects(painter, config, draw_title)
+
+        self._draw_header = draw_header
+        y = 0
+        for subject_name, assignments in self.sections:
+            self._items.append((y, None, subject_name))
+            cursor = y + header_block
+            self._ends.append(cursor)
+            for number, assignment in numbered_assignments(assignments):
+                is_secondary = assignment.get("secondary", False)
+                metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
+                text = assignment_text(assignment, config, number)
+                occurrence_key = (subject_name, text)
+                occurrence = occurrence_counts.get(occurrence_key, 0)
+                occurrence_counts[occurrence_key] = occurrence + 1
+                assignment_key = (subject_name, text, occurrence)
+                font = secondary_font if is_secondary else assignment_font
+                color = QColor(
+                    config["secondary_assignment_font_color"]
+                    if is_secondary
+                    else config["assignment_font_color"]
+                )
+                mark_metrics = QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
+                extra = max(0, round(mark_metrics.height() - metrics.height()))
+                text_baseline = cursor + 4 + metrics.ascent() + max(0, mark_metrics.ascent() - metrics.ascent())
+                if assignment_is_left:
+                    text_x = 1
+                else:
+                    text_x = width - 1
+                self.assignment_positions[assignment_key] = (
+                    text_x, text_baseline, text, font, color
+                )
+                layout_key = (text[1], is_secondary)
+                prepared = self._layouts.get(layout_key) or previous.get(layout_key)
+                if prepared is None:
+                    prepared = wrapped_assignment_lines(text[1], font, body_width, not assignment_is_left)
+                self._layouts[layout_key] = prepared
+                self._items.append((cursor, assignment_key, prepared))
+                rows, line_height = prepared
+                cursor += 4 + line_height * sum(count for _, count in rows) + extra
+                self._ends.append(cursor)
+            y = cursor + spacing
+        self.block_height = y
+        self.loop_start = y + self.permill_y(config.get("seamless_loop_gap_permill", 0))
+        # Include glyph overhang and title outlines on both sides of tile boundaries.
+        self._padding = max(QFontMetricsF(f).height() for f in (header_font, assignment_font, secondary_font)) + max(config["display_text_shadow_radius"], config["display_text_outline_radius"]) + 2
+
+    def _render_tile(self, start, height, ratio):
+        pixmap = QPixmap(max(1, round(self.width() * ratio)), height)
         pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
-        assignment_positions = {}
-        occurrence_counts = {}
-
-        if self.sections:
-            painter = QPainter(pixmap)
+        painter = QPainter(pixmap)
+        try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-            if title_background_enabled:
-                opacity = max(
-                    0,
-                    min(100, int(config.get("title_outline_opacity", 25))),
-                ) / 100.0
-                primary_color = QColor(config["title_primary_color"])
-                secondary_color = QColor(config["title_secondary_color"])
-                primary_outline = blend_color(
-                    config["title_primary_color"], opacity
-                )
-                secondary_outline = blend_color(
-                    config["title_secondary_color"], opacity
-                )
-
-            y = 0
-            for subject_name, assignments in self.sections:
-                primary_rect = QRectF(main_x, y, main_width, header_height)
-                guide_rect = QRectF(main_x + main_width, y, guide_width, header_height)
-                if title_background_enabled:
-                    painter.fillRect(primary_rect, primary_color)
-                    painter.fillRect(guide_rect, secondary_color)
-                    if primary_outline is not None:
-                        painter.setPen(QPen(primary_outline, 1))
-                        painter.drawRect(primary_rect)
-                    if secondary_outline is not None:
-                        painter.setPen(QPen(secondary_outline, 1))
-                        painter.drawRect(guide_rect)
-
-                painter.setFont(header_font)
-                painter.setPen(QColor(config["title_font_color"]))
-                baseline = y + header_height / 2 + (
-                    header_metrics.ascent() - header_metrics.descent()
-                ) / 2
-                if title_is_left:
-                    painter.drawText(QPointF(main_x + 10, baseline), subject_name)
-                else:
-                    painter.drawText(
-                        QPointF(
-                            main_x + main_width - 10 - header_metrics.horizontalAdvance(subject_name),
-                            baseline,
-                        ),
-                        subject_name,
-                    )
-
-                cursor = y + header_block
-                for number, assignment in numbered_assignments(assignments):
-                    is_secondary = assignment.get("secondary", False)
-                    metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
-                    text = assignment_text(assignment, config, number)
-                    occurrence_key = (subject_name, text)
-                    occurrence = occurrence_counts.get(occurrence_key, 0)
-                    occurrence_counts[occurrence_key] = occurrence + 1
-                    assignment_key = (subject_name, text, occurrence)
-                    font = secondary_font if is_secondary else assignment_font
-                    color = QColor(
-                        config["secondary_assignment_font_color"]
-                        if is_secondary
-                        else config["assignment_font_color"]
-                    )
-                    painter.setFont(font)
-                    painter.setPen(color)
-                    mark_metrics = QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
-                    extra = max(0, round(mark_metrics.height() - metrics.height()))
-                    text_baseline = cursor + 4 + metrics.ascent() + max(0, mark_metrics.ascent() - metrics.ascent())
-                    if assignment_is_left:
-                        text_x = 1
-                    else:
-                        text_x = width - 1
-                    assignment_positions[assignment_key] = (
-                        text_x, text_baseline, text, font, color
-                    )
-                    if assignment_key not in self._transition_suppressed:
-                        text_height = draw_assignment_item(
-                            painter, text_x, text_baseline, text, font, not assignment_is_left, text_width, self._marker_columns, config["assignment_marker_color"], config["assignment_marker_size_percent"]
+            painter.translate(0, -start / ratio)
+            first = bisect_right(self._ends, start / ratio - self._padding)
+            bottom = (start + height) / ratio + self._padding
+            config = self.config
+            for index in range(first, len(self._items)):
+                y, key, payload = self._items[index]
+                if y > bottom:
+                    break
+                if key is None:
+                    self._draw_header(painter, y, payload)
+                elif key not in self._transition_suppressed:
+                    x, baseline, text, font, color = self.assignment_positions[key]
+                    def draw_item(effect_color):
+                        painter.setPen(effect_color or color)
+                        draw_assignment_item(
+                            painter, x, baseline, text, font, config["assignment_alignment"] != "left",
+                            max(1, self.width() - 2), self._marker_columns, config["assignment_marker_color"],
+                            config["assignment_marker_size_percent"], payload, effect_color,
                         )
-                    else:
-                        rows, line_height = wrapped_assignment_lines(text[1], font, body_width, not assignment_is_left)
-                        text_height = line_height * sum(count for _, count in rows)
-                    cursor += 4 + text_height + extra
-                y = cursor + spacing
-
+                    draw_text_effects(painter, config, draw_item)
+        finally:
             painter.end()
+        return pixmap
 
-        self.content_pixmap = pixmap
-        self.assignment_positions = assignment_positions
+    def _paint_tiles(self, painter, origin, ratio):
+        # Physical pixel boundaries keep adjacent tiles aligned at fractional DPI.
+        step = 512
+        top = round(origin * ratio)
+        viewport = round(self.height() * ratio)
+        end = min(round(self.block_height * ratio), viewport - top)
+        first = max(0, -top) // step * step
+        for start in range(first, end, step):
+            if start not in self._tiles:
+                height = min(step, round(self.block_height * ratio) - start)
+                self._tiles[start] = self._render_tile(start, height, ratio)
+            self._tiles.move_to_end(start)
+            painter.drawPixmap(QPointF(0, (top + start) / ratio), self._tiles[start])
+        while len(self._tiles) > viewport // step + 3:
+            self._tiles.popitem(last=False)
 
     def apply_assignment_snapshot(self, data):
         try:
@@ -580,9 +644,9 @@ class AssignmentDisplay(QWidget):
         self._transition_leaving_items.clear()
         self._transition_entering_items.clear()
         self._transition_phase = None
-        self.build_content()
+        self._tiles.clear()
         self._pending_assignment_snapshot = None
-        old_positions = dict(self.assignment_positions)
+        old_positions = self.assignment_positions
         old_keys = set(old_positions)
         new_keys = self._assignment_keys_for_sections(new_sections)
         leaving = old_keys - new_keys
@@ -599,7 +663,6 @@ class AssignmentDisplay(QWidget):
             ]
             self._transition_phase = "leaving"
             self._transition_items = list(self._transition_leaving_items)
-            self.build_content()
             self._transition_started = time.monotonic()
             self._transition_timer.start()
             self.update()
@@ -627,7 +690,7 @@ class AssignmentDisplay(QWidget):
         self.assignment_data = data
         self.sections = new_sections
         self._transition_suppressed = set()
-        self.build_content()
+        self.build_content(reuse_layout=True)
         new_positions = self.assignment_positions
         entering = set(new_positions) - set(old_positions)
         self._transition_entering_items = [
@@ -635,7 +698,6 @@ class AssignmentDisplay(QWidget):
         ]
         self._transition_suppressed = entering
         if self._transition_entering_items:
-            self.build_content()
             self._transition_phase = "entering"
             self._transition_items = list(
                 self._transition_entering_items
@@ -658,7 +720,7 @@ class AssignmentDisplay(QWidget):
             ):
                 data, sections = self._pending_assignment_snapshot
                 self._pending_assignment_snapshot = None
-                old_positions = dict(self.assignment_positions)
+                old_positions = self.assignment_positions
                 self._transition_items.clear()
                 self._transition_leaving_items.clear()
                 self._transition_phase = None
@@ -673,7 +735,7 @@ class AssignmentDisplay(QWidget):
             self._transition_entering_items.clear()
             self._transition_phase = None
             self._transition_suppressed.clear()
-            self.build_content()
+            self._tiles.clear()
             self.update()
             self.schedule(100, self.auto_scroll)
             return
@@ -798,17 +860,14 @@ class AssignmentDisplay(QWidget):
 
     # --- 绘制 ---------------------------------------------------------
     def paintEvent(self, _event):
-        if self.content_pixmap is None:
+        if self._layout_width is None:
             return
         ratio = self.devicePixelRatioF() or 1.0
-
-        def snap(value):
-            return round(value * ratio) / ratio
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         painter.setOpacity(max(0.0, min(1.0, self.alpha)))
-        painter.drawPixmap(QPointF(0.0, snap(-self.offset)), self.content_pixmap)
+        self._paint_tiles(painter, -self.offset, ratio)
         if self._transition_items:
             elapsed = max(0.0, time.monotonic() - self._transition_started)
             leaving = self._transition_phase == "leaving"
@@ -819,26 +878,26 @@ class AssignmentDisplay(QWidget):
             for x, baseline, text, font, color in self._transition_items:
                 painter.save()
                 painter.setOpacity(max(0.0, min(1.0, self.alpha * opacity)))
-                painter.setPen(color)
                 if leaving:
                     italic_font = QFont(font)
                     italic_font.setItalic(True)
                     scale = 1.0 - eased * 0.5
                     painter.translate(x, baseline - self.offset)
                     painter.scale(scale, scale)
-                    draw_assignment_item(painter, 0.0, 0.0, text, italic_font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"], self.config["assignment_marker_size_percent"])
+                    item_x, item_y, item_font = 0.0, 0.0, italic_font
                 else:
                     slide_offset = (1.0 - eased) * 18
-                    draw_assignment_item(painter, x, baseline - self.offset + slide_offset, text, font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"], self.config["assignment_marker_size_percent"])
+                    item_x, item_y, item_font = x, baseline - self.offset + slide_offset, font
+                def draw_item(effect_color):
+                    painter.setPen(effect_color or color)
+                    draw_assignment_item(painter, item_x, item_y, text, item_font, self.config["assignment_alignment"] != "left", max(1, self.width() - 2), self._marker_columns, self.config["assignment_marker_color"], self.config["assignment_marker_size_percent"], effect_color=effect_color)
+                draw_text_effects(painter, self.config, draw_item)
                 painter.restore()
         if (
             self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll"
             and self.loop_start > 0
         ):
-            painter.drawPixmap(
-                QPointF(0.0, snap(self.loop_start - self.offset)),
-                self.content_pixmap,
-            )
+            self._paint_tiles(painter, self.loop_start - self.offset, ratio)
         painter.end()
 
     # --- 交互 ---------------------------------------------------------
@@ -944,8 +1003,9 @@ class AssignmentDisplay(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if getattr(self, "content_pixmap", None) is not None:
-            self.build_content()
+        if getattr(self, "_layout_width", None) is not None:
+            if self.width() != self._layout_width:
+                self.build_content()
             self.offset = min(self.offset, self.scroll_limit())
             self.update()
             if self._transition_phase is None:

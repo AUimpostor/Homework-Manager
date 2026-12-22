@@ -460,11 +460,12 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
 
     def paintEvent(self, event):
         border_color = _interpolate_color(
-            self.NORMAL_BORDER_COLOR, self.HOVER_BORDER_COLOR, self._hover_progress
+            self.NORMAL_BORDER_COLOR, self.HOVER_BORDER_COLOR,
+            self._hover_progress if self.isEnabled() else 0.0,
         )
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.fillRect(self.rect(), self.BACKGROUND)
+        painter.fillRect(self.rect(), self.BACKGROUND if self.isEnabled() else QColor(theme_color("#f0f0f0")))
         border = _paint_pixel_border(self, painter, border_color, self._border_width)
         if border is None:
             border = 0.0
@@ -785,7 +786,6 @@ class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
 
 
 class SettingsColorButton(_HoverEvents, QPushButton):
-    _hover_when_disabled = True
     colorChanged = Signal(str)
     BORDER_WIDTH = SettingsComboBox.BORDER_WIDTH
 
@@ -832,6 +832,7 @@ class SettingsColorButton(_HoverEvents, QPushButton):
                 text-align: left; padding: 0px 9px; }
             QPushButton:hover { background: #f7f7f7; }
             QPushButton:pressed { background: #eeeeee; }
+            QPushButton:disabled { background: #f0f0f0; color: #8a8a8a; }
         """))
 
     def _choose_color(self):
@@ -850,7 +851,7 @@ class SettingsColorButton(_HoverEvents, QPushButton):
         border_color = _interpolate_color(
             SettingsComboBox.NORMAL_BORDER_COLOR,
             SettingsComboBox.HOVER_BORDER_COLOR,
-            self._hover_progress,
+            self._hover_progress if self.isEnabled() else 0.0,
         )
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -1174,11 +1175,13 @@ class _NumberSliderTrack(QSlider):
         right = float(groove.right() + 1)
         center = handle.center().x() + 0.5
         painter = QPainter(self)
-        painter.fillRect(QRectF(left, y, right - left, height), QColor(theme_color("#999999")))
+        enabled = self.isEnabled()
+        painter.fillRect(QRectF(left, y, right - left, height), QColor(theme_color("#999999" if enabled else "#cccccc")))
+        active_color = QColor(ACCENT) if enabled else QColor(theme_color("#aaaaaa"))
         if option.upsideDown:
-            painter.fillRect(QRectF(center, y, right - center, height), QColor(ACCENT))
+            painter.fillRect(QRectF(center, y, right - center, height), active_color)
         else:
-            painter.fillRect(QRectF(left, y, center - left, height), QColor(ACCENT))
+            painter.fillRect(QRectF(left, y, center - left, height), active_color)
         option.subControls = QStyle.SubControl.SC_SliderHandle
         style.drawComplexControl(QStyle.ComplexControl.CC_Slider, option, painter, self)
         painter.end()
@@ -1306,6 +1309,9 @@ class NumberSlider(QWidget):
             }}
             QSlider::handle:horizontal:pressed {{
                 background: #69C8D0;
+            }}
+            QSlider::handle:horizontal:disabled {{
+                background: #aaaaaa;
             }}
             """
         ))

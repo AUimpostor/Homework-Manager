@@ -1,13 +1,16 @@
 {
-  "note": "Enter an example note here",
+  "note": "在这里填写示例备注",
+  "study_time": "18:30",
+  "last_start": "",
+  "last_exit": "",
   "count": 1,
   "enabled": false,
   "card_name": "",
   "card_description": "",
   "card_enabled": true,
   "cards": [
-    {"id": "homework", "name": "Homework list", "description": "Show titles and additional details", "enabled": true},
-    {"id": "tasks", "name": "Tasks", "description": "Drag to reorder and toggle status", "enabled": false},
-    {"id": "plans", "name": "Study plans", "description": "Expand cards to view actions", "enabled": true}
+    {"id": "homework", "name": "作业清单", "description": "展开卡片查看可用操作", "enabled": true},
+    {"id": "tasks", "name": "待办事项", "description": "启用后可将名称和索引发送给 worker", "enabled": false},
+    {"id": "plans", "name": "学习计划", "description": "拖动卡片调整顺序", "enabled": true}
   ]
 }

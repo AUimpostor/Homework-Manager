@@ -128,19 +128,35 @@ ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": f"随 {APP_NAME} �
                "shutdown_items": f"随 {APP_NAME} 退出运行"}
 
 
-def component_tray_decision(directory, grants_path, package, item_id, group="tray_items"):
+def _read_tray_grants(grants_path):
     try:
-        raw = Path(grants_path).read_bytes()
-        if len(raw) > 256 * 1024:
-            return None
-        record = json.loads(raw.decode("utf-8-sig")).get(package.id, {})
-        decisions = record.get(group, {})
-        decision = decisions.get(item_id) if isinstance(decisions, dict) else None
-        if record.get("sha256") == component_fingerprint(directory, package) and type(decision) is bool:
-            return decision
+        with Path(grants_path).open("rb") as stream:
+            raw = stream.read(256 * 1024 + 1)
+        if len(raw) <= 256 * 1024:
+            grants = json.loads(raw.decode("utf-8-sig"))
+            if isinstance(grants, dict):
+                return grants
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _verified_decisions(directory, grants, package, group):
+    record = grants.get(package.id)
+    if not isinstance(record, dict) or not isinstance(record.get(group), dict):
+        return {}
+    try:
+        if record.get("sha256") == component_fingerprint(directory, package):
+            return record[group]
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    return None
+    return {}
+
+
+def component_tray_decision(directory, grants_path, package, item_id, group="tray_items"):
+    grants = _read_tray_grants(grants_path)
+    decision = _verified_decisions(directory, grants, package, group).get(item_id)
+    return decision if type(decision) is bool else None
 
 
 def log_lifecycle(root, package, group, item, result, elapsed_ms=0):
@@ -195,12 +211,18 @@ def lifecycle_actions(root, group, report=None):
 
 def available_tray_items(directory, state_path, grants_path):
     enabled = read_enabled_components(state_path)
+    if not enabled:
+        return []
+    grants = _read_tray_grants(grants_path)
+    if not grants:
+        return []
     result = []
     for package in discover_components(directory):
         if package.error or package.id not in enabled or not package.tray_items:
             continue
+        decisions = _verified_decisions(directory, grants, package, "tray_items")
         for item in package.tray_items:
-            if component_tray_decision(directory, grants_path, package, item['id']) is True:
+            if decisions.get(item['id']) is True:
                 result.append((f"component:{package.id}:{item['id']}", package, item))
     return result
 

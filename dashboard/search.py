@@ -265,6 +265,23 @@ class GlobalSearchController(QObject):
     def _text_changed(self, _text):
         self._update(self.sender())
 
+    def _search_index(self):
+        dashboard = self.dashboard
+        # Pages are loaded lazily and can acquire new rows after registration.
+        key = (id(dashboard._feature_search_entries), tuple(
+            (name, id(registration), id(page), len(getattr(page, "_search_items", ())))
+            for name, registration in dashboard._page_registry.items()
+            for page in (dashboard._page_instances.get(name),)
+        ))
+        if key != getattr(self, "_index_key", None):
+            self._index = [
+                (entry, entry["title"].casefold(),
+                 " ".join((entry["title"], entry["description"])).casefold())
+                for entry in dashboard._global_search_entries()
+            ]
+            self._index_key = key
+        return self._index
+
     def _update(self, source):
         if source not in self.sources:
             return
@@ -282,11 +299,7 @@ class GlobalSearchController(QObject):
             return
         terms = query.split()
         ranked = []
-        for order, entry in enumerate(self.dashboard._global_search_entries()):
-            title = entry["title"].casefold()
-            haystack = " ".join(
-                (entry["title"], entry["description"])
-            ).casefold()
+        for order, (entry, title, haystack) in enumerate(self._search_index()):
             if not all(term in haystack for term in terms):
                 continue
             target = entry["target"]

@@ -2,7 +2,7 @@
   "entries": [
     {
       "type": "title",
-      "label": "标题和科目",
+      "label": "科目标题",
       "children": [
         {
           "type": "item",
@@ -83,7 +83,7 @@
     },
     {
       "type": "title",
-      "label": "作业项目",
+      "label": "作业文字",
       "children": [
         {
           "type": "item",
@@ -131,7 +131,13 @@
           "key": "secondary_assignment_font_color",
           "control_type": "color",
           "label": "次要作业颜色"
-        },
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "项目标记",
+      "children": [
         {
           "type": "item",
           "key": "assignment_marker",
@@ -171,6 +177,18 @@
           "maximum": 150,
           "suffix": "%"
         }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "文字效果",
+      "children": [
+        {"type": "item", "key": "display_text_shadow_enabled", "control_type": "switch", "label": "文字阴影"},
+        {"type": "item", "key": "display_text_shadow_radius", "control_type": "slider", "label": "阴影范围", "minimum": 1, "maximum": 8, "suffix": " px"},
+        {"type": "item", "key": "display_text_shadow_strength", "control_type": "slider", "label": "阴影强度", "minimum": 0, "maximum": 100, "suffix": "%"},
+        {"type": "item", "key": "display_text_outline_enabled", "control_type": "switch", "label": "文字描边"},
+        {"type": "item", "key": "display_text_outline_color", "control_type": "color", "label": "描边颜色"},
+        {"type": "item", "key": "display_text_outline_radius", "control_type": "slider", "label": "描边范围", "minimum": 1, "maximum": 5, "suffix": " px"}
       ]
     }
   ]

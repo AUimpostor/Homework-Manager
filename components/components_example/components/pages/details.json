@@ -29,6 +29,15 @@
     },
     {
       "type": "item",
+      "control_type": "time",
+      "data_key": "study_time",
+      "label": "自习时间",
+      "note": "选择器提供 06:00 至 22:59 的时间，仅保存设置，不触发提醒",
+      "output": "hh:mm",
+      "ranges": {"hour": {"minimum": 6, "maximum": 22}}
+    },
+    {
+      "type": "item",
       "control_type": "switch",
       "data_key": "enabled",
       "label": "启用示例选项"

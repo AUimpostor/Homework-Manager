@@ -77,7 +77,7 @@ from runtime import (
     show_windows_notification,
     handle_export_location_notification,
 )
-from subscriptionService import load_settings, maybe_send_scheduled
+from subscriptionService import SETTINGS_NAME, load_push_schedule, maybe_send_scheduled
 from appIdentity import (
     APP_ID,
     is_app_registered,
@@ -182,10 +182,10 @@ def _schedule_key(now):
             now.second == 0 and now.microsecond == 0)
 
 
-def update_scheduled_visibility(now=None):
-    now = now or datetime.now()
+def _refresh_scheduled_visibility(now):
     assignments = load_assignment_data(ASSIGNMENT_FILE)
     changed = False
+    has_schedule = False
 
     for subject_work in assignments:
         if not isinstance(subject_work, dict):
@@ -196,6 +196,7 @@ def update_scheduled_visibility(now=None):
             for entry in subject_entries:
                 if not isinstance(entry, dict) or entry.get("schedule") is None:
                     continue
+                has_schedule = True
                 should_hide = not schedule_is_active(entry["schedule"], now)
                 if entry.get("hide") is not should_hide:
                     entry["hide"] = should_hide
@@ -204,7 +205,11 @@ def update_scheduled_visibility(now=None):
     if changed:
         save_assignment_data(ASSIGNMENT_FILE, assignments)
         notify_display_assignments_updated(assignments)
-    return changed
+    return changed, has_schedule
+
+
+def update_scheduled_visibility(now=None):
+    return _refresh_scheduled_visibility(now or datetime.now())[0]
 
 
 def log_schedule_failure(error):
@@ -835,17 +840,28 @@ _SCHEDULE_SERVICE_STOP = None
 
 def scheduled_push_enabled():
     try:
-        return builtin_enabled(load_config(CONFIG_FILE), "hwm_push") and bool(
-            load_settings(RESOURCE_DIR).get("schedule_enabled")
+        return (
+            builtin_enabled(load_config(CONFIG_FILE), "hwm_push")
+            and load_push_schedule(RESOURCE_DIR) is not None
         )
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return False
 
 
 def _scheduled_push_loop(stop_event):
+    path = DATA_DIR / SETTINGS_NAME
+    stamp = schedule = None
     while not stop_event.is_set():
         try:
-            sent = maybe_send_scheduled(RESOURCE_DIR)
+            now = datetime.now()
+            current = _file_stamp(path)
+            if current != stamp:
+                schedule = load_push_schedule(RESOURCE_DIR)
+                stamp = current
+            sent = None
+            if (schedule and now.weekday() in schedule[0]
+                    and (now.hour, now.minute, now.second) == schedule[1]):
+                sent = maybe_send_scheduled(RESOURCE_DIR, now)
             if (
                 isinstance(sent, dict)
                 and (sent.get("email") or sent.get("dingtalk"))
@@ -930,10 +946,11 @@ def main():
         pass
     reset_assignment_if_new_day()
     schedule_key = None
+    has_schedule = True
     try:
         now = datetime.now()
         initial_key = _schedule_key(now)
-        update_scheduled_visibility(now)
+        _, has_schedule = _refresh_scheduled_visibility(now)
         schedule_key = initial_key
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
         log_schedule_failure(error)
@@ -946,14 +963,15 @@ def main():
 
     def housekeeping_loop():
         last_key = schedule_key
+        scheduled = has_schedule
         last_storage_write = time.monotonic()
         last_schedule_error = None
         while True:
             try:
                 now = datetime.now()
                 key = _schedule_key(now)
-                if key != last_key:
-                    update_scheduled_visibility(now)
+                if last_key is None or key[0] != last_key[0] or (scheduled and key != last_key):
+                    _, scheduled = _refresh_scheduled_visibility(now)
                     last_key = key
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
                 if str(error) != last_schedule_error:

@@ -317,7 +317,7 @@ class DashboardAppPage(DashboardPage):
                 ("版本", package.version),
                 ("作者", package.author),
                 ("网站", package.website),
-                ("状态", "必要组件，始终启用" if package.required else status),
+                ("状态", "必要（始终启用）" if package.required else status),
                 ("期望的权限", "、".join(package.permissions) if package.permissions else "无"),
                 ("组件来源", "内置" if package.builtin else package.filename),
             ]

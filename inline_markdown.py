@@ -94,9 +94,9 @@ def inline_tooltip(text):
     return inline_html(text) or ("<span>" + escaped + "</span>" if escaped != text else text)
 
 
-def inline_layout(text, font):
-    """Shape the full line so formatted spans share its baseline and direction."""
-    from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout, QTextOption
+def formatted_text_layout(text, font):
+    """Prepare the text and spans before choosing a wrapping policy."""
+    from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout
 
     parts = list(inline_parts(text))
     layout = QTextLayout("".join(part for part, _ in parts), font)
@@ -121,6 +121,14 @@ def inline_layout(text, font):
             formats.append(entry)
         offset += length
     layout.setFormats(formats)
+    return layout
+
+
+def inline_layout(text, font):
+    """Shape the full line so formatted spans share its baseline and direction."""
+    from PySide6.QtGui import QTextOption
+
+    layout = formatted_text_layout(text, font)
     option = QTextOption()
     option.setWrapMode(QTextOption.WrapMode.NoWrap)
     layout.setTextOption(option)

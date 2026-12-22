@@ -1,25 +1,108 @@
 # 第三方组件包
 
-组件可以是 ZIP 文件，也可以是展开的文件夹，两者都放在应用目录下的 `components` 文件夹。组件包根目录使用 `pack.json`，定义内容放在 `components/` 下，脚本和附加文件放在根目录的 `scripts/` 或 `assets/` 下。文件夹组件不能包含符号链接。旧格式不再受支持。
+## 从示例开始
+
+1. 在仪表盘的组件管理页启用[组件开发示例](components/components_example/pack.json)，首次试用可以拒绝所有外部权限
+2. 从首页卡片进入「数据设置」，修改备注、选择自习时间并保存，再从示例首页打开浮窗，检查备注是否同步
+3. 在「卡片列表示例」中添加、拖动或删除卡片，重新打开页面检查顺序
+4. 若要试用自动运行，确保系统 PATH 中有可用的 Python 3 解释器 `python.exe`，在「组件详细信息 → 管理权限」中授权 `worker`、「记录应用启动时间」和「记录应用退出时间」，从托盘正常退出并重新启动应用，在「Worker 示例 → 查看最近记录」中核对时间
+
+## 目录和清单
+
+应用扫描 `components/` 下的 ZIP 文件和直接包含 `pack.json` 的一级子文件夹。两者使用同一套校验规则。以下路径均相对于包根目录，只有 `pack.json` 必需
+
+```text
+pack.json                    组件清单
+components/
+  data.json                  私有数据默认值
+  runtime.json               worker 启动配置
+  pages/home.json            页面
+  popups/example.json        仪表盘顶层浮窗
+  home_cards/0.json          仪表盘首页入口
+scripts/worker.py            脚本
+assets/example.txt           附加资源
+```
+
+- 打包时直接压缩包根目录中的内容，避免多套一层文件夹。同一 ID 只保留一份，ZIP 和开发文件夹并存会使两者都报重复错误
+- 文件和目录条目合计最多 256 个，包总大小最多 8 MiB，ZIP 压缩前后分别检查。包内路径使用 `/`，不得使用绝对路径、`..` 或符号链接
+- 定义文件使用 UTF-8 JSON，每份最多 256 KiB，不能有重复键。页面、浮窗和首页卡片目录只放 `.json` 文件，页面和浮窗各最多 16 个
+- 组件 ID、数据键和各组动作 ID 须匹配 `[a-z][a-z0-9_]{0,31}`，组件 ID 不能占用[内置注册表](built-in_component/registry.json)中的名称。页面和浮窗路径的每段须匹配 `[a-z][a-z0-9_]*`
 
 `pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
 
-## 随 Homework Manager 启动和退出运行
+## 页面、浮窗和首页卡片
 
-在 ZIP 或文件夹组件的 `pack.json` 中按需声明两个列表。每个列表最多 16 项，每项必须包含组内唯一的 `id`、显示名称 `name` 和普通的 `run` 动作，不支持 `default_enabled`。示例需要在包内提供两个脚本。
+页面和浮窗都包含 `title`、可选的 `description` 和 `entries`，版本号只写在清单中。地址由组件 ID、冒号和去掉扩展名的相对路径组成
+
+- `open_page` 可打开本组件页面、其他已启用组件的页面或内置页面，例如 `hwm:app/about`
+- `open_popup` 只能打开本组件浮窗，例如 `components_example:example/help` 对应 [popups/example/help.json](components/components_example/components/popups/example/help.json)。使用 `action: "close_popup"` 返回上一级或关闭浮窗
+- [首页卡片](components/components_example/components/home_cards/0.json)的 `page` 必须指向本组件页面，同一页面只能绑定一张首页卡片。省略 `title` 或 `description` 时沿用页面对应字段
+
+每个 `entries` 或 `children` 数组最多 64 项。第三方组件可使用以下条目
+
+| `type` | 字段和用途 |
+| --- | --- |
+| `title` | 顶层标题，必填 `label`，可选 `note` 和 `children` |
+| `text` | 正文写在 `text` 中 |
+| `item` | 输入控件，必填 `label`、`control_type`、`data_key`，可选 `note` |
+| `list` | [卡片列表](#卡片列表)，用 `schema` 描述记录与操作 |
+| `actions` | 顶层按钮组，`buttons` 包含 1 至 8 个[按钮](#按钮动作) |
+
+## 数据和输入控件
+
+[data.json](components/components_example/components/data.json) 最多声明 256 个键，默认值可以是字符串、有限数值、布尔值或列表。字符串默认值最多 8000 个 UTF-8 字节。保存结果位于 `data/custom/<组件ID>/state.json`，文件上限 256 KiB。已保存的值优先于默认值，新增键自动使用默认值
+
+每个输入控件都要绑定已声明的键，同一页面或浮窗中的输入控件不能重复绑定。同一个键可在不同页面和浮窗共用。用 `action: "save_data"` 保存当前表单，普通 `run` 动作读取已保存的数据
+
+| `control_type` | 默认值类型 | 配置 |
+| --- | --- | --- |
+| `text` | 字符串 | 单行文本，`max_length` 为 1 至 8000 个字符，默认 4000 |
+| `number` | 整数 | 数值滑块，必填整数 `minimum` 和 `maximum`，下限小于上限，默认值在范围内 |
+| `switch` | 布尔值 | 开关，使用 `true` 或 `false` |
+| `time` | 字符串 | 时间选择器，`output` 默认 `hh:mm`，`ranges` 限定各部分的可选范围 |
+
+例如在 `data.json` 中声明 `"study_time": "18:30"`，再把以下条目放进[数据设置页](components/components_example/components/pages/details.json)的 `entries`
 
 ```json
 {
-  "id": "sync_demo",
-  "name": "同步示例",
-  "permissions": ["powershell", "cmd", "admin"],
+  "type": "item",
+  "control_type": "time",
+  "data_key": "study_time",
+  "label": "自习时间",
+  "output": "hh:mm",
+  "ranges": {"hour": {"minimum": 6, "maximum": 22}}
+}
+```
+
+`output` 最多 100 个字符，至少包含一个格式符，每种最多出现一次，不能混入其他英文字母。日期时间可写成 `YYYY-MM-DD hh:mm:ss`。选择器允许手动输入，`ranges` 只限制选择器中的选项，脚本读取时间前应自行校验文本
+
+| 格式符 | `ranges` 键 | 默认范围 |
+| --- | --- | --- |
+| `YYYY` | `year` | 2020–2050，可扩展至 1–9999 |
+| `MM` | `month` | 1–12 |
+| `DD` | `day` | 1–31，按年月限制实际天数 |
+| `hh` | `hour` | 0–23 |
+| `mm` | `minute` | 0–59 |
+| `ss` | `second` | 0–59 |
+
+每项范围可单独设置整数 `minimum` 或 `maximum`，包含端点。一起使用月和日时，须保证每个可选年月都有可选日期
+
+## 随 Homework Manager 启动和退出运行
+
+在 `pack.json` 中按需声明两个列表。每个列表最多 16 项，每项必须包含组内唯一的 `id`、最多 80 个字符的显示名称 `name` 和普通的 `run` 动作，不支持 `default_enabled`。下面是示例清单的精简版，配合示例包中的 `data.json`、`runtime.json` 和 [worker.py](components/components_example/scripts/worker.py) 使用
+
+```json
+{
+  "id": "components_example",
+  "name": "组件开发示例",
+  "permissions": ["worker"],
   "startup_items": [
-    {"id": "prepare", "name": "准备同步目录",
-     "run": {"type": "powershell", "script": "scripts/prepare.ps1", "admin": true}}
+    {"id": "record_start", "name": "记录应用启动时间",
+     "run": {"type": "worker", "action": "record_start"}}
   ],
   "shutdown_items": [
-    {"id": "save", "name": "保存同步记录",
-     "run": {"type": "cmd", "script": "scripts/save.cmd"}}
+    {"id": "record_exit", "name": "记录应用退出时间",
+     "run": {"type": "worker", "action": "record_exit"}}
   ]
 }
 ```
@@ -55,7 +138,7 @@
 
 首次启用此类组件时，用户可分别授权每个托盘选项；拒绝不影响组件启用和其他权限。之后可在组件详细信息的“管理权限”中更改选择。托盘选项授权独立于其他权限，执行托盘动作时只检查该选项的授权；`run` 仍须在清单中声明对应权限。停用、删除组件或撤销对应授权后，托盘选项会移除。点击选项会打开或唤醒仪表盘，由仪表盘执行动作；仪表盘关闭时，组件运行的进程也会按正常流程结束。
 
-`components/data.json` 是数据键与默认值组成的对象，`components/pages/` 下的 JSON 页面包含 `title`、可选的 `description` 和 `entries`，不包含 `version`。`components/home_cards/` 下每个 JSON 文件定义一个首页卡片，使用 `page` 指定目标，可选 `title` 和 `description`。页面地址为 `组件ID:页面位置`，例如 `demo:settings/general` 对应 `components/pages/settings/general.json`，也可以使用 `hwm:app/about` 打开内置关于页面。
+## 卡片列表
 
 卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 可设为图标字符，也可设为 `{"field":"enabled","enabled":"启用图标","disabled":"禁用图标"}`，字段值为 `false` 时使用禁用图标。
 
@@ -66,8 +149,6 @@
 卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取。`selection: "first"` 默认选择第一条记录。
 
 `schema.on_select` 和 `schema.on_reorder` 可声明与普通按钮相同的动作，分别在选择变化和排序保存成功后调用；排序回调须同时启用 `reorder`。卡片按钮和这些回调的 `run.args` 除普通参数外，支持 `{"record":"字段名"}`、`{"event":"index"}` 和 `{"event":"order"}`，分别传入当前记录字段、索引和排序后的原索引数组（JSON 文本）。排序事件没有当前记录，选择和卡片按钮没有排序数组。参数作为独立参数传递，运行动作继续执行原有权限检查。worker 使用 `save_data` 写入后，已打开的组件列表会刷新，正在编辑的输入框保持当前内容。动态按钮示例见 `components/components_example/components/pages/cards.json`。
-
-`components/popups/` 放置顶层浮窗定义，格式与页面相同。按钮使用 `{"label":"打开","open_popup":"demo:settings/general"}` 打开本组件的 `components/popups/settings/general.json`。浮窗可以使用组件数据输入控件及 `save_data` 动作，`{"label":"关闭","action":"close_popup"}` 返回上一级浮窗或关闭当前浮窗。页面跳转使用 `open_page`，目标组件未启用时会显示提示。
 
 ## 权限
 
@@ -89,7 +170,7 @@
 
 ## 按钮动作
 
-页面的 `actions.buttons` 每个按钮只能声明一种动作
+页面和浮窗的 `actions.buttons` 中，每个按钮必填 `label`，并从 `open_page`、`open_popup`、`action` 和 `run` 中选择一个。`action` 支持 `save_data`、`close_popup` 和 `add_record`，`run` 的 `type` 必须在清单的 `permissions` 中声明
 
 按钮可使用 `"style": "primary"` 声明主题深蓝色的主要按钮，使用 `"style": "secondary"` 声明灰色的次要按钮；省略 `style` 时默认为次要按钮。页面和顶层浮窗均适用，例如：
 
@@ -102,32 +183,38 @@
 ```
 
 ```json
-{"label":"启动程序","run":{"type":"open_file","target":"C:/Windows/System32/notepad.exe","args":[{"data":"note"}]}}
+{"label":"打开示例文本","run":{"type":"open_file","target":"C:/Windows/System32/notepad.exe","args":[{"resource":"assets/example.txt"}]}}
 ```
 
 ```json
-{"label":"打开目录","run":{"type":"open_location","target":"C:/Example"}}
-{"label":"选中文件","run":{"type":"open_location","target":"C:/Example/report.txt","select":true}}
-{"label":"以管理员身份运行","run":{"type":"open_file","target":"C:/Example/tool.exe","admin":true}}
+[
+  {"label":"打开目录","run":{"type":"open_location","target":"C:/Windows/System32"}},
+  {"label":"选中文件","run":{"type":"open_location","target":"C:/Windows/System32/notepad.exe","select":true}},
+  {"label":"以管理员身份运行","run":{"type":"open_file","target":"C:/Windows/System32/notepad.exe","admin":true}}
+]
 ```
 
-`admin` 默认为 `false`，可用于应用程序、CMD 和 PowerShell 脚本动作。仅应用程序支持传入参数；CMD 和 PowerShell 必须使用各自的脚本动作，不能通过文件动作打开脚本或快捷方式。
+`admin` 默认为 `false`，可用于应用程序、CMD 和 PowerShell 脚本动作。在 `open_file` 中，仅 `.exe` 和 `.com` 支持传入参数或提权。CMD 和 PowerShell 必须使用各自的脚本动作，不能通过文件动作打开命令解释器、脚本或快捷方式。
 
 CMD 和 PowerShell 动作可选填 `success_message`，脚本以退出代码 0 正常结束后，仪表盘会用顶层浮窗显示该提示；脚本失败时不会显示完成提示。
 
-参数数组中的字符串按原样传入，`{"data":"键名"}` 会读取组件数据中的标量并作为一个独立参数传入。参数不会拼接成 shell 命令。
+`args` 最多包含 32 项，可用于应用程序、脚本、worker 启动配置和 worker 调用。参数不会拼接成 shell 命令
 
-CMD 和 PowerShell 只从组件 ZIP 的 `scripts/` 目录提取脚本运行。PowerShell 脚本参数按独立参数传入。CMD 的参数以 UTF-8 JSON 文件形式传递，脚本通过环境变量 `HWM_COMPONENT_ARGS_FILE` 读取该文件。两种脚本都能读取 `HWM_COMPONENT_ID` 与 `HWM_COMPONENT_DATA_DIR` 环境变量。
+- 字符串按原样传入，每项最多 2000 个字符
+- `{"data":"note"}` 读取已声明的标量数据并转为字符串，不能引用列表
+- `{"resource":"assets/example.txt"}` 将包内 `scripts/` 或 `assets/` 中的文件复制到临时目录，传入临时文件路径。只会复制指定的资源，脚本依赖的其他文件也须显式引用
+
+ZIP 和文件夹组件都只从包内 `scripts/` 目录提取对应的 `.cmd` 或 `.ps1` 脚本运行。两种脚本都能读取 `HWM_COMPONENT_ID`、`HWM_COMPONENT_DATA_DIR` 和 `HWM_COMPONENT_ARGS_FILE` 环境变量。最后一项指向存有 UTF-8 JSON 字符串数组的参数文件，[CMD 示例](components/components_example/scripts/example.cmd)从该文件读取参数，[PowerShell 示例](components/components_example/scripts/example.ps1)还可以直接接收独立参数。
 
 运行 PowerShell 脚本时仅对当前进程使用 `-ExecutionPolicy Bypass`，不修改系统执行策略；由组策略强制的限制仍可能阻止运行。
 
 ```json
-{"label":"运行脚本","run":{"type":"powershell","script":"scripts/report.ps1","args":[{"data":"note"}]}}
+{"label":"运行脚本","run":{"type":"powershell","script":"scripts/example.ps1","args":[{"resource":"assets/example.txt"}]}}
 ```
 
 ## 常驻 worker
 
-`components/runtime.json` 指定 worker 程序；程序可使用系统解释器，脚本资源通过参数引用，权限在 `pack.json` 中声明
+在 `pack.json` 中声明 `worker` 权限，在 [runtime.json](components/components_example/components/runtime.json) 中指定程序和启动参数。可以使用 Python 等解释器，不能使用 CMD 或 PowerShell。首次调用时启动进程，后续调用复用它
 
 ```json
 {
@@ -136,23 +223,28 @@ CMD 和 PowerShell 只从组件 ZIP 的 `scripts/` 目录提取脚本运行。Po
 }
 ```
 
-按钮调用 worker 时使用 `run.type = "worker"` 和 `run.action` 指定的动作名称。HWM 通过标准输入发送一行 JSON
+按钮通过 `run.type = "worker"` 和 `run.action` 指定动作。每次调用时，HWM 通过标准输入发送一行 JSON，`args` 是本次动作的参数，`data` 是当前组件数据。下例省略了其他数据键
 
 ```json
-{"type":"invoke","action":"refresh","args":[],"data":{"note":"示例"}}
+{"type":"invoke","action":"record_start","args":[],"data":{"last_start":""},"request_id":"start-1"}
 ```
 
-Worker 逐行向标准输出返回 JSON 对象，可用的消息类型如下
+示例 worker 先请求更新启动时间，再返回本次调用的回执
 
-```json
+```jsonl
+{"type":"save_data","values":{"last_start":"2026-12-22 08:30:00"}}
+{"type":"completed","request_id":"start-1","success":true}
+```
+
+其他可用消息见[示例页面](components/components_example/components/pages/worker.json)
+
+```jsonl
 {"type":"message","title":"完成","text":"任务已完成"}
-{"type":"save_data","values":{"note":"更新后的内容"}}
 {"type":"open_web","target":"https://example.com"}
-{"type":"page","id":"demo:home"}
-{"type":"completed","request_id":"原样返回本次调用的 request_id","success":true}
+{"type":"page","id":"components_example:details"}
 ```
 
-`save_data` 只写入该组件清单声明的数据键，`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。每行必须是 UTF-8 JSON，单行上限 64 KiB。
+`save_data` 只能更新 `components/data.json` 中声明的键，值类型须与默认值相符，未提交的键保持原值。`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。标准输出每行必须是 UTF-8 JSON，单行上限 64 KiB。每条消息后及时刷新输出，调试日志写到标准错误
 
 自动运行的 `invoke` 消息额外包含 `request_id`。完成数据写入后，worker 应逐次返回同一标识的 `completed`，失败时将 `success` 设为 `false`。退出动作没有回执时会等待至超时。后台没有连接仪表盘时，worker 可以保存组件数据，交互消息不会唤起界面。
 

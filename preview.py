@@ -18,6 +18,7 @@
 import json
 import sys
 import threading
+from bisect import bisect_right
 from datetime import datetime
 from pathlib import Path
 
@@ -124,19 +125,19 @@ class PreviewContent(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.update_height()
+        self._prepare_layout()
 
     def update_height(self):
-        self.render(None)
+        self._layout_key = None
+        self._prepare_layout()
         self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("white"))
-        self.render(painter)
-
-    def render(self, painter):
+    def _prepare_layout(self):
         owner = self.owner
+        key = (self.width(), owner.zoom_percent, self.devicePixelRatioF())
+        if key == getattr(self, "_layout_key", None):
+            return
+        self._layout_key = key
         config = owner.config
         zoom = owner.zoom_percent / 100
         base = max(1, int(config.get("assignment_font_size", 17)))
@@ -157,33 +158,54 @@ class PreviewContent(QWidget):
         right = config.get("assignment_alignment") != "靠左"
         columns = (marker_width, 0) if marker_config["assignment_marker_side"] == "left" else (0, marker_width)
         y = 4.0
+        items = []
+        header_metrics = QFontMetricsF(header)
         if not owner.sections:
-            if painter:
-                painter.setFont(fonts[0])
-                painter.drawText(4, int(y + QFontMetricsF(fonts[0]).ascent()), "（今天没有作业）" if owner.viewing_today else "（该档案没有作业）")
-            y += QFontMetricsF(fonts[0]).height()
-        for index, (name, assignments) in enumerate(owner.sections):
-            metrics = QFontMetricsF(header)
-            if painter:
-                painter.setFont(header)
-                x = 4 + width - metrics.horizontalAdvance(name) if right else 4
-                painter.drawText(int(x), int(y + metrics.ascent()), name)
+            message = "（今天没有作业）" if owner.viewing_today else "（该档案没有作业）"
+            metrics = QFontMetricsF(fonts[0])
+            items.append((y, 4, y + metrics.ascent(), fonts[0], message, None))
             y += metrics.height()
+        for index, (name, assignments) in enumerate(owner.sections):
+            x = 4 + width - header_metrics.horizontalAdvance(name) if right else 4
+            items.append((y, x, y + header_metrics.ascent(), header, name, None))
+            y += header_metrics.height()
             for number, assignment in numbered_assignments(assignments):
                 font = fonts[1 if assignment.get("secondary") else 0]
                 metrics = QFontMetricsF(font)
                 body_width = max(1, width - sum(columns))
-                rows, line_height = wrapped_assignment_lines(assignment["assignment"], font, body_width, right)
-                height = sum(count for _, count in rows) * line_height
-                if painter:
-                    painter.setPen(QColor("black"))
-                    draw_assignment_item(painter, 4 + width if right else 4, y + metrics.ascent(),
-                        assignment_text(assignment, config, number), font, right, width, columns,
-                        "#000000", 100)
-                y += height
+                prepared = wrapped_assignment_lines(assignment["assignment"], font, body_width, right)
+                items.append((y, 4 + width if right else 4, y + metrics.ascent(), font,
+                              assignment_text(assignment, config, number), prepared))
+                rows, line_height = prepared
+                y += sum(count for _, count in rows) * line_height
             if index < len(owner.sections) - 1:
                 y += QFontMetricsF(fonts[0]).height()
+        self._items = items
+        self._columns = columns
+        self._right = right
+        self._text_width = width
+        self._padding = max(QFontMetricsF(font).height() for font in (*fonts, header))
         self.setMinimumHeight(max(1, int(y + 4)))
+
+    def paintEvent(self, event):
+        self._prepare_layout()
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QColor("white"))
+        painter.setPen(QColor("black"))
+        top = event.rect().top() - self._padding
+        bottom = event.rect().bottom() + self._padding
+        first = max(0, bisect_right(self._items, top, key=lambda item: item[0]) - 1)
+        for index in range(first, len(self._items)):
+            y, x, baseline, font, text, prepared = self._items[index]
+            if y > bottom:
+                break
+            if prepared is None:
+                painter.setFont(font)
+                painter.drawText(int(x), int(baseline), text)
+            else:
+                draw_assignment_item(painter, x, baseline, text, font, self._right,
+                                     self._text_width, self._columns, "#000000", 100, prepared)
+        painter.end()
 
 
 class Assignmentpreview(QWidget):

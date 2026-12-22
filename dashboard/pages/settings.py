@@ -284,6 +284,23 @@ class DashboardSettingsPage(DashboardPage):
             if item.get("id") == "title_theme_parameters"
         )
         self._render_schema(page, entries)
+        effect_rows = {
+            item["key"]: item["row"] for entry in entries
+            for item in entry.get("children", ())
+            if item.get("key", "").startswith("display_text_")
+        }
+        for effect, keys in (
+            ("shadow", ("radius", "strength")),
+            ("outline", ("color", "radius")),
+        ):
+            control = self._controls[f"display_text_{effect}_enabled"]
+
+            def update_effect_visibility(_checked=None, *, control=control, effect=effect, keys=keys):
+                for key in keys:
+                    effect_rows[f"display_text_{effect}_{key}"].setEnabled(control.isChecked())
+
+            control.toggled.connect(update_effect_visibility)
+            update_effect_visibility()
         self._title_theme_params_link_spec = theme_params_link
         self._title_theme_params_link = theme_params_link["widget"]
         self._controls["title_theme"].currentIndexChanged.connect(
