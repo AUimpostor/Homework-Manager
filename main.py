@@ -86,7 +86,7 @@ from appIdentity import (
     registered_app_version,
     registered_uninstall_command,
 )
-from appInfo import APP_VERSION
+from appInfo import APP_NAME, APP_VERSION
 from assignment_schedule import schedule_is_active
 from dashboard.components.packages import available_tray_items, builtin_enabled, lifecycle_actions, log_lifecycle
 
@@ -115,7 +115,7 @@ WORKER_SESSION = uuid.uuid4().hex
 # 启动画面与仪表盘保持一致：底色、标题、图片落盘位置与缩放基准。
 SPLASH_BACKGROUND = "#315E7D"
 SPLASH_FOREGROUND = "#ffffff"
-SPLASH_TITLE = "Homework Manager"
+SPLASH_TITLE = APP_NAME
 SPLASH_IMAGE_FILE = Path(tempfile.gettempdir()) / "homework-manager-splash.png"
 REFERENCE_WIDTH = 1920
 REFERENCE_HEIGHT = 1080
@@ -489,7 +489,7 @@ def open_dashboard_window(page=None):
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             page = None
     if component_running("fluent_dashboard"):
-        activate_window("Homework Manager 仪表盘", raise_on_denied=True)
+        activate_window(f"{APP_NAME} 仪表盘", raise_on_denied=True)
         if page in ("assignment", "hwm:data/backup"):
             request_dashboard_page("archive" if page == "hwm:data/backup" else page)
         return
@@ -652,7 +652,7 @@ def show_school_class_prompt(force_show=False):
     outer.columnconfigure(1, weight=1)
     ttk.Label(
         outer,
-        text="欢迎使用 Homework Manager",
+        text=f"欢迎使用 {APP_NAME}",
         font=("Microsoft YaHei UI", 15, "bold"),
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
@@ -719,7 +719,7 @@ def resolve_registered_version_mismatch():
     root = tk.Tk()
     root.withdraw()
     set_window_icon(root, __file__)
-    root.title("Homework Manager 版本不一致")
+    root.title(f"{APP_NAME} 版本不一致")
     root.attributes("-topmost", True)
     root.resizable(False, False)
     configure_tk_scaling(root)
@@ -728,7 +728,7 @@ def resolve_registered_version_mismatch():
     outer.pack(fill="both", expand=True)
     ttk.Label(
         outer,
-        text=("此电脑已注册的 Homework Manager 版本与当前程序不同\n\n"
+        text=(f"此电脑已注册的 {APP_NAME} 版本与当前程序不同\n\n"
               "已注册版本：{}\n当前程序版本：{}\n\n"
               "请选择卸载之前的版本、覆写注册表数据或退出").format(
                   registered_version_label, APP_VERSION
@@ -1115,7 +1115,7 @@ def main():
         menu_stamp = None
         menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key]) for key, label in TRAY_MENU_ACTIONS])
         menu_signature = None
-    icon = pystray.Icon("HomeworkManager", create_tray_image(), "Homework Manager", menu)
+    icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
 
     def refresh_tray_menu():
         nonlocal menu_signature, menu_stamp

@@ -27,6 +27,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, 
 from PySide6.QtWidgets import QApplication, QWidget
 
 from inline_markdown import inline_layout as assignment_layout
+from appInfo import APP_NAME
 
 
 def wrapped_assignment_lines(text, font, width, right_aligned=False):
@@ -981,7 +982,7 @@ def main():
         assignment_channel = create_display_assignment_channel()
         config, sections, assignment_data = load_document()
         app = QApplication(sys.argv)
-        app.setApplicationName("Homework Manager")
+        app.setApplicationName(APP_NAME)
 
         window = AssignmentDisplay(config, sections, assignment_data)
         # 浮窗是 Qt.Tool 窗口，默认不触发“最后一个窗口关闭即退出”，

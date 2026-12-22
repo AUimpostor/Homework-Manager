@@ -16,12 +16,15 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import re
+from urllib.parse import urlsplit
+
+from appInfo import APP_URL
 
 
-PROJECT_URL = "https://github.com/AUimpostor/Homework-Manager"
+PROJECT_URL = APP_URL
 
 GITHUB_RELEASES_API_URL = (
-    "https://api.github.com/repos/AUimpostor/Homework-Manager/releases"
+    "https://api.github.com/repos/{}/releases".format(urlsplit(APP_URL).path.strip("/"))
 )
 
 PRERELEASE_NOTICE = (

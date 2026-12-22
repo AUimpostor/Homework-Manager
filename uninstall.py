@@ -221,8 +221,8 @@ def schedule_install_dir_removal(install_dir):
         "if (-not $removed) {{ Add-Type -AssemblyName System.Windows.Forms; "
         "[System.Windows.Forms.MessageBox]::Show("
         "'无法删除程序目录，请关闭相关程序后手动删除：' + $target, "
-        "'Homework Manager 卸载失败', 'OK', 'Error') | Out-Null }}"
-    ).format(os.getpid(), path, executable, launcher_id)
+        "'{4} 卸载失败', 'OK', 'Error') | Out-Null }}"
+    ).format(os.getpid(), path, executable, launcher_id, APP_NAME.replace("'", "''"))
     encoded_script = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     subprocess.Popen(
         [
@@ -244,14 +244,14 @@ def main():
         message = "未找到可确认的 PyInstaller 发布目录。要清理注册信息及 ./data/ 目录吗？"
     else:
         message = "选择“确定”，将删除以下项目及其中全部数据：\n\n{}\n\n并清理注册信息和开始菜单快捷方式。此操作不可撤销。".format(install_dir)
-    if not messagebox.askyesno("卸载 Homework Manager", message, parent=root):
+    if not messagebox.askyesno(f"卸载 {APP_NAME}", message, parent=root):
         root.destroy()
         return
     try:
         if not shutdown_application():
             messagebox.showerror(
                 "无法卸载",
-                "Homework Manager 仍在运行，请关闭程序及其窗口后重试",
+                f"{APP_NAME} 仍在运行，请关闭程序及其窗口后重试",
                 parent=root,
             )
             root.destroy()

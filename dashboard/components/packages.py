@@ -35,6 +35,8 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
+from appInfo import APP_NAME
+
 
 _ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ROUTE = re.compile(r"[a-z][a-z0-9_]{0,31}:[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)*")
@@ -122,8 +124,8 @@ def component_fingerprint(directory, package):
     return digest.hexdigest()
 
 
-ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": "随 Homework Manager 启动运行",
-               "shutdown_items": "随 Homework Manager 退出运行"}
+ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": f"随 {APP_NAME} 启动运行",
+               "shutdown_items": f"随 {APP_NAME} 退出运行"}
 
 
 def component_tray_decision(directory, grants_path, package, item_id, group="tray_items"):

@@ -27,7 +27,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from appInfo import APP_VERSION
+from appInfo import APP_NAME, APP_VERSION
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
@@ -74,7 +74,7 @@ class DashboardAppPage(DashboardPage):
         },
         {
             "display_name": "组件",
-            "content": "管理 Homework Manager 组件",
+            "content": f"管理 {APP_NAME} 组件",
             "glyph": "\uE74C",
             "id": "components",
             "builder": "_build_components_category",
@@ -723,7 +723,7 @@ class DashboardAppPage(DashboardPage):
         request = urllib.request.Request(
             GITHUB_RELEASES_API_URL,
             headers={
-                "User-Agent": "Homework-Manager/{}".format(APP_VERSION),
+                "User-Agent": "{}/{}".format(APP_NAME.replace(" ", "-"), APP_VERSION),
                 "Accept": "application/vnd.github+json",
             },
         )

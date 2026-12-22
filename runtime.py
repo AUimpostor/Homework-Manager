@@ -30,6 +30,8 @@ from ctypes import wintypes
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from appInfo import APP_NAME
+
 
 class ComponentDirectoryWatch:
     """Poll a recursive Windows change notification without walking the tree."""
@@ -695,9 +697,9 @@ def show_archive_notice(restart_required=False):
     try:
         from winotify import Notification
         from appIdentity import APP_ID, notification_action_url
-        message = "每次保存设置时，Homework Manager 都会备份一份自动档案\n如果你误更改了某些设置，可在仪表盘:\\数据\\档案回滚你的设置"
+        message = f"每次保存设置时，{APP_NAME} 都会备份一份自动档案\n如果你误更改了某些设置，可在仪表盘:\\数据\\档案回滚你的设置"
         if restart_required:
-            message = "你刚刚修改了一些需要重启程序才能生效的设置\n\n另外，每次保存设置时，Homework Manager 都会备份一份自动档案，你可以按需恢复"
+            message = f"你刚刚修改了一些需要重启程序才能生效的设置\n\n另外，每次保存设置时，{APP_NAME} 都会备份一份自动档案，你可以按需恢复"
         notice = Notification(app_id=APP_ID, title="现在重启程序吗？" if restart_required else "恢复旧档案", msg=message, duration="long")
         notice.add_actions("转到档案", notification_action_url("archive-open"))
         if restart_required:
