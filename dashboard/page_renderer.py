@@ -224,7 +224,16 @@ def build_page_content(
         apply_scale = getattr(checkbox, "apply_scale", None)
         if callable(apply_scale):
             apply_scale(scale)
-        layout.addWidget(checkbox)
+        if spec.get("link"):
+            row = QHBoxLayout()
+            row.setSpacing(round(12 * scale))
+            row.addWidget(checkbox)
+            link = add_link(row, spec["link"])
+            link.setWordWrap(True)
+            row.setStretch(1, 1)
+            layout.addLayout(row)
+        else:
+            layout.addWidget(checkbox)
         spec["widget"] = checkbox
         components.register(spec, checkbox)
         return checkbox

@@ -737,21 +737,27 @@ def create_manual_backup(application_dir, backup_type, name):
     return backup
 
 
-def copy_archive_file(source, destination, validate=None):
+@contextmanager
+def _archive_target(destination, validate=None):
     destination = Path(destination)
     temporary = destination.with_name(f".{uuid.uuid4().hex}.tmp")
     created = False
     try:
         with temporary.open("xb") as target:
             created = True
-            with Path(source).open("rb") as original:
-                shutil.copyfileobj(original, target)
+            yield target
         if validate is not None:
             validate(temporary)
         temporary.replace(destination)
     finally:
         if created:
             temporary.unlink(missing_ok=True)
+
+
+def copy_archive_file(source, destination, validate=None):
+    with _archive_target(destination, validate) as target:
+        with Path(source).open("rb") as original:
+            shutil.copyfileobj(original, target)
 
 
 def _custom_archive_members(archive):
@@ -786,12 +792,47 @@ def _custom_archive_members(archive):
     return list(members.values())
 
 
+def _custom_archive_groups(archive):
+    groups = {}
+    for member in _custom_archive_members(archive):
+        parts = PurePosixPath(member.name).parts
+        if not parts:
+            continue
+        directory = parts[0] if len(parts) > 1 or member.isdir() else "."
+        groups.setdefault(directory, []).append(member)
+    archive.fileobj.seek(archive.offset)
+    if archive.fileobj.read(1024) != bytes(1024):
+        raise ValueError("TAR 不完整或结束标记无效")
+    return groups
+
+
 def validate_custom_archive(path):
+    """Return top-level directories, using '.' for loose files at the root."""
     with tarfile.open(path, "r:") as archive:
-        _custom_archive_members(archive)
-        archive.fileobj.seek(archive.offset)
-        if archive.fileobj.read(1024) != bytes(1024):
-            raise ValueError("TAR 不完整或结束标记无效")
+        return sorted(_custom_archive_groups(archive), key=str.casefold)
+
+
+def copy_custom_archive(source, destination, directories):
+    selected = set(directories)
+    if not selected:
+        raise ValueError("请至少选择一个数据目录")
+    if Path(destination).exists() and Path(source).samefile(destination):
+        raise ValueError("请选择与原档案不同的保存位置")
+    with _archive_target(destination, validate_custom_archive) as target:
+        with tarfile.open(source, "r:") as archive:
+            groups = _custom_archive_groups(archive)
+            if selected - groups.keys():
+                raise ValueError("档案中的数据目录已变化，请重新选择")
+            with tarfile.open(fileobj=target, mode="w") as output:
+                for directory, members in groups.items():
+                    if directory not in selected:
+                        continue
+                    for member in members:
+                        if member.isdir():
+                            output.addfile(member)
+                        else:
+                            with archive.extractfile(member) as content:
+                                output.addfile(member, content)
 
 
 def restore_custom_backup(application_dir, path):

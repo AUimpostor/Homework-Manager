@@ -29,6 +29,7 @@ from config import (
     backup_display_name,
     backup_modified_time,
     copy_archive_file,
+    copy_custom_archive,
     create_config_backup,
     create_manual_backup,
     data_directory,
@@ -138,9 +139,14 @@ class DashboardDataPage(DashboardPage):
         return page
 
     def _export_backup(self, record, index):
-        if self._backup_type != "assignment":
-            export_type = "tar" if self._backup_type == "custom" else "json"
-            self._export_backup_file(record, export_type)
+        if self._backup_type == "custom":
+            self._choose_custom_directories(
+                Path(record["path"]), "导出",
+                lambda selected: self._export_backup_file(record, "tar", selected),
+            )
+            return
+        if self._backup_type == "config":
+            self._export_backup_file(record, "json")
             return
         self.dashboard.show_top_level_popup(
             "导出作业",
@@ -151,7 +157,58 @@ class DashboardDataPage(DashboardPage):
             }),
         )
 
-    def _export_backup_file(self, record, export_type):
+    def _show_data_component(self, directory):
+        dashboard = self.dashboard
+        package = dashboard._builtin_packages.get(directory)
+        if package is None:
+            packages, _, _ = dashboard.scan_component_packages()
+            package = next((item for item in packages if item.id == directory), None)
+        if package is None:
+            dashboard.show_message_popup(
+                "组件详细信息", "未找到此目录对应的已安装组件，仍可选择该目录",
+            )
+            return
+        dashboard._ensure_page("app", "components")._show_component_details(package)
+
+    def _choose_custom_directories(self, source, operation, callback):
+        try:
+            directories = validate_custom_archive(source)
+        except (OSError, ValueError, tarfile.TarError, NotImplementedError) as error:
+            self.dashboard.show_message_popup(f"{operation}档案失败", str(error))
+            return
+        if not directories:
+            self.dashboard.show_message_popup("自定义数据", f"档案中没有可{operation}的数据")
+            return
+
+        entries = [{"type": "text", "text": f"选择要{operation}的数据目录"}]
+        controls = {}
+        for directory in directories:
+            label = "根目录下的文件" if directory == "." else directory
+            control = SettingsSwitch(label, show_state_text=False)
+            control.setChecked(True)
+            controls[directory] = control
+            entry = {"type": "checkbox", "control": control}
+            if directory != ".":
+                entry["link"] = {
+                    "label": "查看数据所属组件的详细信息",
+                    "action": lambda name=directory: self._show_data_component(name),
+                }
+            entries.append(entry)
+
+        def confirm():
+            selected = [name for name, control in controls.items() if control.isChecked()]
+            if not selected:
+                self.dashboard.show_message_popup("未选择数据", "请至少选择一个数据目录")
+                return
+            callback(selected)
+
+        entries.append({"type": "actions", "buttons": [
+            {"label": "取消", "callback": self.dashboard.close_popup_page},
+            {"label": operation, "callback": confirm, "color": ACCENT},
+        ]})
+        self.dashboard.show_top_level_popup(f"{operation}自定义数据", entries=entries)
+
+    def _export_backup_file(self, record, export_type, directories=None):
         source = Path(record["path"])
         suffix, file_filter = {
             "json": (".json", "JSON 文件 (*.json)"),
@@ -170,12 +227,14 @@ class DashboardDataPage(DashboardPage):
                 raw = _read_archive_json(source)
                 backup_date = datetime.fromtimestamp(source.stat().st_mtime).date()
                 export_uaf_pdf(raw, Path(path), backup_date)
+            elif export_type == "tar":
+                copy_custom_archive(source, path, directories)
             else:
                 copy_archive_file(source, path)
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, tarfile.TarError, NotImplementedError) as error:
             self.dashboard.show_message_popup("导出失败", str(error))
             return
-        if self._backup_type == "assignment":
+        if self._backup_type != "config":
             self.dashboard.close_popup_page()
         show_export_completed_notification(Path(path))
 
@@ -223,15 +282,15 @@ class DashboardDataPage(DashboardPage):
             )
 
         format_note = {
-            "assignment": "支持作业 JSON 和 UAF PDF",
-            "config": "支持原始配置 JSON",
-            "custom": "支持自定义数据 TAR",
+            "assignment": "Homework Manager 作业原始 JSON 或 UAF PDF",
+            "config": "Homework Manager 配置 JSON",
+            "custom": "Homework Manager 自定义数据 TAR",
         }[backup_type]
         entries = _load_dashboard_entries("popup/data/create.json", {
             "name": name_control,
             "commit": commit,
             "accent": ACCENT,
-            "import_note": format_note + "，校验通过后加入档案列表",
+            "import_note": format_note,
             "import_archive": lambda: self._import_archive(backup_type, name_control.text()),
             "close": self.dashboard.close_popup_page,
         })
@@ -242,11 +301,11 @@ class DashboardDataPage(DashboardPage):
     def _import_archive(self, backup_type, name):
         file_filter, extensions = {
             "assignment": (
-                "作业档案 (*.pdf *.json *.json.bak);;UAF PDF (*.pdf);;作业 JSON (*.json *.json.bak)",
+                "作业档案 (*.pdf *.json *.json.bak);;UAF PDF (*.pdf);;Homework Manager 作业原始 JSON (*.json *.json.bak)",
                 (".pdf", ".json", ".json.bak"),
             ),
-            "config": ("配置 JSON (*.json *.json.bak)", (".json", ".json.bak")),
-            "custom": ("自定义数据 TAR (*.tar)", (".tar",)),
+            "config": ("Homework Manager 配置 JSON (*.json *.json.bak)", (".json", ".json.bak")),
+            "custom": ("Homework Manager 自定义数据 TAR (*.tar)", (".tar",)),
         }[backup_type]
         path, _ = QFileDialog.getOpenFileName(
             self.dashboard, f"导入{dict(self.BACKUP_TYPES)[backup_type]}档案", "", file_filter,
@@ -254,29 +313,46 @@ class DashboardDataPage(DashboardPage):
         if not path:
             return
         source = Path(path)
+        filename = source.name.lower()
+        if not filename.endswith(extensions):
+            self.dashboard.show_message_popup(
+                "导入档案失败", "此档案类别支持的扩展名为 " + "、".join(extensions),
+            )
+            return
+        stem = source.name[:-len(".json.bak")] if filename.endswith(".json.bak") else source.stem
+        name = name.strip() or f"导入 {stem}"
+        if backup_type == "custom":
+            self._choose_custom_directories(
+                source, "导入",
+                lambda selected: self._import_archive_file(source, backup_type, name, selected),
+            )
+            return
+        self._import_archive_file(source, backup_type, name)
+
+    def _import_archive_file(self, source, backup_type, name, directories=None):
         watermark_found = True
         try:
-            filename = source.name.lower()
-            if not filename.endswith(extensions):
-                raise ValueError("此档案类别支持的扩展名为 " + "、".join(extensions))
-            stem = source.name[:-len(".json.bak")] if filename.endswith(".json.bak") else source.stem
             destination = next_backup_path(
                 backup_directory(APPLICATION_DIR, backup_type),
-                BACKUP_EXTENSIONS[backup_type], name=name.strip() or f"导入 {stem}",
+                BACKUP_EXTENSIONS[backup_type], name=name,
             )
-            if backup_type == "assignment":
-                if filename.endswith(".pdf"):
+            if backup_type == "custom":
+                copy_custom_archive(source, destination, directories)
+            elif backup_type == "assignment":
+                if source.suffix.lower() == ".pdf":
                     archive, watermark_found = _read_uaf_archive(source)
                 else:
                     archive = _read_json_archive(source)
                 save_assignment_data(destination, archive)
             else:
-                validate = validate_custom_archive if backup_type == "custom" else _validate_config_archive
-                copy_archive_file(source, destination, validate=validate)
+                copy_archive_file(source, destination, validate=_validate_config_archive)
         except (OSError, ValueError, TypeError, RecursionError, NotImplementedError, tarfile.TarError) as error:
             self.dashboard.show_message_popup("导入档案失败", str(error))
             return
-        self.dashboard.close_popup_page()
+        if backup_type == "custom":
+            self.dashboard._popup_layer.close_popup()
+        else:
+            self.dashboard.close_popup_page()
         self._refresh_backups()
         if not watermark_found:
             self.dashboard.show_message_popup(
