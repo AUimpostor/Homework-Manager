@@ -15,8 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -69,39 +69,21 @@ class SearchLineEdit(MarkdownLineEdit):
         if border is None:
             painter.end()
             return
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self._draw_magnifier(painter, border)
+        self._draw_search_icon(painter, border)
         painter.end()
 
-    def _draw_magnifier(self, painter, border):
+    def _draw_search_icon(self, painter, border):
         height = self.height()
-        diameter = max(7.0, height * 0.24)
-        handle = diameter * 0.9
+        size = max(12, round(height * 0.48))
         margin = max(4.0, height * 0.19)
-        center_x = self.width() - border - margin - handle * 0.4 - diameter / 2
-        center_y = height / 2 - handle * 0.3
-        pen = QPen(QColor(theme_color("#6e6a72")))
+        rect = QRect(round(self.width() - border - margin - size),
+                     round((height - size) / 2), size, size)
+        icon = _font_glyph_icon("\uE721", "#6e6a72", size)
+        painter.save()
         if not self.hasFocus():
-            color = pen.color()
-            color.setAlpha(150)
-            pen.setColor(color)
-        pen.setWidthF(max(0.8, height * 0.035))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(
-            QRectF(
-                center_x - diameter / 2,
-                center_y - diameter / 2,
-                diameter,
-                diameter,
-            )
-        )
-        diagonal = 0.70710678
-        offset = diameter / 2 * diagonal
-        start = QPointF(center_x - offset, center_y + offset)
-        end = QPointF(start.x() - handle * diagonal, start.y() + handle * diagonal)
-        painter.drawLine(start, end)
+            painter.setOpacity(150 / 255)
+        icon.paint(painter, rect)
+        painter.restore()
 
 
 class GlobalSearchPopup(QListWidget):

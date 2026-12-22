@@ -20,7 +20,7 @@ import time
 
 from shiboken6 import isValid
 from PySide6.QtCore import QEasingCurve, QEvent, QLineF, QPropertyAnimation, QRect, QSize, QTimer, QVariantAnimation, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsOpacityEffect,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
+from dashboard.widgets.painting import GlyphLabel
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.constants import ACCENT
@@ -749,30 +750,21 @@ class DashboardSchemaList(QWidget):
         icon_host.setObjectName("dashboardSchemaListIconHost")
         icon_host.setFixedSize(size, size)
         if isinstance(icon_spec, dict) and icon_spec.get("overlay"):
-            base = MarkdownLabel(glyph, icon_host)
+            base = GlyphLabel(glyph, icon_host)
             base.setObjectName("dashboardSchemaListIcon")
-            base.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            base.glyph_pixels = size * 0.55
             base.setGeometry(0, 0, size, size)
-            base_font = QFont("Segoe MDL2 Assets")
-            base_font.setPixelSize(max(1, round(size * 0.55)))
-            base.setFont(base_font)
-            overlay = MarkdownLabel(str(icon_spec["overlay"]), icon_host)
+            overlay = GlyphLabel(str(icon_spec["overlay"]), icon_host)
             overlay.setObjectName("dashboardSchemaListIconOverlay")
-            overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            overlay.glyph_pixels = size * 0.32
             overlay_offset = size // 2
             overlay_size = size - overlay_offset
             overlay.setGeometry(overlay_offset, overlay_offset, overlay_size, overlay_size)
-            overlay_font = QFont("Segoe MDL2 Assets")
-            overlay_font.setPixelSize(max(1, round(size * 0.32)))
-            overlay.setFont(overlay_font)
         else:
-            label = MarkdownLabel(glyph, icon_host)
+            label = GlyphLabel(glyph, icon_host)
             label.setObjectName("dashboardSchemaListIcon")
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.glyph_pixels = size * 0.55
             label.setGeometry(0, 0, size, size)
-            font = QFont("Segoe MDL2 Assets")
-            font.setPixelSize(max(1, round(size * 0.55)))
-            label.setFont(font)
         return icon_host
 
     def _make_actions(self, host, index):

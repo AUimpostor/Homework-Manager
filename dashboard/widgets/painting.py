@@ -15,9 +15,11 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QApplication
+from functools import lru_cache
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QIconEngine, QPainter, QPainterPath, QPalette, QPixmap
+from PySide6.QtWidgets import QApplication, QLabel, QStyleOption
 from dashboard.theme import ACCENT, DARK_MODE, theme_color
 
 
@@ -30,27 +32,78 @@ def _standard_button_color():
     return theme_color(application.palette().color(QPalette.ColorRole.Button).name())
 
 
-def _font_glyph_icon(glyph, color, size):
-    """用 MDL2 字体单独绘制图标，避免与界面文字共用字体"""
-    size = max(1, round(size))
-    device_pixel_ratio = 2
-    pixmap = QPixmap(size * device_pixel_ratio, size * device_pixel_ratio)
-    pixmap.setDevicePixelRatio(device_pixel_ratio)
-    pixmap.fill(Qt.GlobalColor.transparent)
-
+@lru_cache(maxsize=256)
+def _glyph_path(glyph):
+    # 在统一字号下提取轮廓，避免小字号的字体微调改变图标比例
     font = QFont("Segoe MDL2 Assets")
-    font.setPixelSize(max(1, round(size * 0.85)))
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    painter.setFont(font)
-    painter.setPen(QColor(color if str(color).lower() == ACCENT.lower() else theme_color(color)))
-    painter.drawText(
-        QRectF(0, 0, size, size),
-        Qt.AlignmentFlag.AlignCenter,
-        glyph,
-    )
-    painter.end()
-    return QIcon(pixmap)
+    font.setPixelSize(256)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    path = QPainterPath()
+    path.addText(QPointF(), font, glyph)
+    return path
+
+
+def _paint_glyph(painter, rect, glyph, color, pixels):
+    path = _glyph_path(glyph)
+    bounds = path.boundingRect()
+    if bounds.isEmpty():
+        return
+    scale = min(pixels / 256, rect.width() / bounds.width(), rect.height() / bounds.height())
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(QRectF(rect).center())
+    painter.scale(scale, scale)
+    painter.translate(-bounds.center())
+    painter.fillPath(path, color)
+    painter.restore()
+
+
+class GlyphLabel(QLabel):
+    def __init__(self, glyph, parent=None):
+        super().__init__(glyph, parent)
+        self.glyph_pixels = 16
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            _paint_glyph(painter, self.rect(), self.text(), self.palette().windowText(),
+                         self.glyph_pixels)
+
+
+class _GlyphIconEngine(QIconEngine):
+    def __init__(self, glyph, color, size):
+        super().__init__()
+        self.glyph = glyph
+        self.color = color
+        self.size = size
+
+    def clone(self):
+        return _GlyphIconEngine(self.glyph, self.color, self.size)
+
+    def availableSizes(self, mode, state):
+        return [QSize(self.size, self.size)]
+
+    def paint(self, painter, rect, mode, state):
+        _paint_glyph(painter, rect, self.glyph, self.color, min(rect.width(), rect.height()) * 0.85)
+
+    def pixmap(self, size, mode, state):
+        pixmap = QPixmap(size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        with QPainter(pixmap) as painter:
+            self.paint(painter, pixmap.rect(), mode, state)
+        if mode == QIcon.Mode.Disabled:
+            return QApplication.style().generatedIconPixmap(mode, pixmap, QStyleOption())
+        return pixmap
+
+    def scaledPixmap(self, size, mode, state, scale):
+        pixmap = self.pixmap(size * scale, mode, state)
+        pixmap.setDevicePixelRatio(scale)
+        return pixmap
+
+
+def _font_glyph_icon(glyph, color, size):
+    color = color if str(color).lower() == ACCENT.lower() else theme_color(color)
+    return QIcon(_GlyphIconEngine(glyph, QColor(color), max(1, round(size))))
 
 
 def _paint_pixel_border(

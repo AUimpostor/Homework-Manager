@@ -16,9 +16,9 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout
 
+from dashboard.widgets.painting import GlyphLabel
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.window_effects import PressScaleController
 
@@ -36,9 +36,8 @@ class FeatureCard(QPushButton):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
 
-        self._icon = MarkdownLabel(glyph)
+        self._icon = GlyphLabel(glyph)
         self._icon.setObjectName("featureIcon")
-        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._icon.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
@@ -77,8 +76,6 @@ class FeatureCard(QPushButton):
 
         icon_size = max(21, round(42 * scale))
         self._icon.setFixedSize(icon_size, icon_size)
-        icon_font = QFont("Segoe MDL2 Assets")
-        icon_font.setPointSizeF(max(10.0, 21.5 * scale))
-        self._icon.setFont(icon_font)
+        self._icon.glyph_pixels = icon_size * 0.68
 
         self._text_layout.setSpacing(max(1, round(4 * scale)))
