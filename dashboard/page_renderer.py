@@ -208,6 +208,8 @@ def build_page_content(
         label = MarkdownLabel(str(spec.get("text", "")))
         label.setObjectName("settingsPageDescription")
         label.setWordWrap(True)
+        if spec.get("selectable"):
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vertical.addWidget(label)
         for link_spec in spec.get("links", []):
             add_link(vertical, link_spec)

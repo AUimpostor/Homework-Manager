@@ -829,12 +829,11 @@ class DashboardAppPage(DashboardPage):
         layout.addWidget(label)
 
     def _show_release_notes(self, version, body):
-        notes = MarkdownLabel(body or "该版本没有提供更新日志")
-        notes.setObjectName("settingsPageDescription")
-        notes.setWordWrap(True)
-        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.dashboard.show_top_level_popup(
-            "更新日志", description=version, custom_content=notes
+            "更新日志", description=version, entries=[{
+                "type": "text", "text": body or "该版本没有提供更新日志",
+                "selectable": True,
+            }],
         )
 
     def _render_release(self, host, release, prerelease):

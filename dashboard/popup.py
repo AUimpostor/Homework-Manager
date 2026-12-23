@@ -374,13 +374,23 @@ class DashboardPopupLayer(QWidget):
             custom_content.setParent(content)
             content_layout.addWidget(custom_content)
         else:
-            build_page_content(content_layout, entries or (), self)
+            body_entries = [entry for entry in entries if not entry.get("footer")]
+            build_page_content(content_layout, body_entries, self)
         content_layout.addStretch(1)
         scroll.setWidget(content)
         enable_auto_hide_scrollbars(scroll)
         enable_touch_scrolling(scroll)
         layout.addWidget(scroll, 1)
         footer = getattr(custom_content, "popup_footer", None)
+        footer_entries = [entry for entry in entries if entry.get("footer")]
+        if footer_entries:
+            footer = QWidget(wrapper)
+            footer_layout = QVBoxLayout(footer)
+            footer_layout.setContentsMargins(
+                round(24 * self._scale), round(4 * self._scale),
+                round(30 * self._scale), round(16 * self._scale),
+            )
+            build_page_content(footer_layout, footer_entries, self)
         if footer is not None:
             footer.setParent(wrapper)
             layout.addWidget(footer)

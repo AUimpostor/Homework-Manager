@@ -326,6 +326,7 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
         self.view().setFrameShape(QFrame.Shape.NoFrame)
         self._border_width = self.BORDER_WIDTH
         self._init_hover()
+        self._popup_open = False
         self._popup_animation = None
         self._text_padding = 10
         self._arrow_width = 26
@@ -393,7 +394,16 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
         ))
         self.update()
 
+    def _animate_hover(self, hovered):
+        hovered = hovered or self._popup_open
+        if (self._hover_animation.state() == QPropertyAnimation.State.Running
+                and self._hover_animation.endValue() == (1.0 if hovered else 0.0)):
+            return
+        super()._animate_hover(hovered)
+
     def showPopup(self):
+        self._popup_open = True
+        self._animate_hover(True)
         popup = self.view().window()
         if popup is not self.window() and isinstance(popup, QFrame):
             popup.setFrameShape(QFrame.Shape.NoFrame)
@@ -456,6 +466,8 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
 
     def hidePopup(self):
         super().hidePopup()
+        self._popup_open = False
+        self._animate_hover(self.underMouse())
         self._restore_popup_scrollbar()
 
     def paintEvent(self, event):

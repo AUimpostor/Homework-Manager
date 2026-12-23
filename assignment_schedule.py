@@ -57,6 +57,9 @@ def normalize_schedule(schedule):
         raise ValueError("计划必须是对象")
 
     schedule_type = schedule.get("type")
+    if schedule_type == "always":
+        return {"type": "always"}
+
     if schedule_type == "weekly":
         weekdays = schedule.get("weekdays")
         if (
@@ -96,6 +99,8 @@ def normalize_schedule(schedule):
         )
         if start is not None and end is not None and end < start:
             raise ValueError("结束日期时间不能早于开始日期时间")
+        if start is None and end is None:
+            return {"type": "always"}
         normalized = {"type": "date_time"}
         if start is not None:
             normalized["start"] = start.isoformat(timespec="minutes")
@@ -108,7 +113,7 @@ def normalize_schedule(schedule):
 
 def schedule_is_active(schedule, now=None):
     normalized = normalize_schedule(schedule)
-    if normalized is None:
+    if normalized is None or normalized["type"] == "always":
         return True
     now = now or datetime.now()
 
