@@ -22,7 +22,6 @@ import ntpath
 import re
 import shutil
 import sys
-import tarfile
 import threading
 import uuid
 from contextlib import contextmanager
@@ -521,10 +520,17 @@ def save_assignment_data(assignment_file, data):
         normalized = dict(data)
     else:
         raise ValueError("作业数据必须是 JSON 对象")
-    with temporary.open("w", encoding="utf-8") as target:
-        json.dump(normalized, target, ensure_ascii=False, indent=4)
-        target.write("\n")
-    temporary.replace(path)
+    snapshot = json.dumps(normalized, ensure_ascii=False, indent=4)
+    try:
+        with temporary.open("w", encoding="utf-8") as target:
+            target.write(snapshot)
+            target.write("\n")
+        identity = temporary.stat()
+        temporary.replace(path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return snapshot, identity
 
 
 STATS_FILENAME = "stats.json"
@@ -719,6 +725,13 @@ def custom_directory_hash(application_dir):
     return hasher.hexdigest()
 
 
+def _open_custom_archive(*args, **kwargs):
+    # 常驻进程仅在实际读写自定义档案时加载 tarfile
+    import tarfile
+
+    return tarfile.open(*args, **kwargs)
+
+
 def create_custom_backup(application_dir, force=False):
     """仅在自定义数据内容变化时打包一份 tar 档案"""
     ensure_backup_layout(application_dir)
@@ -738,7 +751,7 @@ def create_custom_backup(application_dir, force=False):
         return None
     backup = next_backup_path(directory, ".tar", automatic=True)
     custom_dir = custom_data_directory(application_dir)
-    with tarfile.open(backup, "w") as tar:
+    with _open_custom_archive(backup, "w") as tar:
         for path in sorted(
             item for item in custom_dir.rglob("*") if item.is_file()
         ):
@@ -771,7 +784,7 @@ def create_manual_backup(application_dir, backup_type, name):
         shutil.copy2(source, backup)
     else:
         custom_dir = custom_data_directory(application_dir)
-        with tarfile.open(backup, "w") as tar:
+        with _open_custom_archive(backup, "w") as tar:
             if custom_dir.is_dir():
                 for path in sorted(
                     item for item in custom_dir.rglob("*") if item.is_file()
@@ -851,7 +864,7 @@ def _custom_archive_groups(archive):
 
 def validate_custom_archive(path):
     """Return top-level directories, using '.' for loose files at the root."""
-    with tarfile.open(path, "r:") as archive:
+    with _open_custom_archive(path, "r:") as archive:
         return sorted(_custom_archive_groups(archive), key=str.casefold)
 
 
@@ -862,11 +875,11 @@ def copy_custom_archive(source, destination, directories):
     if Path(destination).exists() and Path(source).samefile(destination):
         raise ValueError("请选择与原档案不同的保存位置")
     with _archive_target(destination, validate_custom_archive) as target:
-        with tarfile.open(source, "r:") as archive:
+        with _open_custom_archive(source, "r:") as archive:
             groups = _custom_archive_groups(archive)
             if selected - groups.keys():
                 raise ValueError("档案中的数据目录已变化，请重新选择")
-            with tarfile.open(fileobj=target, mode="w") as output:
+            with _open_custom_archive(fileobj=target, mode="w") as output:
                 for directory, members in groups.items():
                     if directory not in selected:
                         continue
@@ -882,7 +895,7 @@ def restore_custom_backup(application_dir, path):
     custom_dir = custom_data_directory(application_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
     root_resolved = custom_dir.resolve()
-    with tarfile.open(path, "r:") as tar:
+    with _open_custom_archive(path, "r:") as tar:
         members = _custom_archive_members(tar)
         for member in members:
             target = (custom_dir / member.name).resolve()

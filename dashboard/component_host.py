@@ -28,7 +28,6 @@ from PySide6.QtGui import QDesktopServices
 from config import component_custom_directory
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.navigation import DashboardPageRegistration
-from dashboard.pages.component import DashboardPackagePage
 from dashboard.resources import APPLICATION_DIR
 from dashboard.components.data import ComponentDataStore
 from dashboard.components.packages import (
@@ -44,7 +43,16 @@ from dashboard.components.packages import (
 class DashboardComponentHost:
     """Connect dashboard component packages to the window and runtime."""
 
-    def scan_component_packages(self, *, reuse=False):
+    def scan_component_packages(self, *, reuse=False, enabled_only=False):
+        error_message = ""
+        try:
+            enabled = read_enabled_components(self._component_state_path)
+        except (OSError, ValueError) as error:
+            enabled = set()
+            error_message = f"无法读取组件启用配置：{error}"
+        # 启动时没有启用项就无需解包，组件管理页仍会完整扫描
+        if enabled_only and not enabled:
+            return (), enabled, error_message
         try:
             if self._package_watch.changed() or not reuse or self._package_cache is None:
                 self._package_cache = None
@@ -52,11 +60,7 @@ class DashboardComponentHost:
             packages = self._package_cache
         except OSError as error:
             return (), set(), f"无法扫描组件目录：{error}"
-        try:
-            enabled = read_enabled_components(self._component_state_path)
-        except (OSError, ValueError) as error:
-            return packages, set(), f"无法读取组件启用配置：{error}"
-        return packages, enabled, ""
+        return packages, enabled, error_message
 
     def _component_package_fingerprint(self, package):
         return component_fingerprint(self._component_directory, package)
@@ -477,13 +481,15 @@ class DashboardComponentHost:
         self.show_message_popup("无法打开组件目录", str(self._component_directory))
 
     def _register_component_packages(self):
-        packages, enabled, error = self.scan_component_packages()
+        packages, enabled, error = self.scan_component_packages(enabled_only=True)
         self._component_startup_error = error
         if error:
             return
         for package in packages:
             if package.error or package.id not in enabled:
                 continue
+            from dashboard.pages.component import DashboardPackagePage
+
             data_store = ComponentDataStore(
                 APPLICATION_DIR, package.id, package.data_defaults
             )

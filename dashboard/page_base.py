@@ -88,6 +88,9 @@ class DashboardPage(QWidget):
         self._sidebar_toggle_animation = None
         self._sidebar_button_slide_animation = None
         self._category_components = {}
+        self._height_refresh_timer = QTimer(self)
+        self._height_refresh_timer.setSingleShot(True)
+        self._height_refresh_timer.timeout.connect(self._refresh_category_stack_height)
         self._additional_footer_buttons = []
         self._build_ui()
         self.category_stack.installEventFilter(self)
@@ -298,11 +301,16 @@ class DashboardPage(QWidget):
             and event.type() == QEvent.Type.LayoutRequest
         ):
             # 长文本框在首轮布局后可能调整高度，滚动范围也需要跟进
-            QTimer.singleShot(0, self, self._refresh_category_stack_height)
+            self._queue_category_height_refresh()
         return super().eventFilter(watched, event)
+
+    def _queue_category_height_refresh(self):
+        if not self._height_refresh_timer.isActive():
+            self._height_refresh_timer.start(0)
 
     def _refresh_category_stack_height(self):
         """按当前分类页面的内容高度锁定 category_stack 的高度"""
+        self._height_refresh_timer.stop()
         page_widget = self.category_stack.currentWidget()
         if page_widget is None:
             return
@@ -326,9 +334,12 @@ class DashboardPage(QWidget):
             and self.dashboard._active_page is self
         ):
             self.dashboard._remember_view()
+        created = self._categories[index][2] is None
         self._ensure_category(index)
         self.category_stack.setCurrentIndex(index)
-        self.refresh_category(index)
+        # 声明式页面构建时已经刷新过动态文本
+        if not created:
+            self.refresh_category(index)
         self._refresh_category_stack_height()
         self.category_scroll.verticalScrollBar().setValue(0)
         title, description, _page = self._categories[index]
@@ -483,6 +494,8 @@ class DashboardPage(QWidget):
         for button in [self.sidebar_toggle, self.home_button] + [
             item[0] for item in self._category_buttons
         ]:
+            if button.property("sidebarCollapsed") == collapsed:
+                continue
             button.setProperty("sidebarCollapsed", collapsed)
             button.style().unpolish(button)
             button.style().polish(button)
@@ -706,7 +719,7 @@ class DashboardPage(QWidget):
             """
         ))
         self._apply_category_margins()
-        QTimer.singleShot(0, self, self._refresh_category_stack_height)
+        self._queue_category_height_refresh()
 
     def _apply_category_margins(self):
         scale = self._scale

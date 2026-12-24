@@ -16,10 +16,11 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
+import json
 import re
 from datetime import datetime
 
-from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QObject, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -79,6 +80,21 @@ def _dictionary_fields(value):
         yield match, options
 
 
+class _DisplaySync(QObject):
+    finished = Signal(int, str)
+
+    def publish(self, revision, snapshot, saved_file):
+        from runtime import notify_display_assignments_updated
+
+        try:
+            data = [{key: value} for key, value in json.loads(snapshot).items()]
+            updated = notify_display_assignments_updated(data, saved_file=saved_file)
+            message = "作业已保存并同步到显示器" if updated else "作业已保存"
+        except (OSError, ValueError) as error:
+            message = f"作业已保存；显示器热更新失败：{error}"
+        self.finished.emit(revision, message)
+
+
 class DashboardAssignmentPage(DashboardPage):
     """Subject-based assignment editor embedded in the modern dashboard."""
 
@@ -87,6 +103,7 @@ class DashboardAssignmentPage(DashboardPage):
     def __init__(self, dashboard, *, initial_category=None):
         self.assignments = self._load_assignments()
         self._assignment_lists = {}
+        self._pending_assignment_views = set()
         self._recent_subjects = []
         self._subject_view_state = {}
         self._assignment_cards_scale = dashboard._scale
@@ -119,6 +136,10 @@ class DashboardAssignmentPage(DashboardPage):
         self.search.setPlaceholderText("查找项目和功能")
         self.status = MarkdownLabel("更改会立即保存", self)
         self.status.hide()
+        self._save_revision = 0
+        self._display_sync = _DisplaySync()
+        self._display_sync.finished.connect(self._display_sync_finished, Qt.ConnectionType.QueuedConnection)
+        self._sync_pool = dashboard._assignment_sync_pool
 
     @staticmethod
     def _load_assignments():
@@ -158,6 +179,11 @@ class DashboardAssignmentPage(DashboardPage):
         return assignments
 
     def _select_category(self, index, record=True):
+        # 在切换前补齐隐藏列表的最新内容，让首次测量使用正确高度
+        for key in tuple(self._pending_assignment_views):
+            if key[0] == index:
+                self._assignment_lists[key].set_data(self._assignment_card_data(key[1]))
+                self._pending_assignment_views.remove(key)
         super()._select_category(index, record)
         if index < self._subject_offset:
             return
@@ -169,6 +195,7 @@ class DashboardAssignmentPage(DashboardPage):
             expired = self._recent_subjects.pop(0)
             subject = self._assignment_subjects[expired - self._subject_offset]
             view = self._assignment_lists.pop((expired, subject))
+            self._pending_assignment_views.discard((expired, subject))
             self._subject_view_state[subject] = view.view_state()
             title, description, old = self._categories[expired]
             self.category_stack.insertWidget(expired, QWidget())
@@ -223,9 +250,7 @@ class DashboardAssignmentPage(DashboardPage):
                     assignment_list._key(_records[assignment_list._selected_index], assignment_list._selected_index)
                     if assignment_list._selected_index is not None else None
                 )
-                for (_category, item_subject), other_list in self._assignment_lists.items():
-                    if item_subject == subject and other_list is not assignment_list:
-                        other_list.set_data(self._assignment_card_data(subject))
+                self._refresh_assignment_views({subject}, updated=assignment_list)
 
         entries = _load_dashboard_entries("assignment/subject_list.json", {
             "reorder_assignments": reorder_assignments,
@@ -268,17 +293,21 @@ class DashboardAssignmentPage(DashboardPage):
             data.append(record)
         return data
 
-    def _refresh_assignment_views(self, subjects=None):
+    def _refresh_assignment_views(self, subjects=None, *, updated=None):
         subjects = None if subjects is None else set(subjects)
-        card_data = {}
+        current = self.category_stack.currentIndex()
+        changed = False
         for key, assignment_list in self._assignment_lists.items():
-            _category_index, subject = key
-            if subjects is not None and subject not in subjects:
+            category, subject = key
+            if assignment_list is updated or (subjects is not None and subject not in subjects):
                 continue
-            if subject not in card_data:
-                card_data[subject] = self._assignment_card_data(subject)
-            assignment_list.set_data(card_data[subject])
-        self._refresh_category_stack_height()
+            if category != current:
+                self._pending_assignment_views.add(key)
+                continue
+            assignment_list.set_data(self._assignment_card_data(subject))
+            changed = True
+        if changed:
+            self._refresh_category_stack_height()
 
     def apply_scale(self, scale):
         super().apply_scale(scale)
@@ -295,26 +324,25 @@ class DashboardAssignmentPage(DashboardPage):
             icon="\uE73E",
         )
 
+    def _display_sync_finished(self, revision, message):
+        if revision == self._save_revision:
+            self.status.setText(message)
+
     def _persist_assignments(self):
-        data = [{subject: entries} for subject, entries in self.assignments.items()]
+        path = data_directory(APPLICATION_DIR) / "assignment.json"
         try:
-            save_assignment_data(
-                data_directory(APPLICATION_DIR) / "assignment.json", data
-            )
+            snapshot, identity = save_assignment_data(path, self.assignments)
         except (OSError, TypeError, ValueError) as error:
             self.dashboard.show_message_popup("保存作业失败", str(error))
             self.assignments = self._load_assignments()
             self._refresh_assignment_views()
             return False
-        try:
-            from runtime import notify_display_assignments_updated
-            display_updated = notify_display_assignments_updated(data)
-        except (OSError, TimeoutError, ValueError) as error:
-            self.status.setText("作业已保存；显示器热更新失败：{}".format(error))
-            return True
-        self.status.setText(
-            "作业已保存并同步到显示器" if display_updated else "作业已保存"
-        )
+        self.status.setText("作业已保存")
+        self._save_revision += 1
+        revision, sync = self._save_revision, self._display_sync
+        # 每份快照都包含全部科目，仅保留最新的待发送任务
+        self._sync_pool.clear()
+        self._sync_pool.start(lambda: sync.publish(revision, snapshot, (path, identity)))
         return True
 
     def _toggle_assignment_visibility(self, subject, index):

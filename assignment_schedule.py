@@ -16,7 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import re
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 
 WEEKDAYS = (
@@ -112,26 +112,37 @@ def normalize_schedule(schedule):
 
 
 def schedule_is_active(schedule, now=None):
+    return schedule_state(schedule, now or datetime.now())[0]
+
+
+def schedule_state(schedule, now):
+    """返回当前可见性和下一次需要检查的本地时间"""
     normalized = normalize_schedule(schedule)
     if normalized is None or normalized["type"] == "always":
-        return True
-    now = now or datetime.now()
+        return True, None
 
     if normalized["type"] == "weekly":
+        midnight = datetime.combine(now.date(), time.min)
+        tomorrow = midnight + timedelta(days=1)
         if now.weekday() not in normalized["weekdays"]:
-            return False
+            return False, tomorrow
         if normalized["all_day"]:
-            return True
-        start = _parse_time(normalized["start_time"], "开始时间")
-        end = _parse_time(normalized["end_time"], "结束时间")
-        return start <= now.time() < end
+            return True, tomorrow
+        start = time.fromisoformat(normalized["start_time"])
+        end = time.fromisoformat(normalized["end_time"])
+        if now.time() < start:
+            return False, datetime.combine(now.date(), start)
+        if now.time() < end:
+            return True, datetime.combine(now.date(), end)
+        return False, tomorrow
 
-    start = (
-        _parse_datetime(normalized["start"], "开始日期时间")
-        if "start" in normalized else None
-    )
-    end = (
-        _parse_datetime(normalized["end"], "结束日期时间")
-        if "end" in normalized else None
-    )
-    return (start is None or start <= now) and (end is None or now <= end)
+    if "start" in normalized:
+        start = datetime.fromisoformat(normalized["start"])
+        if now < start:
+            return False, start
+    if "end" in normalized:
+        end = datetime.fromisoformat(normalized["end"])
+        if now > end:
+            return False, None
+        return True, end + timedelta(microseconds=1)
+    return True, None

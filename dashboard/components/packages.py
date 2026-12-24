@@ -185,6 +185,8 @@ def lifecycle_actions(root, group, report=None):
         enabled = read_enabled_components(data / "components_enabled.json")
     except FileNotFoundError:
         return
+    if not any(isinstance(grants.get(key), dict) and grants[key].get(group) for key in enabled):
+        return
     for package in discover_components(directory):
         if package.error or package.id not in enabled or not getattr(package, group):
             continue

@@ -33,7 +33,6 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal, QLockFile
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 
@@ -239,6 +238,8 @@ class ComponentRuntimeManager(QObject):
         return target
 
     def _share_worker(self, package, process, lock, name):
+        from PySide6.QtNetwork import QLocalServer
+
         # Both hosts belong to the same launch session. Only the owner may
         # start a process. Its peer can invoke this existing worker only.
         server = QLocalServer(self)
@@ -282,6 +283,8 @@ class ComponentRuntimeManager(QObject):
             raise OSError("无法共享组件运行时")
 
     def _forward_worker(self, package, action, store, token, name):
+        from PySide6.QtNetwork import QLocalSocket
+
         if name not in self._peers:
             socket = QLocalSocket(self)
             socket.connectToServer(name)

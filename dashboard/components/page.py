@@ -298,13 +298,23 @@ class DashboardPackagePageMixin:
             self.dashboard.show_message_popup("组件数据已保存", popup["title"])
 
         prepare(entries)
+        first_list = len(self._component_lists)
         try:
             self._bind_package_actions(entries, save=save, popup=True, controls=controls)
         except ValueError as error:
+            del self._component_lists[first_list:]
             self.dashboard.show_message_popup("组件数据无法读取", str(error))
             return
         self.dashboard.show_top_level_popup(popup["title"], entries=entries,
                                             description=popup["description"])
+        # 弹窗列表仅在对应控件存活时参与数据校验和刷新
+        for entry in self._component_lists[first_list:]:
+            entry["widget"].destroyed.connect(
+                lambda _obj=None, bound=entry: self._unbind_component_list(bound)
+            )
+
+    def _unbind_component_list(self, entry):
+        self._component_lists[:] = [item for item in self._component_lists if item is not entry]
 
     def _create_page_control(self, spec):
         if "data_key" not in spec:
@@ -338,7 +348,8 @@ class DashboardPackagePageMixin:
             self._component_data = updated
             if not self._component_data_dirty:
                 for key, control in self._component_data_controls.items():
-                    self._set_control_value(control, updated[key])
+                    if self._control_value(control) != updated[key]:
+                        self._set_control_value(control, updated[key])
             for entry, records in list_data:
                 widget = entry.get("widget")
                 if widget is not None and isValid(widget):

@@ -26,20 +26,14 @@ import html
 from inline_markdown import inline_html, inline_parts
 import json
 import re
-import smtplib
-import socket
-import ssl
 import sys
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
-from email.message import EmailMessage
 from pathlib import Path
-from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
 
 from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data, subject_names
 from appIdentity import APP_ID
@@ -348,6 +342,8 @@ def _render_push_content(settings, person, sections, app_config):
 
 
 def send_push(settings, directory=APP_DIR, recipients=None):
+    from email.message import EmailMessage
+
     source = settings["source"]
     required = ("host", "port", "email", "username", "password")
     if any(not str(source.get(key, "")).strip() for key in required):
@@ -453,6 +449,9 @@ def validate_dingtalk_subscriber(subscriber):
 
 
 def _post_dingtalk_message(subscriber, title, text, timeout=15):
+    from urllib.error import URLError
+    from urllib.request import Request, urlopen
+
     url = _signed_dingtalk_webhook(
         subscriber.get("webhook", ""), subscriber.get("secret", "")
     )
@@ -514,6 +513,9 @@ def send_dingtalk_message(subscriber, text):
 
 @contextmanager
 def _smtp_session(source, timeout):
+    import smtplib
+    import ssl
+
     server = None
     try:
         context = ssl.create_default_context()
@@ -537,6 +539,8 @@ def _smtp_session(source, timeout):
 
 
 def check_smtp_connection(source, timeout=8):
+    import socket
+
     required = ("host", "port", "email", "username", "password")
     if any(not str(source.get(key, "")).strip() for key in required):
         return "invalid"

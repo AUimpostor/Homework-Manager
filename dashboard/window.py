@@ -29,6 +29,7 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QSize,
+    QThreadPool,
     QTimer,
     Qt,
     Signal,
@@ -121,6 +122,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         super().__init__()
         self._page_registry = {}
         self._page_instances = {}
+        # 档案恢复会重建编辑页，所有页面共用同一个串行发送队列
+        self._assignment_sync_pool = QThreadPool(self)
+        self._assignment_sync_pool.setMaxThreadCount(1)
+        QApplication.instance().aboutToQuit.connect(self._assignment_sync_pool.waitForDone)
         self._builtin_packages = builtin_packages()
         config = load_config(CONFIG_FILE)
         self._active_component_ids = {key for key in self._builtin_packages if builtin_enabled(config, key)}
@@ -178,7 +183,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._closing = False
         self._close_overlay = None
         self._popup_layer = None
-        self._cards = []
+        self._cards = {}
         self._page_history = []
         self._lazy_build_pending = False
         self._home_initialized = False
@@ -240,13 +245,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._filter_builtin_pages()
         self._refresh_home_features()
         if self._home_initialized:
-            while self._flow.count():
-                item = self._flow.takeAt(0)
-                item.widget().hide()
-                item.widget().deleteLater()
-            self._cards.clear()
             self._populate_home_cards()
-        self._apply_scale(self._scale)
 
     def _refresh_home_features(self):
         features = self._build_home_features()
@@ -269,13 +268,27 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 "target": ("home",),
             },
         )
+        if hasattr(self, "_global_search"):
+            self._global_search.refresh()
 
     def _populate_home_cards(self):
-        for title, description, glyph, component in self._home_features:
+        # 启停内置组件只增删对应的卡片，保留其余控件和绑定
+        for feature in self._cards.keys() - set(self._home_features):
+            card = self._cards.pop(feature)
+            self._flow.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        for index, feature in enumerate(self._home_features):
+            if feature in self._cards:
+                continue
+            title, description, glyph, component = feature
             card = FeatureCard(title, description, glyph)
             card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
-            self._cards.append((card, title, description))
-            self._flow.addWidget(card)
+            if self._home_initialized and self._scale != 1.0:
+                card.apply_scale(self._scale)
+            self._cards[feature] = card
+            self._flow.insertWidget(index, card)
+        self._flow.invalidate()
 
     def _filter_builtin_pages(self):
         for page_id, registration in self._builtin_page_registrations.items():
@@ -595,42 +608,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         for row in self._loading_rows:
             row.setFixedHeight(max(48, round(74 * scale)))
 
-        margin_x = max(12, round(36 * scale))
-        margin_top = max(10, round(24 * scale)) + self._title_bar.height()
-        margin_bottom = max(10, round(26 * scale))
         if self._home_initialized:
-            self._page.setContentsMargins(
-                margin_x, margin_top, margin_x, margin_bottom
-            )
-
-            line_height = self._base_line_height()
-            self._title_gap.changeSize(
-                0, line_height * 2,
-                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-            )
-            self._search_gap.changeSize(
-                0, line_height * 3,
-                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-            )
-            self._page.invalidate()
-
-            self._flow.setSpacing(max(4, round(14 * scale)))
-            self._flow.invalidate()
-            for card, _title, _description in self._cards:
-                card.apply_scale(scale)
-
-            exit_icon_size = max(16, round(18 * scale))
-            exit_button_size = max(32, round(40 * scale))
-            self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
-            self.home_exit_button.setIcon(
-                _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
-            )
-            self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
-            exit_font = QFont(self.font())
-            exit_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-            exit_font.setPixelSize(max(9, round(14 * scale)))
-            self.home_exit_button.setFont(exit_font)
-            self._position_home_exit()
+            self._apply_home_scale(scale)
 
         for page in self._page_instances.values():
             page.apply_scale(scale)
@@ -638,11 +617,47 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self._apply_shared_sidebar_width()
         if "settings" in self._page_instances:
             self._sync_settings_titlebar()
-        if self._home_initialized:
-            self.search.set_border_width(self.search.BORDER_WIDTH * scale)
         self._resize_search()
         self._global_search.refresh()
         self._apply_window_limits(scale)
+
+    def _apply_home_scale(self, scale):
+        margin_x = max(12, round(36 * scale))
+        margin_top = max(10, round(24 * scale)) + self._title_bar.height()
+        margin_bottom = max(10, round(26 * scale))
+        self._page.setContentsMargins(
+            margin_x, margin_top, margin_x, margin_bottom
+        )
+
+        line_height = self._base_line_height()
+        self._title_gap.changeSize(
+            0, line_height * 2,
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._search_gap.changeSize(
+            0, line_height * 3,
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        self._page.invalidate()
+
+        self._flow.setSpacing(max(4, round(14 * scale)))
+        self._flow.invalidate()
+        for card in self._cards.values():
+            card.apply_scale(scale)
+
+        exit_icon_size = max(16, round(18 * scale))
+        exit_button_size = max(32, round(40 * scale))
+        self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
+        self.home_exit_button.setIcon(
+            _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
+        )
+        self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
+        exit_font = QFont(self.font())
+        exit_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        exit_font.setPixelSize(max(9, round(14 * scale)))
+        self.home_exit_button.setFont(exit_font)
+        self._position_home_exit()
+        self.search.set_border_width(self.search.BORDER_WIDTH * scale)
 
     def _apply_style(self):
         scale = self._scale
@@ -1035,6 +1050,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
 
     def _popup_closed(self):
         self._popup_layer = None
+        self._trim_component_pages()
         self._global_search.restore_home_focus()
 
     def close_popup_page(self):

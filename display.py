@@ -87,9 +87,11 @@ def marker_font(font, percent):
 
 def marker_widths(config, fonts, width, count):
     """Reserve shared columns even for assignments that hide a marker."""
-    markers = [assignment_marker({}, config, number) for number in range(1, max(1, count) + 1)]
-    marker_width = max(QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"])).horizontalAdvance(marker.replace("\n", " "))
-                       for font in fonts for marker in markers)
+    metrics = [QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
+               for font in fonts]
+    markers = (assignment_marker({}, config, number).replace("\n", " ")
+               for number in range(1, max(1, count) + 1))
+    marker_width = max(metric.horizontalAdvance(marker) for marker in markers for metric in metrics)
     limit = max(0.0, (width - 1) / 3)
     marker_width = min(limit, marker_width)
     return (marker_width, 0) if config["assignment_marker_side"] == "left" else (0, marker_width)
@@ -151,9 +153,9 @@ from runtime import (
     create_display_assignment_channel,
     create_shutdown_event,
     enable_high_dpi,
-    wait_for_config_reload,
     read_display_assignment_snapshot,
-    wait_for_shutdown,
+    wait_for_display_event,
+    wake_display_listener,
 )
 from config import (
     assignment_marker,
@@ -256,10 +258,15 @@ def format_assignment(work_list, config=None):
 
 
 def load_document(assignment_data=None):
-    config = load_config(CONFIG_FILE)
+    config = _load_display_config()
     data = assignment_data
     if data is None:
         data = load_assignment_data(ASSIGNMENT_FILE)
+    return config, format_assignment(data, config), data
+
+
+def _load_display_config():
+    config = load_config(CONFIG_FILE)
     animation_name = config.get("display_animation", DEFAULT_CONFIG["display_animation"])
     animation_defaults = DISPLAY_ANIMATION_DEFAULTS.get(
         animation_name
@@ -353,7 +360,7 @@ def load_document(assignment_data=None):
         if not isinstance(config.get(key), str) or not config[key].strip():
             config[key] = defaults[key]
 
-    return config, format_assignment(data, config), data
+    return config
 
 
 def blend_color(color, opacity):
@@ -372,6 +379,7 @@ def blend_color(color, opacity):
 
 
 class AssignmentDisplay(QWidget):
+    LAYOUT_CACHE_LIMIT = 128
     reload_requested = Signal()
     assignment_snapshot_requested = Signal(object)
     shutdown_requested = Signal()
@@ -490,9 +498,11 @@ class AssignmentDisplay(QWidget):
                                             max((len(items) for _, items in self.sections), default=0))
         body_width = max(1, text_width - sum(self._marker_columns))
         # Snapshot updates can reuse unchanged text unless numbering widened the gutter.
-        previous = self._layouts if reuse_layout and self._body_width == body_width else {}
+        previous = self._layout_heights if reuse_layout and self._body_width == body_width else {}
         self._body_width = body_width
-        self._layouts = {}
+        self._layout_heights = {}
+        if not previous:
+            self._layouts = OrderedDict()
         self._layout_width = width
         self._tiles.clear()
         self.assignment_positions = {}
@@ -539,6 +549,14 @@ class AssignmentDisplay(QWidget):
             draw_text_effects(painter, config, draw_title)
 
         self._draw_header = draw_header
+        styles = {}
+        for secondary, font in ((False, assignment_font), (True, secondary_font)):
+            metrics = QFontMetricsF(font)
+            mark_metrics = QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
+            color = QColor(config["secondary_assignment_font_color" if secondary else "assignment_font_color"])
+            extra = max(0, round(mark_metrics.height() - metrics.height()))
+            styles[secondary] = (font, color, max(metrics.ascent(), mark_metrics.ascent()), extra)
+        text_x = 1 if assignment_is_left else width - 1
         y = 0
         for subject_name, assignments in self.sections:
             self._items.append((y, None, subject_name))
@@ -546,42 +564,46 @@ class AssignmentDisplay(QWidget):
             self._ends.append(cursor)
             for number, assignment in numbered_assignments(assignments):
                 is_secondary = assignment.get("secondary", False)
-                metrics = QFontMetricsF(secondary_font if is_secondary else assignment_font)
+                font, color, ascent, extra = styles[is_secondary]
                 text = assignment_text(assignment, config, number)
                 occurrence_key = (subject_name, text)
                 occurrence = occurrence_counts.get(occurrence_key, 0)
                 occurrence_counts[occurrence_key] = occurrence + 1
                 assignment_key = (subject_name, text, occurrence)
-                font = secondary_font if is_secondary else assignment_font
-                color = QColor(
-                    config["secondary_assignment_font_color"]
-                    if is_secondary
-                    else config["assignment_font_color"]
-                )
-                mark_metrics = QFontMetricsF(marker_font(font, config["assignment_marker_size_percent"]))
-                extra = max(0, round(mark_metrics.height() - metrics.height()))
-                text_baseline = cursor + 4 + metrics.ascent() + max(0, mark_metrics.ascent() - metrics.ascent())
-                if assignment_is_left:
-                    text_x = 1
-                else:
-                    text_x = width - 1
                 self.assignment_positions[assignment_key] = (
-                    text_x, text_baseline, text, font, color
+                    text_x, cursor + 4 + ascent, text, font, color
                 )
                 layout_key = (text[1], is_secondary)
-                prepared = self._layouts.get(layout_key) or previous.get(layout_key)
-                if prepared is None:
-                    prepared = wrapped_assignment_lines(text[1], font, body_width, not assignment_is_left)
-                self._layouts[layout_key] = prepared
-                self._items.append((cursor, assignment_key, prepared))
-                rows, line_height = prepared
-                cursor += 4 + line_height * sum(count for _, count in rows) + extra
+                height = self._layout_heights.get(layout_key, previous.get(layout_key))
+                if height is None:
+                    rows, line_height = self._text_layout(layout_key, font, measuring=True)
+                    height = line_height * sum(count for _, count in rows)
+                self._layout_heights[layout_key] = height
+                self._items.append((cursor, assignment_key, layout_key))
+                cursor += 4 + height + extra
                 self._ends.append(cursor)
             y = cursor + spacing
+        for key in self._layouts.keys() - self._layout_heights.keys():
+            del self._layouts[key]
         self.block_height = y
         self.loop_start = y + self.permill_y(config.get("seamless_loop_gap_permill", 0))
         # Include glyph overhang and title outlines on both sides of tile boundaries.
         self._padding = max(QFontMetricsF(f).height() for f in (header_font, assignment_font, secondary_font)) + max(config["display_text_shadow_radius"], config["display_text_outline_radius"]) + 2
+
+    def _text_layout(self, key, font, *, measuring=False):
+        # 测量全文只保留高度，优先缓存首屏；绘制时按最近使用顺序回收
+        if key in self._layouts:
+            self._layouts.move_to_end(key)
+            return self._layouts[key]
+        prepared = wrapped_assignment_lines(
+            key[0], font, self._body_width, self.config["assignment_alignment"] != "left"
+        )
+        if len(self._layouts) >= self.LAYOUT_CACHE_LIMIT:
+            if measuring:
+                return prepared
+            self._layouts.popitem(last=False)
+        self._layouts[key] = prepared
+        return prepared
 
     def _render_tile(self, start, height, ratio):
         pixmap = QPixmap(max(1, round(self.width() * ratio)), height)
@@ -603,12 +625,13 @@ class AssignmentDisplay(QWidget):
                     self._draw_header(painter, y, payload)
                 elif key not in self._transition_suppressed:
                     x, baseline, text, font, color = self.assignment_positions[key]
+                    prepared = self._text_layout(payload, font)
                     def draw_item(effect_color):
                         painter.setPen(effect_color or color)
                         draw_assignment_item(
                             painter, x, baseline, text, font, config["assignment_alignment"] != "left",
                             max(1, self.width() - 2), self._marker_columns, config["assignment_marker_color"],
-                            config["assignment_marker_size_percent"], payload, effect_color,
+                            config["assignment_marker_size_percent"], prepared, effect_color,
                         )
                     draw_text_effects(painter, config, draw_item)
         finally:
@@ -974,13 +997,19 @@ class AssignmentDisplay(QWidget):
     # --- 刷新与退出 ---------------------------------------------------
     def reload(self):
         try:
-            config, sections, data = load_document(self.assignment_data)
-            if config["assignment_subjects"] != self.config["assignment_subjects"]:
-                data = load_assignment_data(ASSIGNMENT_FILE)
+            config = _load_display_config()
+            changed = config != self.config
+            if changed:
+                data = self.assignment_data
+                if config["assignment_subjects"] != self.config["assignment_subjects"]:
+                    data = load_assignment_data(ASSIGNMENT_FILE)
                 sections = format_assignment(data, config)
         except (OSError, json.JSONDecodeError, ValueError) as error:
             print("刷新作业列表失败：{}".format(error))
             return
+        # 保存作业也会触发此事件，配置未变时不必重新排版即将被替换的旧快照
+        if self._transition_suppressed:
+            self._tiles.clear()
         self._transition_timer.stop()
         self._transition_suppressed.clear()
         self._transition_items.clear()
@@ -990,14 +1019,16 @@ class AssignmentDisplay(QWidget):
         self._pending_assignment_snapshot = None
         self.generation += 1
         self.cancel_schedule()
-        self.config = config
-        self.assignment_data = data
-        self.sections = sections
+        if changed:
+            self.config = config
+            self.assignment_data = data
+            self.sections = sections
         self.max_alpha = config["window_alpha"] * 0.01
         self.alpha = self.max_alpha
         self.offset = 0.0
         self.apply_geometry()
-        self.build_content()
+        if changed:
+            self.build_content()
         self.update()
         self.schedule(100, self.auto_scroll)
 
@@ -1044,6 +1075,8 @@ def main():
     shutdown_event = create_shutdown_event("display")
     assignment_channel = None
     reload_event = None
+    listener = None
+    closing = threading.Event()
     try:
         reload_event = create_config_reload_event()
         assignment_channel = create_display_assignment_channel()
@@ -1052,6 +1085,7 @@ def main():
         app.setApplicationName(APP_NAME)
 
         window = AssignmentDisplay(config, sections, assignment_data)
+        del config, sections, assignment_data
         # 浮窗是 Qt.Tool 窗口，默认不触发“最后一个窗口关闭即退出”，
         # 关闭后进程会留在后台，因此此处显式声明随窗口退出。
         window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
@@ -1060,35 +1094,36 @@ def main():
             window.setWindowIcon(QIcon(str(icon_path)))
         window.show()
 
-        last_generation = [0]
-
-        def wait_for_reload():
-            if wait_for_config_reload(reload_event):
+        def listen():
+            last_generation = 0
+            while not closing.is_set():
+                event = wait_for_display_event(shutdown_event, reload_event)
+                if closing.is_set() or event is None:
+                    return
+                if event == shutdown_event:
+                    window.shutdown_requested.emit()
+                    return
                 window.reload_requested.emit()
                 try:
-                    snapshot = read_display_assignment_snapshot(assignment_channel)
+                    snapshot = read_display_assignment_snapshot(
+                        assignment_channel, after_generation=last_generation
+                    )
                 except (OSError, TimeoutError, ValueError) as error:
                     print("读取作业 IPC 更新失败：{}".format(error))
                 else:
-                    if snapshot is not None and snapshot[0] > last_generation[0]:
-                        last_generation[0] = snapshot[0]
+                    if snapshot is not None:
+                        last_generation = snapshot[0]
                         window.assignment_snapshot_requested.emit(snapshot[1])
-                threading.Thread(target=wait_for_reload, daemon=True).start()
-
-        def wait_for_shutdown_signal():
-            if wait_for_shutdown(shutdown_event):
-                window.shutdown_requested.emit()
-
-        def start_watchers():
-            if reload_event is not None:
-                threading.Thread(target=wait_for_reload, daemon=True).start()
-            if shutdown_event is not None:
-                threading.Thread(target=wait_for_shutdown_signal, daemon=True).start()
 
         # 事件循环开始后再监听，避免窗口在进入 exec 之前被关闭导致进程无法退出。
-        QTimer.singleShot(0, start_watchers)
+        listener = threading.Thread(target=listen, daemon=True, name="display-events")
+        QTimer.singleShot(0, listener.start)
         return app.exec()
     finally:
+        closing.set()
+        if listener is not None and listener.is_alive():
+            wake_display_listener(shutdown_event or reload_event)
+            listener.join()
         close_config_reload_event(reload_event)
         close_display_assignment_channel(assignment_channel)
         close_shutdown_event(shutdown_event)

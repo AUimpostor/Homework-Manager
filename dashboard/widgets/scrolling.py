@@ -275,7 +275,7 @@ class _ContentWidthScrollArea(QScrollArea):
             widget.updateGeometry()
             # 等事件循环空闲时 layout 已根据新宽度重新算过，再刷新高度
             if self._height_refresh is not None:
-                QTimer.singleShot(0, self._height_refresh)
+                self._height_refresh()
 
 
 RESTART_REQUIRED_CONFIG_KEYS = (

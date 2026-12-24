@@ -185,7 +185,7 @@ class DashboardAppPage(DashboardPage):
         self.dashboard.close_popup_page()
         self._refresh_components()
 
-    def _refresh_components(self, *, reuse=False):
+    def _refresh_components(self, *, reuse=False, builtin_only=False):
         content = self._third_party_layout
         dashboard = self.dashboard
         entries = [{"type": "title", "label": "内置组件"}]
@@ -195,6 +195,9 @@ class DashboardAppPage(DashboardPage):
         ordered.extend(package for key, package in packages.items() if key not in builtin_order)
         self._append_component_list(entries, ordered,
                                     dashboard._active_component_ids, "")
+        if builtin_only and self._components_list is not None:
+            self._components_list[0].set_data(entries[-1]["data"])
+            return
         entries.extend([
             {"type": "title", "label": "第三方组件"},
             {"type": "actions", "buttons": [
@@ -323,7 +326,7 @@ class DashboardAppPage(DashboardPage):
             ]
         def toggle_enabled():
             def finish():
-                self._refresh_components()
+                self._refresh_components(builtin_only=package.builtin)
                 self._show_component_details(package, replace=self.dashboard._popup_layer is not None)
             self._request_component_enabled(package, not selected, finish)
 
@@ -610,7 +613,7 @@ class DashboardAppPage(DashboardPage):
         enabled = not record.get("enabled", False)
         if package_id in self.dashboard._builtin_packages:
             self._request_component_enabled(self.dashboard._builtin_packages[package_id],
-                                            enabled, self._refresh_components)
+                                            enabled, lambda: self._refresh_components(builtin_only=True))
             return
         packages, _, error = self.dashboard.scan_component_packages()
         package = next(
@@ -759,7 +762,7 @@ class DashboardAppPage(DashboardPage):
             for pre, suffix in ((False, "正式版本"), (True, "预发布版本")):
                 lines.append(f"{label}的最新{suffix}：{self._release_state(self._latest_release(pre, releases))}")
         self._set_status("\n".join(lines))
-        QTimer.singleShot(0, self._refresh_category_stack_height)
+        self._queue_category_height_refresh()
 
     def _show_release_error(self, message):
         self._updating = False
@@ -771,7 +774,7 @@ class DashboardAppPage(DashboardPage):
             self._render_placeholder(
                 self._prerelease_host, "无法从 GitHub 获取版本信息"
             )
-        QTimer.singleShot(0, self._refresh_category_stack_height)
+        self._queue_category_height_refresh()
 
     def _latest_release(self, prerelease, releases=None):
         for release in self._releases if releases is None else releases:

@@ -83,6 +83,8 @@ class DashboardPageRegistration:
 class DashboardNavigation:
     """Manage page registration, navigation history, and transitions."""
 
+    COMPONENT_PAGE_CACHE_LIMIT = 4
+
     def register_page(self, registration):
         """Register a host-provided page before the dashboard UI is built."""
         if hasattr(self, "_home_features"):
@@ -102,7 +104,8 @@ class DashboardNavigation:
         if self._home_initialized:
             return
         self._build_home_page()
-        self._apply_scale(self._scale)
+        self._apply_home_scale(self._scale)
+        self._resize_search()
 
     def _ensure_page(self, page_id, category=None):
         """首次进入时构建页面，避免拖慢窗口启动"""
@@ -144,7 +147,10 @@ class DashboardNavigation:
         return entries
 
     def invalidate_assignment_page(self):
-        page = self._page_instances.pop("assignment", None)
+        self._discard_page("assignment")
+
+    def _discard_page(self, page_id):
+        page = self._page_instances.pop(page_id, None)
         if page is None:
             return
         # Pages share the search field, but each owns separate navigation slots.
@@ -157,6 +163,18 @@ class DashboardNavigation:
         nav.deleteLater()
         self._page_stack.removeWidget(page)
         page.deleteLater()
+
+    def _trim_component_pages(self):
+        # 打开的浮窗可能仍在调用来源页面的回调，等浮窗关闭再回收
+        if self._popup_layer is not None:
+            return
+        clean = [
+            key for key, page in self._page_instances.items()
+            if hasattr(page, "COMPONENT_PACKAGE") and not page._component_data_dirty
+        ]
+        for key in clean[:-self.COMPONENT_PAGE_CACHE_LIMIT]:
+            if self._page_instances[key] is not self._active_page:
+                self._discard_page(key)
 
     def _activate_search_entry(self, entry):
         if self._lazy_build_pending:
@@ -304,7 +322,11 @@ class DashboardNavigation:
 
     def _prepare_registered_page(self, page_id, page):
         page.apply_sidebar_width(self._stack.width())
-        page._sync_selection_bar()
+        if hasattr(page, "COMPONENT_PACKAGE"):
+            # 按实际访问顺序保留最近使用的页面，导航历史只记录路由
+            self._page_instances.pop(page_id)
+            self._page_instances[page_id] = page
+            self._trim_component_pages()
         prepare = self._page_registry[page_id].prepare
         if prepare is not None:
             prepare(page)
@@ -345,7 +367,6 @@ class DashboardNavigation:
                     page.SIDEBAR_GROUP_LABEL
                 )
                 page._apply_sidebar_mode()
-                page.apply_sidebar_width(self._stack.width())
         if prepare is not None:
             prepare()
         self._play_page_transition(

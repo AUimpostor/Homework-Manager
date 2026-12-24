@@ -109,9 +109,12 @@ class GlobalSearchPopup(QListWidget):
         self._source = None
         self._row_height = 40
         self._icon_size = 20
+        self._scale = None
+        self._entries = ()
+        self._source_width = None
 
-    def show_for(self, source, entries, scale):
-        self._source = source
+    def _apply_result_scale(self, scale):
+        self._scale = scale
         self._row_height = max(32, round(42 * scale))
         self._icon_size = max(16, round(20 * scale))
         self.setIconSize(QSize(self._icon_size, self._icon_size))
@@ -142,8 +145,30 @@ class GlobalSearchPopup(QListWidget):
             }}
             """
         ))
-        self.clear()
-        for entry in entries:
+
+    def show_for(self, source, entries, scale):
+        self._source = source
+        same_size = self._scale == scale and self._source_width == source.width()
+        if self._scale != scale:
+            self._apply_result_scale(scale)
+        self._source_width = source.width()
+        # 连续输入时相同的前缀不需要重建图标、提示和分隔线
+        keep = 0
+        if same_size:
+            for old, new in zip(self._entries, entries):
+                if old != new:
+                    break
+                keep += 1
+        self._entries = tuple(entries)
+        if keep:
+            self.setCurrentRow(-1)
+            self.verticalScrollBar().setValue(0)
+            while self.count() > keep:
+                self.takeItem(self.count() - 1)
+        else:
+            self.clear()
+        icons = {}
+        for entry in entries[keep:]:
             if entry is None:
                 separator = QListWidgetItem()
                 separator.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -168,10 +193,10 @@ class GlobalSearchPopup(QListWidget):
                 line_layout.addWidget(line)
                 self.setItemWidget(separator, line_host)
                 continue
-            item = QListWidgetItem(
-                _font_glyph_icon(entry["glyph"], theme_color("#25252a"), self._icon_size),
-                entry["title"],
-            )
+            glyph = entry["glyph"]
+            if glyph not in icons:
+                icons[glyph] = _font_glyph_icon(glyph, theme_color("#25252a"), self._icon_size)
+            item = QListWidgetItem(icons[glyph], entry["title"])
             item.setData(Qt.ItemDataRole.UserRole, entry)
             item.setToolTip(inline_tooltip(entry["description"]))
             item.setSizeHint(QSize(source.width(), self._row_height))

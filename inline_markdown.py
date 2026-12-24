@@ -74,8 +74,15 @@ def inline_parts(text):
             yield line[offset:], frozenset(styles)
 
 
+def _plain_text(text):
+    # 只有样式标记和对应的反斜杠转义会改变显示内容
+    return "*" not in text and "~" not in text and "+" not in text
+
+
 def inline_html(text):
     """Return safe rich text, or None when the native plain renderer can be used."""
+    if _plain_text(text):
+        return None
     parts = list(inline_parts(text))
     if not any(styles for _, styles in parts) and "".join(part for part, _ in parts) == text:
         return None
@@ -98,6 +105,8 @@ def formatted_text_layout(text, font):
     """Prepare the text and spans before choosing a wrapping policy."""
     from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout
 
+    if _plain_text(text):
+        return QTextLayout(text, font)
     parts = list(inline_parts(text))
     layout = QTextLayout("".join(part for part, _ in parts), font)
     formats = []

@@ -23,17 +23,12 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
 import json
 import uuid
 import shutil
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
-import tkinter as tk
-from tkinter import messagebox, ttk
-
-from PIL import Image, ImageDraw, ImageFont
 
 from config import (
     backup_directory,
@@ -55,6 +50,7 @@ from config import (
 )
 from runtime import (
     ComponentDirectoryWatch,
+    ScheduleWakeup,
     activate_window,
     allow_foreground_window,
     close_main_control_events,
@@ -68,6 +64,7 @@ from runtime import (
     request_main_action,
     request_dashboard_page,
     request_shutdown,
+    stop_main_control_wait,
     SHUTDOWN_EVENTS,
     set_window_icon,
     place_window_bottom_right,
@@ -89,8 +86,7 @@ from appIdentity import (
     registered_uninstall_command,
 )
 from appInfo import APP_NAME, APP_VERSION
-from assignment_schedule import schedule_is_active
-from dashboard.components.packages import available_tray_items, builtin_enabled, lifecycle_actions, log_lifecycle
+from assignment_schedule import schedule_state
 
 
 APPLICATION_DIR = (
@@ -178,16 +174,10 @@ def _file_stamp(path):
     return info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _schedule_key(now):
-    # Date ranges include the exact end instant, weekly ranges exclude it
-    return (_file_stamp(ASSIGNMENT_FILE), now.replace(second=0, microsecond=0),
-            now.second == 0 and now.microsecond == 0)
-
-
 def _refresh_scheduled_visibility(now):
     assignments = load_assignment_data(ASSIGNMENT_FILE)
     changed = False
-    has_schedule = False
+    next_check = None
 
     for subject_work in assignments:
         if not isinstance(subject_work, dict):
@@ -198,16 +188,18 @@ def _refresh_scheduled_visibility(now):
             for entry in subject_entries:
                 if not isinstance(entry, dict) or entry.get("schedule") is None:
                     continue
-                has_schedule = True
-                should_hide = not schedule_is_active(entry["schedule"], now)
+                active, boundary = schedule_state(entry["schedule"], now)
+                if boundary is not None and (next_check is None or boundary < next_check):
+                    next_check = boundary
+                should_hide = not active
                 if entry.get("hide") is not should_hide:
                     entry["hide"] = should_hide
                     changed = True
 
     if changed:
-        save_assignment_data(ASSIGNMENT_FILE, assignments)
-        notify_display_assignments_updated(assignments)
-    return changed, has_schedule
+        _, identity = save_assignment_data(ASSIGNMENT_FILE, assignments)
+        notify_display_assignments_updated(assignments, saved_file=(ASSIGNMENT_FILE, identity))
+    return changed, next_check
 
 
 def update_scheduled_visibility(now=None):
@@ -266,8 +258,10 @@ def python_executable():
 
 
 def launch_component(component, extra_args=()):
-    if component == "assignment_preview" and not builtin_enabled(load_config(CONFIG_FILE), "hwm_preview"):
-        return None
+    if component == "assignment_preview":
+        from dashboard.components.packages import builtin_enabled
+        if not builtin_enabled(load_config(CONFIG_FILE), "hwm_preview"):
+            return None
     if getattr(sys, "frozen", False):
         command = [sys.executable] if component == "main" else [
             sys.executable, "--component", component
@@ -404,6 +398,8 @@ def _splash_light_font():
 
 def render_splash_bitmap(spec, path):
     """把启动画面渲染成位图，Tk 与 Qt 两侧都显示这一张。"""
+    from PIL import Image, ImageDraw, ImageFont
+
     width, height = spec["width"], spec["height"]
     scale, dpr = spec["scale"], spec["dpr"]
     image = Image.new("RGB", (width, height), SPLASH_BACKGROUND)
@@ -442,6 +438,8 @@ def render_splash_bitmap(spec, path):
 
 def _run_splash_window(spec, image_path, splash_event, process):
     """在独立线程里显示 Tk 启动画面，等仪表盘首帧就绪后销毁。"""
+    import tkinter as tk
+
     root = None
     try:
         root = tk.Tk()
@@ -492,6 +490,8 @@ def _run_splash_window(spec, image_path, splash_event, process):
 def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
     if page in ("assignment", "hwm:data/backup"):
+        from dashboard.components.packages import builtin_enabled
+
         key = "hwm_assignment" if page == "assignment" else "hwm_data"
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             page = None
@@ -643,6 +643,9 @@ def show_school_class_prompt(force_show=False):
     if is_app_registered() and not force_show:
         return True, False
 
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
     root = tk.Tk()
     root.withdraw()
     enable_touch_keyboard(root)
@@ -723,6 +726,9 @@ def resolve_registered_version_mismatch():
         return "continue"
     registered_version_label = registered_version or "未知（注册表版本值缺失）"
 
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
     root = tk.Tk()
     root.withdraw()
     set_window_icon(root, __file__)
@@ -790,11 +796,16 @@ def resolve_registered_version_mismatch():
 
 
 def create_tray_image():
+    from PIL import Image
+
     if TRAY_ICON_FILE.is_file():
         try:
-            return Image.open(TRAY_ICON_FILE).convert("RGBA")
+            with Image.open(TRAY_ICON_FILE) as icon:
+                return icon.convert("RGBA")
         except (OSError, ValueError):
             pass
+
+    from PIL import ImageDraw
 
     image = Image.new("RGB", (64, 64), "#315E7D")
     draw = ImageDraw.Draw(image)
@@ -804,6 +815,8 @@ def create_tray_image():
 
 
 def launch_lifecycle_host(group):
+    from dashboard.components.packages import lifecycle_actions, log_lifecycle
+
     def report(*fields):
         log_lifecycle(APPLICATION_DIR, *fields)
     try:
@@ -826,6 +839,7 @@ def shutdown_components(host=None):
                 host.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= deadline:
+                    from dashboard.components.packages import log_lifecycle
                     log_lifecycle(APPLICATION_DIR, "-", "shutdown_items", "-", "host_timeout")
                     host.kill()
                     break
@@ -842,6 +856,8 @@ _SCHEDULE_SERVICE_THREADS = []
 
 
 def scheduled_push_enabled():
+    from dashboard.components.packages import builtin_enabled
+
     try:
         return (
             builtin_enabled(load_config(CONFIG_FILE), "hwm_push")
@@ -854,7 +870,9 @@ def scheduled_push_enabled():
 def _scheduled_push_loop(stop_event):
     path = DATA_DIR / SETTINGS_NAME
     stamp = schedule = None
+    last_attempt = None
     while not stop_event.is_set():
+        delay = 30
         try:
             now = datetime.now()
             current = _file_stamp(path)
@@ -862,9 +880,16 @@ def _scheduled_push_loop(stop_event):
                 schedule = load_push_schedule(RESOURCE_DIR)
                 stamp = current
             sent = None
-            if (schedule and now.weekday() in schedule[0]
-                    and (now.hour, now.minute, now.second) == schedule[1]):
-                sent = maybe_send_scheduled(RESOURCE_DIR, now)
+            if schedule and now.weekday() in schedule[0]:
+                target = now.replace(hour=schedule[1][0], minute=schedule[1][1],
+                                     second=schedule[1][2], microsecond=0)
+                if now < target:
+                    delay = min(delay, (target - now).total_seconds())
+                elif now.replace(microsecond=0) == target and target != last_attempt:
+                    last_attempt = target
+                    sent = maybe_send_scheduled(RESOURCE_DIR, now)
+            if now.hour == 23 and now.minute == 59:
+                delay = min(delay, 60 - now.second - now.microsecond / 1_000_000)
             if (
                 isinstance(sent, dict)
                 and (sent.get("email") or sent.get("dingtalk"))
@@ -879,6 +904,7 @@ def _scheduled_push_loop(stop_event):
                 except OSError:
                     pass
         except Exception as error:
+            delay = 1
             try:
                 with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
                     log.write("{} scheduled push failed: {}\n".format(
@@ -886,7 +912,7 @@ def _scheduled_push_loop(stop_event):
                     ))
             except OSError:
                 pass
-        stop_event.wait(max(0.01, 1.0 - datetime.now().microsecond / 1_000_000))
+        stop_event.wait(delay)
 
 
 def apply_scheduled_push_service():
@@ -896,10 +922,10 @@ def apply_scheduled_push_service():
     with _SCHEDULE_SERVICE_LOCK:
         running = _SCHEDULE_SERVICE_STOP is not None
         if enabled and not running:
-            stop_event = threading.Event()
+            stop_event = ScheduleWakeup(DATA_DIR)
             _SCHEDULE_SERVICE_STOP = stop_event
             thread = threading.Thread(
-                target=_scheduled_push_loop, args=(stop_event,), daemon=True
+                target=stop_event.run, args=(_scheduled_push_loop,), daemon=True
             )
             _SCHEDULE_SERVICE_THREADS[:] = [item for item in _SCHEDULE_SERVICE_THREADS if item.is_alive()]
             _SCHEDULE_SERVICE_THREADS.append(thread)
@@ -943,6 +969,7 @@ def main():
         try:
             register_app()
         except OSError as error:
+            from tkinter import messagebox
             messagebox.showerror("应用注册失败", str(error))
             return
     initialize_data_directory(RESOURCE_DIR)
@@ -955,13 +982,12 @@ def main():
     except OSError:
         pass
     reset_assignment_if_new_day()
-    schedule_key = None
-    has_schedule = True
+    schedule_stamp = next_check = checked_at = None
     try:
         now = datetime.now()
-        initial_key = _schedule_key(now)
-        _, has_schedule = _refresh_scheduled_visibility(now)
-        schedule_key = initial_key
+        schedule_stamp = _file_stamp(ASSIGNMENT_FILE)
+        _, next_check = _refresh_scheduled_visibility(now)
+        checked_at = now
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
         log_schedule_failure(error)
         show_windows_notification(
@@ -971,37 +997,42 @@ def main():
     ensure_display_running()
     tray_click_action = load_tray_click_action()
 
-    housekeeping_stop = threading.Event()
+    housekeeping_stop = ScheduleWakeup(DATA_DIR)
     erase_data = threading.Event()
 
-    def housekeeping_loop():
-        last_key = schedule_key
-        scheduled = has_schedule
+    def housekeeping_loop(stop_event):
+        stamp, deadline, last_check = schedule_stamp, next_check, checked_at
         last_storage_write = time.monotonic()
         last_schedule_error = None
-        while not housekeeping_stop.is_set():
+        while not stop_event.is_set():
+            delay = 30
             try:
                 now = datetime.now()
-                key = _schedule_key(now)
-                if last_key is None or key[0] != last_key[0] or (scheduled and key != last_key):
-                    _, scheduled = _refresh_scheduled_visibility(now)
-                    last_key = key
+                current = _file_stamp(ASSIGNMENT_FILE)
+                if (last_check is None or now < last_check or current != stamp
+                        or (deadline is not None and now >= deadline)):
+                    _, deadline = _refresh_scheduled_visibility(now)
+                    stamp, last_check = current, now
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+                delay = 1
                 if str(error) != last_schedule_error:
                     log_schedule_failure(error)
                     last_schedule_error = str(error)
             else:
                 last_schedule_error = None
-            current = datetime.now()
             if time.monotonic() - last_storage_write >= STORAGE_WRITE_INTERVAL_SECONDS:
                 try:
                     write_storage_timestamp()
                     last_storage_write = time.monotonic()
                 except OSError:
-                    pass
-            housekeeping_stop.wait(max(0.01, 1.0 - current.microsecond / 1_000_000))
+                    delay = 1
+            if deadline is not None and last_schedule_error is None:
+                delay = min(delay, (deadline - datetime.now()).total_seconds())
+            stop_event.wait(delay)
 
-    housekeeping_thread = threading.Thread(target=housekeeping_loop, daemon=True)
+    housekeeping_thread = threading.Thread(
+        target=housekeeping_stop.run, args=(housekeeping_loop,), daemon=True
+    )
     housekeeping_thread.start()
     apply_scheduled_push_service()
 
@@ -1051,6 +1082,8 @@ def main():
     def wait_for_control_action():
         while True:
             action = wait_for_main_action(main_control_events)
+            if not action or action == "stop":
+                return
             if action == "exit":
                 exit_hwm(icon)
                 return
@@ -1066,6 +1099,8 @@ def main():
                 apply_scheduled_push_service()
 
     def on_icon_stop(_icon):
+        stop_main_control_wait(main_control_events)
+        control_thread.join()
         close_main_control_events(main_control_events)
 
     menu_action_handlers = {
@@ -1109,6 +1144,8 @@ def main():
             show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
 
     def build_tray_menu():
+        from dashboard.components.packages import available_tray_items, builtin_enabled
+
         components = available_tray_items(
             APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
             DATA_DIR / "component_permissions.json",
@@ -1157,25 +1194,34 @@ def main():
         menu_signature = None
     icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
 
-    def refresh_tray_menu():
+    def refresh_tray_menu(stop_event):
         nonlocal menu_signature, menu_stamp
+        # components 尚未创建时，监听上级目录以便在首次安装时接管
+        parent_watch = ComponentDirectoryWatch(APPLICATION_DIR, recursive=False)
         try:
-            while icon.visible:
-                time.sleep(2)
+            while not stop_event.is_set():
                 try:
+                    if not package_watch.handle:
+                        parent_watch.changed()
+                    changed = package_watch.changed()
+                    if package_watch.handle:
+                        parent_watch.close()
                     stamp = menu_inputs()
-                    if not package_watch.changed() and stamp == menu_stamp:
-                        continue
-                    menu_stamp = None
-                    new_menu, signature = build_tray_menu()
-                    if signature != menu_signature:
-                        icon.menu = new_menu
-                        menu_signature = signature
-                    menu_stamp = stamp
+                    if changed or stamp != menu_stamp:
+                        menu_stamp = None
+                        new_menu, signature = build_tray_menu()
+                        if signature != menu_signature:
+                            icon.menu = new_menu
+                            menu_signature = signature
+                        menu_stamp = stamp
                 except (OSError, ValueError, TypeError):
-                    continue
+                    menu_stamp = None
+                handle = package_watch.handle or parent_watch.handle
+                stop_event.wait(30 if handle and menu_stamp is not None else 2,
+                                extra_handle=handle)
         finally:
             package_watch.close()
+            parent_watch.close()
 
     if tray_click_action == "menu":
         try:
@@ -1191,14 +1237,20 @@ def main():
         except (AttributeError, ImportError, KeyError):
             pass
 
-    threading.Thread(target=wait_for_control_action, daemon=True).start()
-    def start_menu_refresh(_icon):
-        _icon.visible = True
-        threading.Thread(target=refresh_tray_menu, daemon=True, name="tray-menu-refresh").start()
+    control_thread = threading.Thread(target=wait_for_control_action, daemon=True)
+    control_thread.start()
+    menu_stop = ScheduleWakeup(DATA_DIR)
+    menu_thread = threading.Thread(target=menu_stop.run, args=(refresh_tray_menu,),
+                                   daemon=True, name="tray-menu-refresh")
+    menu_thread.start()
     if "--autostart" not in sys.argv:
         open_default_window()
-    icon.run(setup=start_menu_refresh)
-    on_icon_stop(icon)
+    try:
+        icon.run()
+    finally:
+        menu_stop.set()
+        menu_thread.join()
+        on_icon_stop(icon)
     wait_for_children_exit()
     if erase_data.is_set():
         wait_for_components_exit()
@@ -1210,6 +1262,7 @@ def main():
             for path in (RESOURCE_DIR / "push.log", RESOURCE_DIR / "crash.log", SPLASH_IMAGE_FILE):
                 path.unlink(missing_ok=True)
         except (OSError, ValueError) as error:
+            from tkinter import messagebox
             messagebox.showerror("移除数据失败", "部分数据可能已移除，请检查后重试\n{}".format(error))
 
 
@@ -1279,6 +1332,8 @@ if __name__ == "__main__":
     try:
         run_entry_point()
     except Exception:
+        import traceback
+
         crash_log = RESOURCE_DIR / "crash.log"
         try:
             crash_log.write_text(traceback.format_exc(), encoding="utf-8")

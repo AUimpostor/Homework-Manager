@@ -176,9 +176,7 @@ def build_standard_dashboard_page(page, categories):
     page.category_scroll.setWidget(page.category_stack)
     enable_auto_hide_scrollbars(page.category_scroll)
     # 视口宽度变化时需要按当前分类页面重新锁定高度
-    page.category_scroll.setHeightRefreshCallback(
-        page._refresh_category_stack_height
-    )
+    page.category_scroll.setHeightRefreshCallback(page._queue_category_height_refresh)
     right_layout.addWidget(page.category_scroll, 1)
     return layout, right, right_layout
 

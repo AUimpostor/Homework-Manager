@@ -15,29 +15,28 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import base64
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
-import tkinter as tk
 import winreg
 from ctypes import wintypes
 from pathlib import Path
-from xml.etree import ElementTree as ET
 
 from appInfo import APP_NAME
 
 
 class ComponentDirectoryWatch:
-    """Poll a recursive Windows change notification without walking the tree."""
+    """Monitor Windows directory changes without walking the tree."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, recursive=True):
         self.directory = directory
+        self.recursive = recursive
         self.handle = None
         self.identity = None
         api = self.api = ctypes.WinDLL("kernel32")
@@ -61,7 +60,7 @@ class ComponentDirectoryWatch:
         if identity != self.identity:
             self.close()
             # File and directory names, attributes, size and last write
-            handle = self.api.FindFirstChangeNotificationW(str(self.directory), True, 0x1F)
+            handle = self.api.FindFirstChangeNotificationW(str(self.directory), self.recursive, 0x1F)
             if handle and handle != wintypes.HANDLE(-1).value:
                 self.handle = handle
                 self.identity = identity
@@ -77,6 +76,46 @@ class ComponentDirectoryWatch:
         if self.handle:
             self.api.FindCloseChangeNotification(self.handle)
         self.handle = self.identity = None
+
+
+class ScheduleWakeup:
+    """Wait for shutdown, a data file change or a scheduling deadline."""
+
+    def __init__(self, directory):
+        self._stop = _create_event(None, manual_reset=True)
+        if not self._stop:
+            raise ctypes.WinError()
+        self._watch = ComponentDirectoryWatch(directory, recursive=False)
+
+    def set(self):
+        _set_event_handle(self._stop)
+
+    def run(self, loop):
+        try:
+            self._watch.changed()
+            loop(self)
+        finally:
+            self._watch.close()
+            _close_event(self._stop)
+
+    def is_set(self):
+        return _wait_for_event(self._stop, 0)
+
+    def wait(self, seconds, *, extra_handle=None):
+        handles = [self._stop]
+        if self._watch.handle:
+            handles.append(self._watch.handle)
+        else:
+            seconds = min(seconds, 1)
+        if extra_handle:
+            handles.append(extra_handle)
+        try:
+            _wait_for_any(handles, max(1, math.ceil(seconds * 1000)))
+        except OSError:
+            self._watch.close()
+            _wait_for_event(self._stop, 1000)
+        # Re-arm before the caller checks timestamps to avoid missing a write.
+        self._watch.changed()
 
 
 CONFIG_RELOAD_EVENTS = {
@@ -262,6 +301,8 @@ def enable_high_dpi():
 
 def configure_tk_scaling(window):
     """Set Tk's point scaling from the current display DPI."""
+    import tkinter as tk
+
     try:
         scaling = window.winfo_fpixels("1i") / 72.0
         window.tk.call("tk", "scaling", scaling)
@@ -485,7 +526,7 @@ def _lock_display_assignment_channel():
     return handle
 
 
-def notify_display_assignments_updated(data):
+def notify_display_assignments_updated(data, *, saved_file=None):
     """Publish a complete assignment snapshot without making the display reread its file."""
     if sys.platform != "win32":
         return False
@@ -510,6 +551,14 @@ def notify_display_assignments_updated(data):
     mapping = None
     view = None
     try:
+        # 在锁内检查，避免排队期间发生的档案恢复或计划更新被旧快照覆盖
+        if saved_file is not None:
+            path, original = saved_file
+            current = path.stat()
+            if (not os.path.samestat(original, current)
+                    or original.st_mtime_ns != current.st_mtime_ns
+                    or original.st_size != current.st_size):
+                return False
         mapping = kernel32.OpenFileMappingW(
             0x0006, False, DISPLAY_ASSIGNMENT_MAPPING
         )
@@ -535,7 +584,7 @@ def notify_display_assignments_updated(data):
     return True
 
 
-def read_display_assignment_snapshot(channel):
+def read_display_assignment_snapshot(channel, *, after_generation=0):
     """Read the latest snapshot while holding the cross-process IPC mutex."""
     if channel is None or sys.platform != "win32":
         return None
@@ -545,7 +594,7 @@ def read_display_assignment_snapshot(channel):
     try:
         generation = ctypes.c_ulonglong.from_address(view).value
         length = ctypes.c_ulong.from_address(view + 8).value
-        if generation == 0:
+        if generation <= after_generation:
             return None
         if length > DISPLAY_ASSIGNMENT_CAPACITY - DISPLAY_ASSIGNMENT_HEADER_SIZE:
             raise ValueError("显示器 IPC 作业数据长度无效")
@@ -589,6 +638,8 @@ def show_export_completed_notification(path):
     if sys.platform != "win32":
         return
     try:
+        import base64
+        from xml.etree import ElementTree as ET
         from appIdentity import APP_ID, notification_action_url
 
         directory = _export_location_directory()
@@ -770,6 +821,25 @@ def _create_event(name, *, manual_reset=False):
     return event
 
 
+def _set_event_handle(event):
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    if not kernel32.SetEvent(event):
+        raise ctypes.WinError()
+
+
+def _wait_for_any(handles, timeout_ms=0xFFFFFFFF):
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForMultipleObjects.argtypes = [
+        wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD
+    ]
+    array = (wintypes.HANDLE * len(handles))(*handles)
+    result = kernel32.WaitForMultipleObjects(len(handles), array, False, timeout_ms)
+    if result == -1:
+        raise ctypes.WinError()
+    return result
+
+
 def _wait_for_event(event, timeout_ms=0xFFFFFFFF):
     if event is None:
         return False
@@ -807,6 +877,19 @@ def create_config_reload_event(component="display"):
 
 def wait_for_config_reload(event):
     return _wait_for_event(event)
+
+
+def wait_for_display_event(shutdown_event, reload_event):
+    """Wait on both events with shutdown taking precedence."""
+    handles = [handle for handle in (shutdown_event, reload_event) if handle]
+    if not handles:
+        return None
+    return handles[_wait_for_any(handles)]
+
+
+def wake_display_listener(event):
+    if event:
+        _set_event_handle(event)
 
 
 def close_config_reload_event(event):
@@ -891,19 +974,23 @@ def request_main_action(action):
 def create_main_control_events():
     if sys.platform != "win32":
         return {}
-    return {action: _create_event(name) for action, name in MAIN_CONTROL_EVENTS.items()}
+    events = {"stop": _create_event(None)}
+    if not events["stop"]:
+        raise ctypes.WinError()
+    events.update({action: _create_event(name) for action, name in MAIN_CONTROL_EVENTS.items()})
+    return events
 
 
 def wait_for_main_action(events):
-    if not events:
+    active = [(action, event) for action, event in events.items() if event]
+    if not active:
         return False
+    actions, handles = zip(*active)
+    return actions[_wait_for_any(handles)]
 
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    while True:
-        for action, event in events.items():
-            if event and kernel32.WaitForSingleObject(event, 100) == 0:
-                return action
+
+def stop_main_control_wait(events):
+    _set_event_handle(events["stop"])
 
 
 def close_main_control_events(events):

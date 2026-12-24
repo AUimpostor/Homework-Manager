@@ -49,7 +49,6 @@ class LifecycleHost(QObject):
         self.timer = QTimer(self)
         self.timer.setInterval(750)
         self.timer.timeout.connect(self.check_grants)
-        self.timer.start()
 
     def report(self, *fields):
         log_lifecycle(self.root, *fields)
@@ -67,6 +66,7 @@ class LifecycleHost(QObject):
 
     def check_grants(self, force=False):
         if not self.running:
+            self.timer.stop()
             return
         try:
             paths = [self.root / "data" / name for name in ("components_enabled.json", "component_permissions.json")]
@@ -108,6 +108,8 @@ class LifecycleHost(QObject):
                         continue
                     if not self.deadline and isinstance(process, QProcess):
                         self.running.setdefault(process, (package, []))[1].append(item)
+                        if not self.timer.isActive():
+                            self.timer.start()
                         process.finished.connect(lambda *_, p=process: self.running.pop(p, None))
                         process.errorOccurred.connect(lambda error, p=process: self.running.pop(p, None)
                                                      if error == QProcess.ProcessError.FailedToStart else None)

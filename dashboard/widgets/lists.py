@@ -319,6 +319,9 @@ class DashboardSchemaList(QWidget):
         self._virtual = False
         self._viewport = None
         self._syncing_rows = False
+        self._visible_rows_timer = QTimer(self)
+        self._visible_rows_timer.setSingleShot(True)
+        self._visible_rows_timer.timeout.connect(self._sync_visible_rows)
         self._spacer_height = None
         self._live_indices = set()
         self._add_widget = None
@@ -383,7 +386,7 @@ class DashboardSchemaList(QWidget):
     def eventFilter(self, watched, event):
         if watched is self._viewport:
             if event.type() == QEvent.Type.Resize:
-                QTimer.singleShot(0, self, self._sync_visible_rows)
+                self._visible_rows_timer.start(0)
             return False
         if self._drag_active and event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Escape:
@@ -738,7 +741,6 @@ class DashboardSchemaList(QWidget):
             card = self._row_widgets[index][0]
             selected = index == self._selected_index
             if card.property("selected") == selected:
-                card.update()
                 continue
             card.set_selected(selected)
             style = card.style()
@@ -979,6 +981,7 @@ class DashboardSchemaList(QWidget):
         return new
 
     def _sync_visible_rows(self):
+        self._visible_rows_timer.stop()
         if not self._virtual or self._syncing_rows or not self.isVisible() or not self._row_widgets:
             return
         if self._viewport is None:
@@ -1051,7 +1054,7 @@ class DashboardSchemaList(QWidget):
     def moveEvent(self, event):
         super().moveEvent(event)
         if self._virtual:
-            QTimer.singleShot(0, self, self._sync_visible_rows)
+            self._visible_rows_timer.start(0)
 
     def _update_rows(self):
         # Keep unchanged cards, including their current focus and signal bindings.
@@ -1072,8 +1075,10 @@ class DashboardSchemaList(QWidget):
                     and card._snapshot == record
                     and (actions is not None and not actions.isHidden()) == (index == self._expanded_index)):
                 self._row_widgets[index] = previous.pop(old_index)
-                card._record = record
-                card.setProperty("rowIndex", index)
+                if isinstance(card, DashboardListCard):
+                    card._record = record
+                if old_index != index:
+                    card.setProperty("rowIndex", index)
             elif self._virtual and index >= self.INITIAL_ROWS and index != self._expanded_index:
                 height = self._spacer_height or self._row_widgets[0][0].sizeHint().height()
                 card = self._make_spacer(record, index, height)
@@ -1088,6 +1093,37 @@ class DashboardSchemaList(QWidget):
             card.hide()
             card.deleteLater()
 
+    def _update_in_place(self):
+        """同一批记录局部编辑时复用布局，屏外占位行只更新快照"""
+        changed = []
+        for index, record in enumerate(self._data):
+            card, actions = self._row_widgets[index]
+            if card._snapshot == record:
+                continue
+            if (not self._virtual or self._expansion_starts
+                    or actions is not None or index == self._expanded_index
+                    or self._key(card._snapshot, index) != self._key(record, index)
+                    or not self._can_defer(record)):
+                return False
+            changed.append(index)
+        for index in self._live_indices if self._virtual else self._row_widgets:
+            self._row_widgets[index][0]._record = self._data[index]
+        replaced = False
+        for index in changed:
+            old = self._row_widgets[index][0]
+            record = self._data[index]
+            if index not in self._live_indices:
+                old._snapshot = dict(record)
+                continue
+            self._replace_card(old, self._make_row(record, index))
+            replaced = True
+        if replaced:
+            self._refresh_selection_styles()
+            self._layout.activate()
+            self._sync_visible_rows()
+            self._notify_height_changed()
+        return True
+
     def set_data(self, data, *, force=False):
         self._finish_drop_animation()
         if self._drag_source is not None:
@@ -1100,17 +1136,14 @@ class DashboardSchemaList(QWidget):
             else None
         )
         self._data = list(data or [])
-        self._expanded_index = next(
+        self._expanded_index = None if expanded_key is None else next(
             (index for index, record in enumerate(self._data)
-             if expanded_key is not None and self._key(record, index) == expanded_key),
+             if self._key(record, index) == expanded_key),
             None,
         )
         if not force and len(self._data) == len(self._row_widgets) and (
             self._placeholder is not None or self._data
-        ) and all(self._row_widgets[i][0]._snapshot == record
-                  for i, record in enumerate(self._data)):
-            for i, record in enumerate(self._data):
-                self._row_widgets[i][0]._record = record
+        ) and self._update_in_place():
             return
         virtual = len(self._data) >= self.VIRTUAL_THRESHOLD and all(map(self._can_defer, self._data))
         if force or virtual != self._virtual or not self._data or self._placeholder is not None or self._expansion_starts:
@@ -1283,7 +1316,7 @@ class DashboardSchemaList(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._virtual and not self._syncing_rows:
-            QTimer.singleShot(0, self, self._sync_visible_rows)
+            self._visible_rows_timer.start(0)
         width = event.size().width()
         if width == self._last_flow_width:
             return
@@ -1294,7 +1327,7 @@ class DashboardSchemaList(QWidget):
         """向上查找持有 category_stack 的分类页面"""
         widget = self.parentWidget()
         while widget is not None:
-            if callable(getattr(widget, "_refresh_category_stack_height", None)):
+            if callable(getattr(widget, "_queue_category_height_refresh", None)):
                 return widget
             widget = widget.parentWidget()
         return None
@@ -1311,5 +1344,5 @@ class DashboardSchemaList(QWidget):
         self._height_notify_pending = False
         host = self._height_host()
         if host is not None:
-            host._refresh_category_stack_height()
+            host._queue_category_height_refresh()
 
