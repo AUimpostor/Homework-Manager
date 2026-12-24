@@ -15,7 +15,6 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import html
 import shutil
 
 from PySide6.QtCore import QPoint, QSize
@@ -569,14 +568,7 @@ class DashboardSettingsPage(DashboardPage):
         theme = self._controls["title_theme"].currentData()
         specification = TITLE_THEME_REGISTRY.get(theme, {})
         enabled = bool(specification.get("parameters"))
-        label = self._title_theme_params_link_spec["label"]
-        color = ACCENT if enabled else "#99969d"
         self._title_theme_params_link.setEnabled(enabled)
-        self._title_theme_params_link.setText(
-            '<a href="page-action" style="color: {}; text-decoration: underline;">{}</a>'.format(
-                color, html.escape(label)
-            )
-        )
 
     def _edit_title_theme_parameters(self, _link=None):
         theme = self._controls["title_theme"].currentData()

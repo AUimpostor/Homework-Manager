@@ -19,13 +19,14 @@
 
 import html
 
-from PySide6.QtCore import QEvent, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QEvent, Property, QPropertyAnimation, QTimer, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.widgets.inputs import SettingsComboBox, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.painting import _interpolate_color
 
 
 class SettingsLink(QLabel):
@@ -33,10 +34,47 @@ class SettingsLink(QLabel):
         super().__init__()
         self._label = html.escape(str(label))
         self._accent = accent
+        self._press_progress = 0.0
+        self._press_animation = QPropertyAnimation(self, b"pressProgress", self)
+        self._release_timer = QTimer(self)
+        self._release_timer.setSingleShot(True)
+        self._release_timer.setInterval(65)
+        self._release_timer.timeout.connect(lambda: self._set_pressed_feedback(False))
         self._update_color()
 
+    @Property(float)
+    def pressProgress(self):
+        return self._press_progress
+
+    @pressProgress.setter
+    def pressProgress(self, value):
+        self._press_progress = value
+        self._update_color()
+
+    def _set_pressed_feedback(self, pressed):
+        self._press_animation.stop()
+        self._press_animation.setDuration(20 if pressed else 80)
+        self._press_animation.setStartValue(self._press_progress)
+        self._press_animation.setEndValue(1.0 if pressed else 0.0)
+        self._press_animation.start()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._release_timer.stop()
+            self._set_pressed_feedback(True)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._release_timer.start()
+        super().mouseReleaseEvent(event)
+
     def _update_color(self):
-        color = self._accent if self.isEnabled() else "#99969d"
+        accent = QColor(self._accent)
+        gray = round(0.299 * accent.red() + 0.587 * accent.green() + 0.114 * accent.blue())
+        pressed_color = QColor(gray, gray, gray, accent.alpha())
+        color = (_interpolate_color(accent, pressed_color, self._press_progress).name()
+                 if self.isEnabled() else "#99969d")
         self.setText(
             f'<a href="page-action" style="color: {color}; '
             f'text-decoration: underline;">{self._label}</a>'
@@ -46,6 +84,12 @@ class SettingsLink(QLabel):
         super().changeEvent(event)
         if event.type() == QEvent.Type.EnabledChange and hasattr(self, "_label"):
             self._update_color()
+
+    def hideEvent(self, event):
+        self._release_timer.stop()
+        self._press_animation.stop()
+        self.pressProgress = 0.0
+        super().hideEvent(event)
 
 
 class DashboardComponents:
