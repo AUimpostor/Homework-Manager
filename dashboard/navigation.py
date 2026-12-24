@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from importlib import import_module
 import re
 
-from PySide6.QtCore import QEasingCurve, QPoint, Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
@@ -370,28 +370,15 @@ class DashboardNavigation:
     def _play_page_transition(self, incoming, outgoing, entering, fade_only=False):
         overlay = self._reveal_overlay
         overlay.setGeometry(self._stack.rect())
-        overlay.set_images(outgoing, incoming)
-        overlay.revealOpacity = 0.0
-        start_scale = 1.0 if fade_only else (0.97 if entering else 1.03)
-        overlay.revealScale = start_scale
-        overlay.show()
-        overlay.raise_()
-        self._title_bar.raise_()
-        self._reveal_animation.stop()
-        self._reveal_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self._reveal_animation.setStartValue(start_scale)
-        self._reveal_animation.setEndValue(1.0)
-        self._reveal_animation.start()
-        self._reveal_fade.stop()
-        self._reveal_fade.setDuration(180)
-        self._reveal_fade.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self._reveal_fade.setStartValue(0.0)
-        self._reveal_fade.setEndValue(1.0)
-        self._reveal_fade.start()
-
-    def _finish_reveal(self):
         self._input_guard.acquire("page")
         self._input_lock_timer.start(PAGE_TRANSITION_INPUT_LOCK_MS)
+        overlay.play(outgoing, incoming, entering=entering, fade_only=fade_only,
+                     loading=self._page_reveal_callback is not None)
+        self._title_bar.raise_()
+
+    def _finish_reveal(self):
+        self._input_lock_timer.stop()
+        self._input_guard.release("page")
         self._reveal_overlay.hide()
         self._reveal_overlay.clear_images()
         callback = self._page_reveal_callback

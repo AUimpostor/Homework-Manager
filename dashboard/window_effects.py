@@ -18,7 +18,6 @@
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
-    QElapsedTimer,
     QEvent,
     QObject,
     QParallelAnimationGroup,
@@ -29,6 +28,7 @@ from PySide6.QtCore import (
     QRectF,
     QSequentialAnimationGroup,
     QTimer,
+    QVariantAnimation,
     Qt,
     Signal,
 )
@@ -180,18 +180,33 @@ class PressScaleController(QObject):
         return super().eventFilter(watched, event)
 
 
+def _page_curve(x1, y1, x2, y2):
+    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1))
+    return curve
+
+
 class PageRevealOverlay(QWidget):
-    def __init__(self, parent=None):
+    FADE_IN_MS = 200
+    # 根据 60 FPS 录屏中的侧栏边缘和亮度分别拟合
+    SCALE_IN = _page_curve(0.06, 0.92, 0.34, 0.92)
+    FADE_IN = _page_curve(0.04, 0.90, 0.52, 0.91)
+    SCALE_OUT = QEasingCurve(QEasingCurve.Type.OutCubic)
+    FADE_OUT = _page_curve(0.3, 0, 0.7, 1)
+
+    def __init__(self, parent=None, *, background=Qt.GlobalColor.white):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._backdrop = QPixmap()
         self._snapshot = QPixmap()
-        self._reveal_scale = 1.0
-        self._reveal_opacity = 1.0
+        self._background = background
         self._press_layers = []
-        self._press_clock = QElapsedTimer()
+        self.animation = QVariantAnimation(self)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.valueChanged.connect(self.update)
         self.hide()
 
     def capture_outgoing(self, page, capture):
@@ -220,69 +235,87 @@ class PageRevealOverlay(QWidget):
             for effect in effects:
                 effect.capture = None
 
-    def set_images(self, backdrop, snapshot):
+    def play(self, backdrop, snapshot, *, entering, fade_only=False, loading=False):
+        self.animation.stop()
+        QApplication.instance().removeEventFilter(self)
         self._backdrop = backdrop
         self._snapshot = snapshot
-        self._press_clock.start()
+        self._fade_only = fade_only
+        self._loading = loading
+        # 返回时交换两页的缩放端点，仍按原来的缓出曲线播放
+        self._in_start, self._out_end = (0.95, 1.02) if entering else (1.02, 0.95)
+        # 骨架页淡入后立即构建内容，不等待完整的缩放尾段
+        duration = 500 if entering else 450
+        self.animation.setDuration(self.FADE_IN_MS if loading or fade_only else duration)
+        self.show()
+        self.raise_()
+        self.animation.start()
         self.update()
 
+    def allow_interruption(self):
+        if not self._loading and not self.isHidden():
+            QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        # 在输入送达真实控件前撤下快照，保留触发收尾的这次操作
+        if event.type() in (
+            QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress,
+            QEvent.Type.TouchBegin, QEvent.Type.ShortcutOverride, QEvent.Type.ContextMenu,
+        ) and isinstance(watched, QWidget) and watched.window() is self.window():
+            self.animation.setCurrentTime(self.animation.duration())
+        return False
+
     def clear_images(self):
+        QApplication.instance().removeEventFilter(self)
         self._press_layers.clear()
         self._backdrop = QPixmap()
         self._snapshot = QPixmap()
 
-    @Property(float)
-    def revealScale(self):
-        return self._reveal_scale
-
-    @revealScale.setter
-    def revealScale(self, value):
-        self._reveal_scale = value
-        self.update()
-
-    @Property(float)
-    def revealOpacity(self):
-        return self._reveal_opacity
-
-    @revealOpacity.setter
-    def revealOpacity(self, value):
-        self._reveal_opacity = value
-        self.update()
+    def _scale_about_center(self, painter, scale):
+        center = QRectF(self.rect()).center()
+        painter.translate(center)
+        painter.scale(scale, scale)
+        painter.translate(-center)
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        # 替换窗口像素，让快照的透明区域直接露出 DWM 背景
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(event.rect(), Qt.GlobalColor.transparent)
-        if not self._backdrop.isNull():
-            painter.drawPixmap(0, 0, self._backdrop)
-        if self._press_layers:
-            elapsed = self._press_clock.elapsed()
-            for image, pos, clip, start, peak in self._press_layers:
-                scale = start + (peak - start) * min(1.0, elapsed / 30)
-                scale += (1.0 - peak) * min(1.0, max(0, elapsed - 60) / 60)
-                painter.save()
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-                painter.setClipRegion(clip)
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                center = QRectF(QPointF(pos), image.deviceIndependentSize()).center()
-                painter.translate(center)
-                painter.scale(scale, scale)
-                painter.translate(-center)
-                painter.drawPixmap(pos, image)
-                painter.restore()
         if self._snapshot.isNull():
-            painter.end()
             return
-        painter.setOpacity(self._reveal_opacity)
-        center = QPointF(self.rect().center())
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        elapsed = self.animation.currentTime()
+        painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.translate(center)
-        painter.scale(self._reveal_scale, self._reveal_scale)
-        painter.translate(-center)
+        # 在主题底色上交替绘制，Source 让半透明侧栏最终仍能露出 DWM 背景
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(event.rect(), self._background)
+        if self._fade_only:
+            painter.drawPixmap(0, 0, self._backdrop)
+        elif elapsed < 80:
+            painter.save()
+            progress = self.SCALE_OUT.valueForProgress(elapsed / 100)
+            self._scale_about_center(painter, 1 + (self._out_end - 1) * progress)
+            painter.setOpacity(1 - self.FADE_OUT.valueForProgress(elapsed / 80))
+            painter.drawPixmap(0, 0, self._backdrop)
+            self._draw_press_layers(painter, elapsed)
+            painter.restore()
+        if not self._fade_only:
+            progress = self.SCALE_IN.valueForProgress(elapsed / self.animation.duration())
+            self._scale_about_center(painter, 1 + (self._in_start - 1) * (1 - progress))
+        painter.setOpacity(self.FADE_IN.valueForProgress(min(1, elapsed / self.FADE_IN_MS)))
         painter.drawPixmap(0, 0, self._snapshot)
         painter.end()
+
+    def _draw_press_layers(self, painter, elapsed):
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        for image, pos, clip, start, peak in self._press_layers:
+            scale = start + (peak - start) * min(1.0, elapsed / 30)
+            scale += (1.0 - peak) * min(1.0, max(0, elapsed - 60) / 60)
+            painter.save()
+            painter.setClipRegion(clip)
+            center = QRectF(QPointF(pos), image.deviceIndependentSize()).center()
+            painter.translate(center)
+            painter.scale(scale, scale)
+            painter.translate(-center)
+            painter.drawPixmap(pos, image)
+            painter.restore()
 
 
 class InputGuard(QWidget):

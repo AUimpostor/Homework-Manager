@@ -202,6 +202,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._input_lock_timer.timeout.connect(
             lambda: self._input_guard.release("page")
         )
+        self._input_lock_timer.timeout.connect(self._reveal_overlay.allow_interruption)
         if self._initial_page is not None:
             page = self._ensure_page(self._initial_page, self._initial_category)
             self._select_registered_category(page, self._initial_category)
@@ -412,17 +413,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         if self._home_initialized:
             search_sources.append(self.search)
         self._global_search = GlobalSearchController(self, search_sources)
-        self._reveal_overlay = PageRevealOverlay(self._stack)
-        self._reveal_animation = QPropertyAnimation(
-            self._reveal_overlay, b"revealScale", self
+        self._reveal_overlay = PageRevealOverlay(
+            self._stack, background=QColor(theme_color("#ffffff"))
         )
-        self._reveal_animation.setDuration(180)
-        self._reveal_animation.finished.connect(self._finish_reveal)
-        self._reveal_fade = QPropertyAnimation(
-            self._reveal_overlay, b"revealOpacity", self
-        )
-        self._reveal_fade.setDuration(180)
-        self._reveal_fade.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._reveal_overlay.animation.finished.connect(self._finish_reveal)
         self._title_bar = TitleBar(self, self._stack)
         self._position_title_bar()
         self._resize_handler = WindowResizeHandler(self, shell)
