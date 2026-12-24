@@ -21,12 +21,10 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QParallelAnimationGroup,
-    QPauseAnimation,
     QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
-    QSequentialAnimationGroup,
     QTimer,
     QVariantAnimation,
     Qt,
@@ -364,10 +362,9 @@ class InputGuard(QWidget):
 
 
 class CloseSnapshot(QWidget):
-    SCALE_DURATION = 60
-    SCALE_RATIO = 0.8
-    FADE_DELAY = 30
-    FADE_DURATION = 120
+    SCALE_DURATION = 180
+    SCALE_RATIO = 0.96
+    FADE_DURATION = 180
     PRESENT_DELAY = 16
     finished = Signal()
     presented = Signal()
@@ -398,16 +395,11 @@ class CloseSnapshot(QWidget):
         self._fade.setDuration(self.FADE_DURATION)
         self._fade.setStartValue(1.0)
         self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.Linear)
-
-        # 缩放一开始就播放，渐隐延后 30ms 再开始，两段动画并行重叠
-        delayed_fade = QSequentialAnimationGroup(self)
-        delayed_fade.addAnimation(QPauseAnimation(self.FADE_DELAY, self))
-        delayed_fade.addAnimation(self._fade)
+        self._fade.setEasingCurve(QEasingCurve.Type.InQuad)
 
         self._animation = QParallelAnimationGroup(self)
         self._animation.addAnimation(self._scale)
-        self._animation.addAnimation(delayed_fade)
+        self._animation.addAnimation(self._fade)
         self._animation.finished.connect(self._finish)
 
     def _get_scale_progress(self):
