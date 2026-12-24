@@ -274,15 +274,16 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
             padding-bottom: {round(4 * scale)}px;
         }}
         QLineEdit#settingsSearch {{
-            background: #ffffff;
+            background: {'rgba(43, 48, 54, 255)' if DARK_MODE else '#ffffff'};
             border: none;
             border-radius: 0px;
             color: #25252a;
+            {'placeholder-text-color: rgba(170, 180, 188, 255);' if DARK_MODE else ''}
             padding: 0px {search_pad_right}px 0px {search_pad_left}px;
             font-size: {max(10, round(16 * scale))}px;
         }}
         QLineEdit#settingsSearch:!focus {{
-            background: rgba(255, 255, 255, 150);
+            background: {'rgba(35, 40, 46, 255)' if DARK_MODE else 'rgba(255, 255, 255, 150)'};
         }}
     """
 

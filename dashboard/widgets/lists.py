@@ -210,6 +210,18 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
         self._deselect_animation.setEndValue(0.0)
         self._deselect_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._deselect_animation.valueChanged.connect(self._set_deselect_progress)
+        self._tap_feedback = QVariantAnimation(self)
+        self._tap_feedback.setDuration(160)
+        self._tap_feedback.setStartValue(1.0)
+        self._tap_feedback.setKeyValueAt(0.35, 1.0)
+        self._tap_feedback.setEndValue(0.0)
+        self._tap_feedback.valueChanged.connect(self.update)
+        self.clicked.connect(self.show_tap_feedback)
+
+    def show_tap_feedback(self):
+        self._tap_feedback.stop()
+        self._tap_feedback.start()
+        self.update()
 
     def _set_deselect_progress(self, value):
         self._deselect_progress = value
@@ -227,6 +239,12 @@ class DashboardListCard(_TapOnlyActivation, QWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        if self._tap_feedback.state() == QVariantAnimation.State.Running:
+            painter = QPainter(self)
+            color = QColor(theme_color(ACCENT))
+            color.setAlpha(round((58 if DARK_MODE else 36) * self._tap_feedback.currentValue()))
+            painter.fillRect(self.rect(), color)
+            painter.end()
         if self._deselect_progress > 0:
             painter = QPainter(self)
             color = QColor(theme_color(ACCENT))
@@ -453,9 +471,7 @@ class DashboardSchemaList(QWidget):
         scroller = QScroller.scroller(viewport)
         if scroller is not None:
             scroller.stop()
-        QScroller.ungrabGesture(
-            viewport, QScroller.ScrollerGestureType.TouchGesture
-        )
+        QScroller.ungrabGesture(viewport)
         self._touch_scroll_locked = True
         self._locked_scroll_viewport = viewport
 
@@ -855,6 +871,7 @@ class DashboardSchemaList(QWidget):
             tap_only=add_entry,
         )
         title.setObjectName("settingsRowLabel")
+        title.clicked.connect(host.show_tap_feedback)
         if add_entry:
             text_layout.addStretch(1)
         text_layout.addWidget(title)

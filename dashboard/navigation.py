@@ -314,7 +314,9 @@ class DashboardNavigation:
         self._sync_settings_titlebar()
 
     def _switch_page(self, page, entering, prepare=None, fade_only=False):
-        outgoing = self._capture_page_transition_frame(self._stack.currentWidget())
+        outgoing = self._reveal_overlay.capture_outgoing(
+            self._stack.currentWidget(), self._capture_page_transition_frame
+        )
         self._stack.layout().activate()
         if page is self._home_scroll_area:
             self._active_page = None

@@ -693,15 +693,16 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 font-size: {title_size}px;
             }}
             QLineEdit#searchBox, QLineEdit#settingsSearch {{
-                background: #ffffff;
+                background: {'rgba(43, 48, 54, 255)' if DARK_MODE else '#ffffff'};
                 color: #242328;
+                {'placeholder-text-color: rgba(170, 180, 188, 255);' if DARK_MODE else ''}
                 border: none;
                 border-radius: 0px;
                 padding: 0px {search_pad_right}px 0px {search_pad_left}px;
                 font-size: {search_size}px;
             }}
             QLineEdit#searchBox:!focus, QLineEdit#settingsSearch:!focus {{
-                background: rgba(255, 255, 255, 150);
+                background: {'rgba(35, 40, 46, 255)' if DARK_MODE else 'rgba(255, 255, 255, 150)'};
             }}
             QPushButton#featureCard {{
                 text-align: left;

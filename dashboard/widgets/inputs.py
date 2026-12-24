@@ -61,6 +61,7 @@ from inline_markdown import draw_inline_text, inline_html
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
+from dashboard.window_effects import PressScaleController
 from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border
 
 
@@ -900,6 +901,10 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         self.apply_scale(1.0)
         self._press_animation = QPropertyAnimation(self, b"pressProgress", self)
         self._press_animation.setDuration(20)
+        self._press_scale = PressScaleController(
+            self, pressed_scale=0.95, pressed_callback=self._set_pressed_feedback, hold_ms=65
+        )
+        self.released.connect(self._ensure_press_color_visible)
 
     def color(self):
         return self._color.name().upper()
@@ -928,23 +933,16 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         self._press_progress = value
         self.update()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._press_animation.stop()
-            self._press_animation.setDuration(20)
-            self._press_animation.setStartValue(self._press_progress)
-            self._press_animation.setEndValue(1.0)
-            self._press_animation.start()
-        super().mousePressEvent(event)
+    def _ensure_press_color_visible(self):
+        if self._press_animation.endValue() == 1.0:
+            self._press_scale.ensure_press_visible(self._press_animation)
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._press_animation.stop()
-            self._press_animation.setDuration(80)
-            self._press_animation.setStartValue(self._press_progress)
-            self._press_animation.setEndValue(0.0)
-            self._press_animation.start()
-        super().mouseReleaseEvent(event)
+    def _set_pressed_feedback(self, pressed):
+        self._press_animation.stop()
+        self._press_animation.setDuration(20 if pressed else 80)
+        self._press_animation.setStartValue(self._press_progress)
+        self._press_animation.setEndValue(1.0 if pressed else 0.0)
+        self._press_animation.start()
 
     def contextMenuEvent(self, event):
         event.ignore()

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.constants import ACCENT
-from dashboard.theme import theme_color, theme_stylesheet
+from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.widgets.painting import _font_glyph_icon, _paint_pixel_border
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
 from inline_markdown import inline_tooltip
@@ -62,8 +62,8 @@ class SearchLineEdit(MarkdownLineEdit):
         # for the animated reveal; the editor always owns its right edge.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        color = QColor(ACCENT if self.hasFocus() else "#303030")
-        if not self.hasFocus():
+        color = QColor(ACCENT if self.hasFocus() else ("#697781" if DARK_MODE else "#303030"))
+        if not self.hasFocus() and not DARK_MODE:
             color.setAlpha(150)
         border = _paint_pixel_border(self, painter, color, self._border_width)
         if border is None:
@@ -78,9 +78,9 @@ class SearchLineEdit(MarkdownLineEdit):
         margin = max(4.0, height * 0.19)
         rect = QRect(round(self.width() - border - margin - size),
                      round((height - size) / 2), size, size)
-        icon = _font_glyph_icon("\uE721", "#6e6a72", size)
+        icon = _font_glyph_icon("\uE721", "#b5c2c9" if DARK_MODE else "#6e6a72", size)
         painter.save()
-        if not self.hasFocus():
+        if not self.hasFocus() and not DARK_MODE:
             painter.setOpacity(150 / 255)
         icon.paint(painter, rect)
         painter.restore()
@@ -169,7 +169,7 @@ class GlobalSearchPopup(QListWidget):
                 self.setItemWidget(separator, line_host)
                 continue
             item = QListWidgetItem(
-                _font_glyph_icon(entry["glyph"], "#25252a", self._icon_size),
+                _font_glyph_icon(entry["glyph"], theme_color("#25252a"), self._icon_size),
                 entry["title"],
             )
             item.setData(Qt.ItemDataRole.UserRole, entry)

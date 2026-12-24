@@ -37,9 +37,12 @@ from PySide6.QtWidgets import QApplication, QGraphicsEffect, QWidget
 
 
 class PressScaleEffect(QGraphicsEffect):
+    painted = Signal()
+
     def __init__(self):
         super().__init__()
         self._press_scale = 1.0
+        self.capture = None
 
     @Property(float)
     def pressScale(self):
@@ -53,6 +56,9 @@ class PressScaleEffect(QGraphicsEffect):
     def draw(self, painter):
         offset = QPoint()
         pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, offset)
+        if self.capture is not None:
+            self.capture(pixmap, offset)
+            return
         center = self.boundingRect().center()
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -62,26 +68,30 @@ class PressScaleEffect(QGraphicsEffect):
         painter.translate(-center)
         painter.drawPixmap(offset, pixmap)
         painter.restore()
+        self.painted.emit()
 
 
 class PressScaleController(QObject):
-    """按压反馈：鼠标靠按住时长，触屏靠最小可见时长补足"""
+    """按下时缩小，松开时回弹"""
 
-    MIN_VISIBLE_PRESS_MS = 90
-
-    def __init__(self, widget):
+    def __init__(self, widget, *, pressed_scale=0.97, pressed_callback=None, hold_ms=0):
         super().__init__(widget)
+        self._pressed_scale = pressed_scale
+        self._pressed_callback = pressed_callback
         self._effect = PressScaleEffect()
         widget.setGraphicsEffect(self._effect)
         self._effect.setEnabled(False)
         self._animation = QPropertyAnimation(self._effect, b"pressScale", self)
         self._animation.finished.connect(self._on_animation_finished)
-        self._press_clock = QElapsedTimer()
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(hold_ms)
+        self._hold.timeout.connect(self._finish_hold)
+        self._awaiting_paint = False
+        if hold_ms:
+            self._effect.painted.connect(self._on_painted)
         self._press_position = QPoint()
         self._pressed = False
-        self._release_timer = QTimer(self)
-        self._release_timer.setSingleShot(True)
-        self._release_timer.timeout.connect(self._release)
         widget.installEventFilter(self)
 
     def _animate_to(self, scale, duration):
@@ -93,43 +103,71 @@ class PressScaleController(QObject):
         self._animation.start()
 
     def _on_animation_finished(self):
-        if abs(self._effect.pressScale - 1.0) < 0.001:
+        if self._animation.endValue() == 1.0:
             self._effect.setEnabled(False)
+        elif self._hold.interval():
+            self._awaiting_paint = True
+            self._effect.update()
+        elif not self._pressed:
+            self._start_rebound()
+
+    def _on_painted(self):
+        if self._awaiting_paint:
+            self._awaiting_paint = False
+            self._hold.start()
+
+    def _finish_hold(self):
+        if not self._pressed:
+            self._start_rebound()
 
     def _notify_pressed(self, pressed):
-        """按压态开始/结束（含最小可见时长补足后）的回调"""
+        if self._pressed_callback is not None:
+            self._pressed_callback(pressed)
 
     def _begin_press(self, position):
-        self._release_timer.stop()
-        self._press_clock.restart()
+        self._awaiting_paint = False
+        self._hold.stop()
         self._press_position = position
         self._pressed = True
-        self._animate_to(0.97, 30)
         self._notify_pressed(True)
+        self._animate_to(self._pressed_scale, 30)
 
-    def _release(self, duration=60):
-        self._pressed = False
+    def _start_rebound(self, duration=60):
+        self._awaiting_paint = False
+        self._hold.stop()
         self._animate_to(1.0, duration)
         self._notify_pressed(False)
 
+    @staticmethod
+    def ensure_press_visible(animation):
+        # 同一帧内按下并松开时，让 clicked 中的转场快照也能捕获按压态
+        if animation.state() == QPropertyAnimation.State.Running and animation.currentTime() == 0:
+            animation.setCurrentTime(animation.duration() // 2)
+
+    def _release(self):
+        self._pressed = False
+        # 快速松开时只推迟回弹，按下动画结束后再恢复缩放和颜色
+        if self._animation.state() == QPropertyAnimation.State.Running:
+            self.ensure_press_visible(self._animation)
+        elif not self._awaiting_paint and not self._hold.isActive():
+            self._start_rebound()
+
     def _cancel_press(self):
-        self._release_timer.stop()
-        self._release(30)
+        self._pressed = False
+        self._start_rebound(30)
 
     def eventFilter(self, watched, event):
         event_type = event.type()
-        if event_type == QEvent.Type.MouseButtonPress:
-            if event.button() == Qt.MouseButton.LeftButton:
+        if event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            if watched.isEnabled() and event.button() == Qt.MouseButton.LeftButton:
                 self._begin_press(event.globalPosition().toPoint())
         elif event_type == QEvent.Type.MouseButtonRelease:
             if event.button() == Qt.MouseButton.LeftButton and self._pressed:
-                # 触屏点击的 press/release 间隔只有几毫秒，补足到可感知时长再回弹
-                remaining = self.MIN_VISIBLE_PRESS_MS - self._press_clock.elapsed()
-                if remaining > 0:
-                    self._pressed = False
-                    self._release_timer.start(remaining)
-                else:
-                    self._release()
+                self._release()
+        elif (event_type == QEvent.Type.Hide and watched.graphicsEffect() is self._effect
+              and self._hold.interval() and self._effect.isEnabled()):
+            # 页面隐藏后不会再绘制，清掉等待状态，避免返回时重播
+            self._cancel_press()
         elif event_type == QEvent.Type.MouseMove and self._pressed:
             # 触屏合成的移动不算拖动，避免手指轻微滑动就吃掉点击反馈
             real_mouse = event.source() == Qt.MouseEventSource.MouseEventNotSynthesized
@@ -152,14 +190,44 @@ class PageRevealOverlay(QWidget):
         self._snapshot = QPixmap()
         self._reveal_scale = 1.0
         self._reveal_opacity = 1.0
+        self._press_layers = []
+        self._press_clock = QElapsedTimer()
         self.hide()
+
+    def capture_outgoing(self, page, capture):
+        # 只在旧页面截图时分离按钮，原控件隐藏后由转场层继续绘制
+        self._press_layers.clear()
+        effects = []
+        try:
+            for controller in page.findChildren(PressScaleController):
+                effect = controller._effect
+                button = controller.parent()
+                if (button.graphicsEffect() is not effect or not effect.isEnabled()
+                        or not button.isVisibleTo(page)):
+                    continue
+                origin = button.mapTo(page, QPoint())
+                clip = button.visibleRegion().translated(origin)
+                if clip.isEmpty():
+                    continue
+                def save(pixmap, offset, pos=origin, region=clip, ctrl=controller):
+                    self._press_layers.append((
+                        pixmap, pos + offset, region, ctrl._effect.pressScale, ctrl._pressed_scale
+                    ))
+                effect.capture = save
+                effects.append(effect)
+            return capture(page)
+        finally:
+            for effect in effects:
+                effect.capture = None
 
     def set_images(self, backdrop, snapshot):
         self._backdrop = backdrop
         self._snapshot = snapshot
+        self._press_clock.start()
         self.update()
 
     def clear_images(self):
+        self._press_layers.clear()
         self._backdrop = QPixmap()
         self._snapshot = QPixmap()
 
@@ -188,6 +256,21 @@ class PageRevealOverlay(QWidget):
         painter.fillRect(event.rect(), Qt.GlobalColor.transparent)
         if not self._backdrop.isNull():
             painter.drawPixmap(0, 0, self._backdrop)
+        if self._press_layers:
+            elapsed = self._press_clock.elapsed()
+            for image, pos, clip, start, peak in self._press_layers:
+                scale = start + (peak - start) * min(1.0, elapsed / 30)
+                scale += (1.0 - peak) * min(1.0, max(0, elapsed - 60) / 60)
+                painter.save()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                painter.setClipRegion(clip)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                center = QRectF(QPointF(pos), image.deviceIndependentSize()).center()
+                painter.translate(center)
+                painter.scale(scale, scale)
+                painter.translate(-center)
+                painter.drawPixmap(pos, image)
+                painter.restore()
         if self._snapshot.isNull():
             painter.end()
             return

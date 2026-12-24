@@ -143,6 +143,12 @@ class MarkdownItemDelegate(QStyledItemDelegate):
 
 
 class MarkdownMenu(QMenu):
+    def mousePressEvent(self, event):
+        # Qt 每次按下都会重置此属性，需在菜单关闭前阻止点击重放到下层按钮
+        if not self.rect().contains(event.position().toPoint()):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        super().mousePressEvent(event)
+
     def paintEvent(self, event):
         formatted = {
             action for action in self.actions()
