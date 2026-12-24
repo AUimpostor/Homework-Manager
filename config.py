@@ -123,9 +123,9 @@ DEFAULT_CONFIG = {
     "display_text_shadow_enabled": False,
     "display_text_shadow_radius": 3,
     "display_text_shadow_strength": 60,
-    "display_text_outline_enabled": False,
-    "display_text_outline_color": "#000000",
-    "display_text_outline_radius": 1,
+    "display_text_outline_enabled": True,
+    "display_text_outline_color": "#55557F",
+    "display_text_outline_radius": 2,
     "title_alignment": "right",
     "assignment_alignment": "right",
     "title_theme": "basic_color_block",
@@ -192,7 +192,7 @@ DISPLAY_ANIMATION_REGISTRY = {
     "seamless_scroll": {
         "label": "无缝滚动",
         "defaults": {
-            "seamless_step_interval": 20,
+            "seamless_step_interval": 16,
             "seamless_step_size": 1,
             "seamless_loop_pause": 0,
             "seamless_loop_gap_permill": 80,
