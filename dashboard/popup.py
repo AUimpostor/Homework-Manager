@@ -280,7 +280,7 @@ class DashboardPopupLayer(QWidget):
             self.back_button, b"arrowOffset", self
         )
         self._back_arrow_animation.setDuration(360)
-        self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._back_arrow_animation.setEasingCurve(QEasingCurve.Type.Linear)
         self._back_arrow_animation.finished.connect(self._reset_back_arrow)
         self._shade_animation = QPropertyAnimation(self, b"shadeOpacity", self)
         self._shade_animation.setDuration(350)
@@ -470,6 +470,11 @@ class DashboardPopupLayer(QWidget):
         self._back_arrow_animation.stop()
         self._reset_back_arrow()
         self._back_arrow_animation.setStartValue(0.0)
+        arrow_width = QFontMetrics(self.back_button._arrow_font).horizontalAdvance("\uE72B")
+        slide_out = self.back_button._arrow_left_padding + 1.5 * arrow_width
+        self._back_arrow_animation.setKeyValueAt(
+            0.4, min(float(self.back_button.width()), slide_out)
+        )
         self._back_arrow_animation.setEndValue(float(self.back_button.width()))
         self._back_arrow_animation.start()
 
