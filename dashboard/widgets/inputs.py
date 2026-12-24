@@ -1318,7 +1318,7 @@ class NumberSlider(QWidget):
                 background: {handle_hover_color};
             }}
             QSlider::handle:horizontal:pressed {{
-                background: #69C8D0;
+                background: rgb(211, 211, 211);
             }}
             QSlider::handle:horizontal:disabled {{
                 background: #aaaaaa;
