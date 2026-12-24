@@ -28,6 +28,29 @@ REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
 UNINSTALL_REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_ID
 
 
+def remove_app_registration():
+    """Remove this application's per-user registry keys and Start menu shortcut."""
+    def delete_tree(path):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+                while True:
+                    try:
+                        child = winreg.EnumKey(key, 0)
+                    except OSError as error:
+                        if getattr(error, "winerror", None) == 259:
+                            break
+                        raise
+                    delete_tree(path + "\\" + child)
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+        except FileNotFoundError:
+            pass
+
+    for path in (REGISTRY_PATH, UNINSTALL_REGISTRY_PATH, "Software\\Classes\\" + APP_ID):
+        delete_tree(path)
+    shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / (APP_NAME + ".lnk")
+    shortcut.unlink(missing_ok=True)
+
+
 def application_dir():
     return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 

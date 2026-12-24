@@ -64,7 +64,7 @@
       "children": [
         {
           "type": "link",
-          "label": "恢复默认配置",
+          "label": "移除所有数据",
           "mode": "goto",
           "action": {
             "$binding": "reset_config"

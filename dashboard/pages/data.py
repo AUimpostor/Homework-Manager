@@ -24,13 +24,11 @@ from PySide6.QtWidgets import QFileDialog
 
 from config import (
     BACKUP_EXTENSIONS,
-    DEFAULT_CONFIG,
     backup_directory,
     backup_display_name,
     backup_modified_time,
     copy_archive_file,
     copy_custom_archive,
-    create_config_backup,
     create_manual_backup,
     data_directory,
     list_backups,
@@ -40,7 +38,6 @@ from config import (
     next_backup_path,
     restore_backup,
     save_assignment_data,
-    save_config,
     validate_custom_archive,
 )
 from dashboard.archives import (
@@ -57,6 +54,7 @@ from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.inputs import SettingsLineEdit, SettingsSwitch
 from runtime import (
     notify_config_saved,
+    request_main_action,
     show_export_completed_notification,
     show_windows_notification,
     update_display_startup,
@@ -432,25 +430,11 @@ class DashboardDataPage(DashboardPage):
 
     def _reset_config(self):
         def confirm():
-            config = dict(DEFAULT_CONFIG)
-            current = load_config(CONFIG_FILE)
-            for key in ("school", "class"):
-                config[key] = current.get(key, config[key])
-            try:
-                create_config_backup(APPLICATION_DIR)
-                save_config(CONFIG_FILE, config)
-                update_display_startup(
-                    bool(config.get("auto_start_display", True))
-                )
-            except (OSError, ValueError) as error:
-                self.dashboard.show_message_popup("恢复失败", str(error))
-                return
             self.dashboard.close_popup_page()
-            self._after_restore()
-            show_windows_notification("已恢复默认配置", "恢复完成")
+            request_main_action("erase_data")
 
         self.dashboard.show_top_level_popup(
-            "恢复默认配置",
+            "移除所有数据",
             entries=_load_dashboard_entries("popup/data/reset_config.json", {
                 "close_popup_page": self.dashboard.close_popup_page,
                 "confirm": confirm,

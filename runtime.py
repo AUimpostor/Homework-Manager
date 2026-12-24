@@ -139,6 +139,7 @@ def component_running(component):
     return True
 MAIN_CONTROL_EVENTS = {
     "exit": "Local\\HomeworkManagerExit",
+    "erase_data": "Local\\HomeworkManagerEraseData",
     "restart": "Local\\HomeworkManagerRestart",
     "open": "Local\\HomeworkManagerOpen",
     # 定时推送设置变更后，通知主进程重新判定常驻服务是否启动

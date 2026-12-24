@@ -80,7 +80,7 @@ class SearchLineEdit(MarkdownLineEdit):
                      round((height - size) / 2), size, size)
         icon = _font_glyph_icon("\uE721", "#b5c2c9" if DARK_MODE else "#6e6a72", size)
         painter.save()
-        if not self.hasFocus() and not DARK_MODE:
+        if not self.hasFocus():
             painter.setOpacity(150 / 255)
         icon.paint(painter, rect)
         painter.restore()

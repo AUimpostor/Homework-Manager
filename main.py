@@ -75,6 +75,7 @@ from runtime import (
     wait_for_main_action,
     wait_for_splash_event,
     show_windows_notification,
+    update_display_startup,
     handle_export_location_notification,
 )
 from subscriptionService import SETTINGS_NAME, load_push_schedule, maybe_send_scheduled
@@ -83,6 +84,7 @@ from appIdentity import (
     is_app_registered,
     register_app,
     register_uninstall_entry,
+    remove_app_registration,
     registered_app_version,
     registered_uninstall_command,
 )
@@ -836,6 +838,7 @@ def shutdown_components(host=None):
 
 _SCHEDULE_SERVICE_LOCK = threading.Lock()
 _SCHEDULE_SERVICE_STOP = None
+_SCHEDULE_SERVICE_THREADS = []
 
 
 def scheduled_push_enabled():
@@ -895,9 +898,12 @@ def apply_scheduled_push_service():
         if enabled and not running:
             stop_event = threading.Event()
             _SCHEDULE_SERVICE_STOP = stop_event
-            threading.Thread(
+            thread = threading.Thread(
                 target=_scheduled_push_loop, args=(stop_event,), daemon=True
-            ).start()
+            )
+            _SCHEDULE_SERVICE_THREADS[:] = [item for item in _SCHEDULE_SERVICE_THREADS if item.is_alive()]
+            _SCHEDULE_SERVICE_THREADS.append(thread)
+            thread.start()
         elif not enabled and running:
             _SCHEDULE_SERVICE_STOP.set()
             _SCHEDULE_SERVICE_STOP = None
@@ -909,6 +915,10 @@ def stop_scheduled_push_service():
         if _SCHEDULE_SERVICE_STOP is not None:
             _SCHEDULE_SERVICE_STOP.set()
             _SCHEDULE_SERVICE_STOP = None
+        threads = _SCHEDULE_SERVICE_THREADS[:]
+        _SCHEDULE_SERVICE_THREADS.clear()
+    for thread in threads:
+        thread.join()
 
 
 def main():
@@ -961,12 +971,15 @@ def main():
     ensure_display_running()
     tray_click_action = load_tray_click_action()
 
+    housekeeping_stop = threading.Event()
+    erase_data = threading.Event()
+
     def housekeeping_loop():
         last_key = schedule_key
         scheduled = has_schedule
         last_storage_write = time.monotonic()
         last_schedule_error = None
-        while True:
+        while not housekeeping_stop.is_set():
             try:
                 now = datetime.now()
                 key = _schedule_key(now)
@@ -986,9 +999,10 @@ def main():
                     last_storage_write = time.monotonic()
                 except OSError:
                     pass
-            time.sleep(max(0.01, 1.0 - current.microsecond / 1_000_000))
+            housekeeping_stop.wait(max(0.01, 1.0 - current.microsecond / 1_000_000))
 
-    threading.Thread(target=housekeeping_loop, daemon=True).start()
+    housekeeping_thread = threading.Thread(target=housekeeping_loop, daemon=True)
+    housekeeping_thread.start()
     apply_scheduled_push_service()
 
     lifecycle_host = launch_lifecycle_host("startup_items")
@@ -1010,17 +1024,22 @@ def main():
         else:
             open_dashboard()
 
-    def stop_hwm(icon, restart=False):
+    def stop_hwm(icon, restart=False, erase=False):
         if not stopping.acquire(blocking=False):
             return
         if restart:
             start_restart_helper()
+        if erase:
+            erase_data.set()
+        housekeeping_stop.set()
+        housekeeping_thread.join()
         stop_scheduled_push_service()
         shutdown_components(lifecycle_host)
-        try:
-            write_storage_timestamp()
-        except OSError:
-            pass
+        if not erase:
+            try:
+                write_storage_timestamp()
+            except OSError:
+                pass
         icon.stop()
 
     def exit_hwm(icon, _item=None):
@@ -1034,6 +1053,9 @@ def main():
             action = wait_for_main_action(main_control_events)
             if action == "exit":
                 exit_hwm(icon)
+                return
+            if action == "erase_data":
+                stop_hwm(icon, erase=True)
                 return
             if action == "restart":
                 restart_hwm(icon)
@@ -1178,6 +1200,17 @@ def main():
     icon.run(setup=start_menu_refresh)
     on_icon_stop(icon)
     wait_for_children_exit()
+    if erase_data.is_set():
+        wait_for_components_exit()
+        try:
+            update_display_startup(False)
+            remove_app_registration()
+            if DATA_DIR.exists():
+                shutil.rmtree(DATA_DIR)
+            for path in (RESOURCE_DIR / "push.log", RESOURCE_DIR / "crash.log", SPLASH_IMAGE_FILE):
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("移除数据失败", "部分数据可能已移除，请检查后重试\n{}".format(error))
 
 
 def run_entry_point():
