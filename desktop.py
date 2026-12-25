@@ -53,6 +53,7 @@ from dashboard.theme import dashboard_colors, theme_stylesheet
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import SIZES, TILES_FILE, pack_tiles, read_board, save_board, supported
+from desktop_wallpaper import Wallpaper
 from display import (
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
     wrapped_assignment_lines,
@@ -374,6 +375,7 @@ class Desktop(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnBottomHint)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
+        self.wallpaper = Wallpaper(self)
         self.setWindowTitle(TITLE)
         self.config = config
         self.dark, color = dashboard_colors(config)
@@ -897,6 +899,7 @@ class Desktop(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.wallpaper.start()
         if not event.spontaneous():
             tween(self, "_window", 0, 1, 150, self.set_desktop_opacity)
         if self.sidebar.isWindow():
@@ -904,6 +907,7 @@ class Desktop(QWidget):
             self.sidebar.show()
 
     def hideEvent(self, event):
+        self.wallpaper.stop()
         if self.sidebar.isWindow():
             self.sidebar.hide()
         super().hideEvent(event)
@@ -924,6 +928,7 @@ class Desktop(QWidget):
 
     def closeEvent(self, event):
         if self.closing:
+            self.wallpaper.stop()
             self.timer.stop()
             if hasattr(self.sidebar, "_slide"):
                 self.sidebar._slide.stop()
@@ -940,7 +945,7 @@ class Desktop(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        self.wallpaper.paint(painter)
         painter.fillRect(self.rect(), self.background_color())
         painter.end()
 
@@ -1068,6 +1073,7 @@ def main():
         window.setScreen(screen)
         window.setGeometry(screen.availableGeometry())
         screen.availableGeometryChanged.connect(window.setGeometry)
+        screen.geometryChanged.connect(window.wallpaper.start)
         window.show()
         request_main_action("desktop_started")
 
