@@ -43,6 +43,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QListView,
@@ -251,6 +252,86 @@ class SettingsTimeEdit(QWidget):
             ],
         }], self.dashboard)
         self.dashboard.show_top_level_popup("选择时间", custom_content=content)
+
+
+def _file_type_filter(file_types):
+    if file_types is None:
+        return "所有文件 (*)"
+    entries = (
+        [part.strip() for part in file_types.split(";;")]
+        if isinstance(file_types, str)
+        else [str(part).strip() for part in file_types]
+    )
+    filters = []
+    patterns = []
+    for entry in entries:
+        if not entry:
+            continue
+        if "(" in entry and ")" in entry:
+            filters.append(entry)
+            continue
+        pattern = entry
+        if not pattern.startswith("*"):
+            pattern = "*" + (pattern if pattern.startswith(".") else "." + pattern)
+        if pattern not in patterns:
+            patterns.append(pattern)
+    if patterns:
+        filters.insert(0, "支持的文件 ({})".format(" ".join(patterns)))
+    return ";;".join(filters) if filters else "所有文件 (*)"
+
+
+class SettingsBrowseEdit(QWidget):
+    """A compact path field with a Browse button that selects a file or folder."""
+
+    textChanged = Signal(str)
+
+    def __init__(self, file_types=None, parent=None, *, title="选择文件", button_text="浏览", directory=False):
+        super().__init__(parent)
+        self._file_types = file_types
+        self._title = title
+        self._directory = directory
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.editor = SettingsLineEdit()
+        self.editor.textChanged.connect(self.textChanged)
+        self.button = DashboardColorButton(button_text)
+        self.button.clicked.connect(self._browse)
+        layout.addWidget(self.editor)
+        layout.addWidget(self.button)
+        layout.addStretch(1)
+        self.apply_scale(1.0)
+
+    def text(self):
+        return self.editor.text()
+
+    def setText(self, value):
+        self.editor.setText(value)
+
+    def apply_scale(self, scale):
+        self.layout().setSpacing(round(8 * scale))
+        self.editor.apply_scale(scale)
+        self.button.apply_scale(scale)
+        self.button.setFixedWidth(max(round(100 * scale), self.button.minimumWidth()))
+        self.editor.setFixedWidth(max(
+            1,
+            round(NumberSlider.SLIDER_WIDTH * scale)
+            - self.button.width()
+            - self.layout().spacing(),
+        ))
+
+    def _browse(self):
+        initial = self.editor.text().strip()
+        if self._directory:
+            path = QFileDialog.getExistingDirectory(
+                self.window(), self._title, initial
+            )
+        else:
+            path, _selected = QFileDialog.getOpenFileName(
+                self.window(), self._title, initial,
+                _file_type_filter(self._file_types),
+            )
+        if path:
+            self.editor.setText(path)
 
 
 class _HoverAnimation:

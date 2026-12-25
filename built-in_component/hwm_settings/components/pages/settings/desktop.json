@@ -1,0 +1,51 @@
+{
+  "entries": [
+    {
+      "type": "title",
+      "label": "侧边栏"
+    },
+    {
+      "type": "text",
+      "id": "desktop_notice",
+      "text": {
+        "$binding": "desktop_notice"
+      }
+    },
+    {
+      "type": "title",
+      "label": "操作和项目"
+    },
+    {
+      "type": "list",
+      "id": "desktop_sidebar_items",
+      "schema": {
+        "key": "id",
+        "item": {
+          "title": "title",
+          "subtitle": "subtitle"
+        },
+        "icon": {
+          "$binding": "sidebar_icon"
+        },
+        "empty_text": "暂无操作或项目",
+        "add_entry": true,
+        "add_title": "添加操作或项目",
+        "add_icon": "\uE710",
+        "add_callback": {
+          "$binding": "add_sidebar_item"
+        },
+        "reorder_callback": {
+          "$binding": "reorder_sidebar_items"
+        },
+        "expandable": {
+          "actions": {
+            "$binding": "sidebar_actions"
+          }
+        }
+      },
+      "data": {
+        "$binding": "sidebar_items"
+      }
+    }
+  ]
+}

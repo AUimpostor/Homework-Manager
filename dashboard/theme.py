@@ -44,17 +44,22 @@ def windows_accent_color():
         return None
 
 
+def dashboard_colors(config):
+    mode = config.get("dashboard_color", "windows")
+    dark = mode == "dark" or (mode == "windows" and windows_uses_dark_colors())
+    accent_mode = config.get("dashboard_accent", "preset")
+    accent = {
+        "windows": windows_accent_color() if accent_mode == "windows" else None,
+        "light": "#315E7D",
+        "dark": "#69c8d0",
+        "custom": config.get("dashboard_custom_accent"),
+    }.get(accent_mode) or ("#69c8d0" if dark else "#315E7D")
+    return dark, accent
+
+
 _config = load_config(CONFIG_FILE)
 COLOR_MODE = _config.get("dashboard_color", "windows")
-DARK_MODE = COLOR_MODE == "dark" or (COLOR_MODE == "windows" and windows_uses_dark_colors())
-_preset_accent = "#69c8d0" if DARK_MODE else "#315E7D"
-_accent_mode = _config.get("dashboard_accent", "preset")
-ACCENT = {
-    "windows": windows_accent_color() if _accent_mode == "windows" else None,
-    "light": "#315E7D",
-    "dark": "#69c8d0",
-    "custom": _config.get("dashboard_custom_accent"),
-}.get(_accent_mode) or _preset_accent
+DARK_MODE, ACCENT = dashboard_colors(_config)
 SECONDARY_ACCENT = "#315E7D" if DARK_MODE else "#4c8db4"
 
 

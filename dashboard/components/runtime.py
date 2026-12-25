@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""Run permissioned third-party component actions and JSON-line workers."""
+"""Run permissioned external component actions and JSON-line workers."""
 
 import json
 import base64

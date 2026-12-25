@@ -287,6 +287,7 @@ def main():
     # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
     shutdown_event = create_shutdown_event("fluent_dashboard")
     page_event = create_dashboard_page_event("assignment")
+    route_event = create_dashboard_page_event("route")
     app = QApplication(sys.argv)
     app.setApplicationName("Homework Manager")
     app.setStyle("windowsvista")
@@ -337,6 +338,7 @@ def main():
         show_windows_notification(message, "加载仪表盘失败")
         close_shutdown_event(shutdown_event)
         close_shutdown_event(page_event)
+        close_shutdown_event(route_event)
         return 1
     if icon_path.is_file():
         window.setWindowIcon(QIcon(str(icon_path)))
@@ -349,6 +351,7 @@ def main():
             splash.close()
         close_shutdown_event(shutdown_event)
         close_shutdown_event(page_event)
+        close_shutdown_event(route_event)
         return 0
     window.show()
     if splash is not None:
@@ -371,6 +374,7 @@ def main():
     window.show_component_startup_error()
     window.set_shutdown_event(shutdown_event)
     window.set_page_event(page_event)
+    window.set_route_event(route_event)
     QTimer.singleShot(0, window.start_shutdown_watcher)
     QTimer.singleShot(0, window.start_page_watcher)
     return app.exec()

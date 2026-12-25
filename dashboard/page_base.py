@@ -49,6 +49,7 @@ from dashboard.page_layout import (
 from dashboard.widgets.inputs import (
     LongTextEdit,
     NumberSlider,
+    SettingsBrowseEdit,
     SettingsColorButton,
     SettingsComboBox,
     SettingsLineEdit,
@@ -180,6 +181,9 @@ class DashboardPage(QWidget):
             control = SettingsTimeEdit(
                 self.dashboard, output=spec.get("output", "hh:mm"), ranges=spec.get("ranges"),
             )
+            signal = control.textChanged
+        elif kind == "browse":
+            control = SettingsBrowseEdit(file_types=spec.get("file_types"))
             signal = control.textChanged
         elif kind == "long_text":
             control = LongTextEdit()
@@ -585,7 +589,7 @@ class DashboardPage(QWidget):
     def _scale_control(control, scale):
         if isinstance(control, (SettingsLineEdit, LongTextEdit, SettingsComboBox,
                                 SettingsColorButton, NumberSlider, SettingsSwitch,
-                                SettingsTimeEdit)):
+                                SettingsTimeEdit, SettingsBrowseEdit)):
             control.apply_scale(scale)
 
     def apply_scale(self, scale):

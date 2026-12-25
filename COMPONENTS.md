@@ -1,4 +1,4 @@
-# 第三方组件包
+# 外部组件包
 
 ## 从示例开始
 
@@ -38,7 +38,7 @@ assets/example.txt           附加资源
 - `open_popup` 只能打开本组件浮窗，例如 `components_example:example/help` 对应 [popups/example/help.json](components/components_example/components/popups/example/help.json)。使用 `action: "close_popup"` 返回上一级或关闭浮窗
 - [首页卡片](components/components_example/components/home_cards/0.json)的 `page` 必须指向本组件页面，同一页面只能绑定一张首页卡片。省略 `title` 或 `description` 时沿用页面对应字段
 
-每个 `entries` 或 `children` 数组最多 64 项。第三方组件可使用以下条目
+每个 `entries` 或 `children` 数组最多 64 项。外部组件可使用以下条目
 
 | `type` | 字段和用途 |
 | --- | --- |
@@ -60,6 +60,7 @@ assets/example.txt           附加资源
 | `number` | 整数 | 数值滑块，必填整数 `minimum` 和 `maximum`，下限小于上限，默认值在范围内 |
 | `switch` | 布尔值 | 开关，使用 `true` 或 `false` |
 | `time` | 字符串 | 时间选择器，`output` 默认 `hh:mm`，`ranges` 限定各部分的可选范围 |
+| `browse` | 字符串 | 文件浏览控件，左侧路径输入框，右侧“浏览”按钮，`file_types` 声明可选文件类型 |
 
 例如在 `data.json` 中声明 `"study_time": "18:30"`，再把以下条目放进[数据设置页](components/components_example/components/pages/details.json)的 `entries`
 
@@ -86,6 +87,20 @@ assets/example.txt           附加资源
 | `ss` | `second` | 0–59 |
 
 每项范围可单独设置整数 `minimum` 或 `maximum`，包含端点。一起使用月和日时，须保证每个可选年月都有可选日期
+
+`browse` 控件左侧为可手动输入的路径文本框，右侧“浏览”按钮打开文件选择对话框，省略 `file_types` 时显示所有文件。例如在 `data.json` 中声明 `"report_path": ""`，再把以下条目放进页面或浮窗的 `entries`
+
+```json
+{
+  "type": "item",
+  "control_type": "browse",
+  "data_key": "report_path",
+  "label": "报告文件",
+  "file_types": ["*.pdf", "*.json"]
+}
+```
+
+`file_types` 可以是字符串或 1 至 8 项字符串列表，字符串最长 1000 个字符，列表项最长 200 个字符，字符串可用 `;;` 分隔多个筛选器。每项可以是扩展名（`json`、`.json`）、通配模式（`*.json`）或带标题的筛选器（`JSON 文件 (*.json)`）。`file_types` 只限制对话框中的文件显示，不会校验手动输入的路径，脚本使用前应自行校验
 
 ## 随 Homework Manager 启动和退出运行
 

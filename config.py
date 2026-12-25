@@ -29,6 +29,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from appInfo import APP_NAME
+
 
 BACKUP_TYPES = ("config", "custom", "assignment")
 BACKUP_EXTENSIONS = {
@@ -107,6 +109,88 @@ def ensure_backup_layout(application_dir):
         backup_directory(application_dir, backup_type).mkdir(parents=True, exist_ok=True)
 
 
+DESKTOP_EXIT_ACTIONS = {
+    "close": f"关闭 {APP_NAME} 桌面",
+    "exit": f"退出 {APP_NAME}",
+    "restart": f"重启 {APP_NAME}",
+    "shutdown": "关机",
+    "reboot": "重启",
+}
+
+
+def desktop_exit_preferences(item):
+    def valid_keys(field):
+        values = item.get(field)
+        if not isinstance(values, list):
+            return []
+        return [key for key in values if isinstance(key, str) and key in DESKTOP_EXIT_ACTIONS]
+
+    order = list(dict.fromkeys([*valid_keys("order"), *DESKTOP_EXIT_ACTIONS]))
+    enabled = set(valid_keys("actions")) or {"close"}
+    return order, [key for key in order if key in enabled]
+
+
+DESKTOP_SIDEBAR_TYPES = (
+    ("exit", "退出"),
+    ("dashboard", "仪表盘"),
+    ("dashboard_page", "页面"),
+    ("explorer", "文件资源管理器"),
+    ("file", "任意文件（选中）"),
+    ("directory", "任意目录"),
+)
+DEFAULT_DESKTOP_SIDEBAR_ITEMS = (
+    {"id": "dashboard", "type": "dashboard"},
+    {"id": "exit", "type": "exit"},
+)
+
+
+def normalize_desktop_sidebar_items(items):
+    """Return valid desktop sidebar items with a single non-removable exit item."""
+    if not isinstance(items, (list, tuple)):
+        items = DEFAULT_DESKTOP_SIDEBAR_ITEMS
+    type_ids = {key for key, _label in DESKTOP_SIDEBAR_TYPES}
+    result = []
+    seen_ids = set()
+    has_exit = False
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        kind = raw.get("type")
+        if kind not in type_ids:
+            continue
+        item = dict(raw)
+        if kind == "exit":
+            if has_exit:
+                continue
+            has_exit = True
+        elif kind == "dashboard_page":
+            page = item.get("page")
+            if not isinstance(page, str) or not page.strip():
+                continue
+            item["page"] = page.strip()
+        elif kind in ("file", "directory"):
+            path = item.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            item["path"] = path
+        identifier = item.get("id")
+        if (not isinstance(identifier, str) or not identifier.strip()
+                or identifier in seen_ids):
+            while True:
+                identifier = uuid.uuid4().hex[:12]
+                if identifier not in seen_ids:
+                    break
+            item["id"] = identifier
+        seen_ids.add(identifier)
+        result.append(item)
+    if not has_exit:
+        identifier = "exit"
+        while identifier in seen_ids:
+            identifier = uuid.uuid4().hex[:12]
+        result.append({"id": identifier, "type": "exit"})
+    return result
+
+
 DEFAULT_CONFIG = {
     "assignment_overview": True,
     "assignment_subjects": {},
@@ -143,12 +227,12 @@ DEFAULT_CONFIG = {
     "dashboard_accent": "preset",
     "dashboard_custom_accent": "#315E7D",
     "tray_menu_visible_actions": [
-        "fluent_dashboard", "assignment_edit", "assignment_preview",
+        "fluent_dashboard", "assignment_edit", "assignment_preview", "desktop",
         "restart", "exit",
     ],
     "tray_menu_action_order": [
         "fluent_dashboard", "assignment_edit",
-        "assignment_preview", "restart", "exit",
+        "assignment_preview", "desktop", "restart", "exit",
     ],
     "display_range_left_percent": 35,
     "display_range_right_percent": 98,
@@ -157,11 +241,13 @@ DEFAULT_CONFIG = {
     "window_alpha": 90,
     "section_spacing_permill": 24,
     "display_animation": "fade-out",
+    "desktop_sidebar_items": [dict(item) for item in DEFAULT_DESKTOP_SIDEBAR_ITEMS],
 }
 TRAY_MENU_ACTIONS = (
     ("fluent_dashboard", "仪表盘"),
     ("assignment_edit", "编辑作业"),
     ("assignment_preview", "预览作业"),
+    ("desktop", "桌面"),
     ("restart", "重启程序"),
     ("exit", "退出"),
 )
@@ -267,6 +353,10 @@ def normalize_tray_menu_preferences(config, component_items=()):
     saved_order = config.get("tray_menu_action_order", [])
     if not isinstance(saved_order, (list, tuple)):
         saved_order = []
+    if "desktop" not in saved_order:
+        visible_set.add("desktop")
+        order.remove("desktop")
+        order.insert(order.index("assignment_preview") + 1, "desktop")
     for key, _package, item in component_items:
         if key not in saved_order and item["default_enabled"]:
             visible_set.add(key)
@@ -285,7 +375,7 @@ def custom_directory(application_dir):
 
 
 def custom_data_directory(application_dir):
-    """Return the root containing HWM and third-party component data."""
+    """Return the root containing HWM and external component data."""
     return data_directory(application_dir) / "custom"
 
 
@@ -453,6 +543,9 @@ def load_config(config_file):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     if not isinstance(config.get("assignment_marker_color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["assignment_marker_color"]):
         config["assignment_marker_color"] = DEFAULT_CONFIG["assignment_marker_color"]
+    config["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
+        config.get("desktop_sidebar_items")
+    )
     return config
 
 

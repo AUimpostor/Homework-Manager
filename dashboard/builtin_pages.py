@@ -16,9 +16,84 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from dashboard.components.packages import builtin_packages
+
+
+def registered_page_card_details(config=None, application_dir=None):
+    """Return registered page cards as (page_id, title, glyph) tuples."""
+    from config import data_directory, load_config
+    from dashboard.components.packages import (
+        builtin_enabled,
+        discover_components,
+        read_enabled_components,
+    )
+    from dashboard.navigation import BUILTIN_PAGE_ROUTES
+    from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+
+    if config is None:
+        config = load_config(CONFIG_FILE)
+    base = Path(application_dir) if application_dir is not None else APPLICATION_DIR
+    cards = []
+    order = 0
+    for package in builtin_packages().values():
+        for card in package.home_cards:
+            route = card.get("page")
+            if isinstance(route, str) and route.startswith("hwm:"):
+                target = BUILTIN_PAGE_ROUTES.get(route[4:])
+                if target is not None:
+                    page_id = target[0]
+                    if builtin_enabled(config, f"hwm_{page_id}"):
+                        cards.append((
+                            order,
+                            page_id,
+                            card.get("title", page_id),
+                            card.get("glyph", ""),
+                        ))
+            order += 1
+    try:
+        enabled = read_enabled_components(
+            data_directory(base) / "components_enabled.json"
+        )
+    except (OSError, ValueError):
+        enabled = set()
+    if enabled:
+        try:
+            discovered = discover_components(base / "components")
+        except OSError:
+            discovered = ()
+        for package in discovered:
+            if package.error or package.id not in enabled:
+                continue
+            glyph = package.icon or "\uE74C"
+            for page in package.pages:
+                cards.append((
+                    order,
+                    package.route(page["id"]),
+                    page.get("title", page["id"]),
+                    glyph,
+                ))
+                order += 1
+    result = []
+    seen = set()
+    for _order, page_id, title, glyph in sorted(
+        cards, key=lambda entry: entry[0]
+    ):
+        if page_id not in seen:
+            seen.add(page_id)
+            result.append((page_id, title, glyph))
+    return tuple(result)
+
+
+def registered_page_cards(config=None, application_dir=None):
+    """Return registered page cards as (page_id, title) pairs."""
+    return tuple(
+        (page_id, title)
+        for page_id, title, _glyph in registered_page_card_details(
+            config, application_dir
+        )
+    )
 
 
 @lru_cache(maxsize=128)

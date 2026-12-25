@@ -16,6 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -176,6 +177,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._shutdown_bridge = ShutdownBridge(self)
         self._shutdown_bridge.requested.connect(self.close)
         self._page_event = None
+        self._route_event = None
         self._page_bridge = PageRequestBridge(self)
         self._page_bridge.requested.connect(
             self._open_requested_page, Qt.ConnectionType.QueuedConnection
@@ -242,6 +244,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             request_main_action("schedule")
         if key == "hwm_preview" and not enabled:
             request_shutdown("assignment_preview")
+        if key == "hwm_desktop" and not enabled:
+            request_shutdown("desktop")
         self._filter_builtin_pages()
         self._refresh_home_features()
         if self._home_initialized:
@@ -341,7 +345,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 component = f"internal_{route}"
             else:
                 component = card["component"]
-                if component != "assignment_preview":
+                if component not in ("assignment_preview", "desktop"):
                     raise ValueError(f"未知的首页组件：{component}")
             features.append((card["title"], card["description"], card["glyph"], component))
         for entry in sorted(self._page_registry.values(), key=lambda entry: entry.home_order):
@@ -989,35 +993,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         return popup
 
     def _new_action_menu(self):
-        scale = self._scale
-        menu = AnimatedActionMenu(self)
-        menu.setObjectName("settingsCancelMenu")
-        font = QFont(self.font())
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        font.setPixelSize(max(9, round(14 * scale)))
-        menu.setFont(font)
-        menu.setStyleSheet(theme_stylesheet(
-            f"""
-            QMenu#settingsCancelMenu {{
-                background: #f2f2f2;
-                color: #242328;
-                border: 1px solid #7a7a7a;
-                padding: {max(2, round(3 * scale))}px 0px;
-            }}
-            QMenu#settingsCancelMenu::item {{
-                background: transparent;
-                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::icon {{
-                left: {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::item:selected {{
-                background: #d8d8d8;
-                color: #242328;
-            }}
-            """
-        ))
-        return menu
+        return AnimatedActionMenu.for_dashboard(self, self._scale)
 
     def _popup_action_menu(self, menu, anchor, align_left=False):
         previous = getattr(self, "_action_menu", None)
@@ -1122,6 +1098,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         if component == "assignment_preview" and "hwm_preview" not in self._active_component_ids:
             return
+        if component == "desktop" and "hwm_desktop" not in self._active_component_ids:
+            return
         page_id = component.removeprefix("internal_")
         if page_id != component and page_id.startswith("hwm:"):
             self.open_page(page_id)
@@ -1132,6 +1110,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         try:
             names = {
                 "assignment_preview": "preview.py",
+                "desktop": "desktop.py",
             }
             if getattr(sys, "frozen", False):
                 command = [sys.executable, "--component", component]
@@ -1145,14 +1124,28 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 cwd=str(DASHBOARD_ROOT),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if component == "desktop":
+                self.showMinimized()
         except (OSError, KeyError) as error:
             self.show_message_popup("启动失败", str(error))
 
     def set_page_event(self, event):
         self._page_event = event
 
+    def set_route_event(self, event):
+        self._route_event = event
+
     def start_page_watcher(self):
         """在事件循环启动后监听来自托盘或启动参数的页面切换请求"""
+        from runtime import create_dashboard_page_event
+        self._archive_page_event = create_dashboard_page_event("archive")
+        threading.Thread(target=self._wait_for_archive_request, daemon=True).start()
+        if self._route_event is not None:
+            threading.Thread(
+                target=self._wait_for_route_request,
+                daemon=True,
+                name="dashboard-route",
+            ).start()
         if self._page_event is None:
             return
         threading.Thread(
@@ -1160,9 +1153,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             daemon=True,
             name="dashboard-page",
         ).start()
-        from runtime import create_dashboard_page_event
-        self._archive_page_event = create_dashboard_page_event("archive")
-        threading.Thread(target=self._wait_for_archive_request, daemon=True).start()
 
     def _wait_for_archive_request(self):
         while wait_for_dashboard_page(self._archive_page_event):
@@ -1172,10 +1162,30 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         while wait_for_dashboard_page(self._page_event):
             self._page_bridge.requested.emit("assignment")
 
+    def _wait_for_route_request(self):
+        while wait_for_dashboard_page(self._route_event):
+            page = None
+            try:
+                request_file = CONFIG_FILE.with_name("dashboard_page_request.json")
+                request = json.loads(request_file.read_text(encoding="utf-8-sig"))
+                if isinstance(request, dict) and isinstance(request.get("page"), str):
+                    page = request["page"].strip() or None
+            except (OSError, ValueError, TypeError):
+                page = None
+            if page:
+                self._page_bridge.requested.emit(page)
+
     def _open_requested_page(self, page):
-        if page not in ("assignment", "archive") or self._lazy_build_pending:
+        if not isinstance(page, str) or self._lazy_build_pending:
             return
-        self.open_page("hwm:data/backup" if page == "archive" else page)
+        if page == "archive":
+            page = "hwm:data/backup"
+        if not page:
+            return
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.open_page(page)
 
     def set_shutdown_event(self, event):
         self._shutdown_event = event

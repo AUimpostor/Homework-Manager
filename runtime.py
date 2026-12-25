@@ -126,11 +126,13 @@ SHUTDOWN_EVENTS = {
     "display": "Local\\displayShutdown",
     "fluent_dashboard": "Local\\fluentDashboardShutdown",
     "assignment_preview": "Local\\previewShutdown",
+    "desktop": "Local\\HomeworkManagerDesktopShutdown",
 }
 SPLASH_EVENTS = {
     "fluent_dashboard": "Local\\fluentDashboardSplashShown",
 }
 INSTANCE_MUTEXES = {
+    "desktop": "Local\\HomeworkManagerDesktopInstance",
     "fluent_dashboard": "Local\\fluentDashboardInstance",
 }
 DISPLAY_ASSIGNMENT_MAPPING = "Local\\HomeworkManagerDisplayAssignments"
@@ -177,16 +179,20 @@ def component_running(component):
     kernel32.CloseHandle(handle)
     return True
 MAIN_CONTROL_EVENTS = {
+    "dashboard": "Local\\HomeworkManagerOpenDashboard",
+    "dashboard_page": "Local\\HomeworkManagerOpenDashboardPage",
     "exit": "Local\\HomeworkManagerExit",
     "erase_data": "Local\\HomeworkManagerEraseData",
     "restart": "Local\\HomeworkManagerRestart",
     "open": "Local\\HomeworkManagerOpen",
     # 定时推送设置变更后，通知主进程重新判定常驻服务是否启动
     "schedule": "Local\\HomeworkManagerScheduleReload",
+    "desktop_started": "Local\\HomeworkManagerDesktopStarted",
 }
 DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\fluentDashboardPageAssignment",
     "archive": "Local\\fluentDashboardPageArchive",
+    "route": "Local\\fluentDashboardPageRoute",
 }
 
 def allow_foreground_window(process_id):
@@ -968,7 +974,8 @@ def close_splash_event(event):
 
 def request_main_action(action):
     if sys.platform == "win32":
-        _signal_event(MAIN_CONTROL_EVENTS[action])
+        return _signal_event(MAIN_CONTROL_EVENTS[action])
+    return False
 
 
 def create_main_control_events():
@@ -981,12 +988,13 @@ def create_main_control_events():
     return events
 
 
-def wait_for_main_action(events):
+def wait_for_main_action(events, timeout_ms=0xFFFFFFFF):
     active = [(action, event) for action, event in events.items() if event]
     if not active:
         return False
     actions, handles = zip(*active)
-    return actions[_wait_for_any(handles)]
+    index = _wait_for_any(handles, timeout_ms)
+    return "timeout" if index == 0x102 else actions[index]  # WAIT_TIMEOUT
 
 
 def stop_main_control_wait(events):

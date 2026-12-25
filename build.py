@@ -252,6 +252,8 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "appIdentity",
         "--hidden-import", "appInfo",
         "--hidden-import", "preview",
+        "--hidden-import", "desktop",
+        "--hidden-import", "desktop_tiles",
         "--hidden-import", "subscriptionService",
         "--hidden-import", "assignment_schedule",
         "--hidden-import", "config",

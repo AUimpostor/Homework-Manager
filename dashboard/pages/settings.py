@@ -15,13 +15,18 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+from pathlib import Path
 import shutil
+import uuid
 
 from PySide6.QtCore import QPoint, QSize
 from PySide6.QtGui import QColor, QFont
 
 from config import (
     DEFAULT_CONFIG,
+    DESKTOP_EXIT_ACTIONS,
+    DESKTOP_SIDEBAR_TYPES,
+    desktop_exit_preferences,
     DISPLAY_ANIMATION_REGISTRY,
     TITLE_THEME_REGISTRY,
     TRAY_MENU_ACTIONS,
@@ -36,13 +41,19 @@ from config import (
     load_display_animation_params,
     load_title_theme_params,
     next_backup_path,
+    normalize_desktop_sidebar_items,
     normalize_tray_menu_preferences,
     save_config,
     save_display_animation_params,
     save_title_theme_params,
     update_stats,
 )
-from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.builtin_pages import (
+    _load_dashboard_entries,
+    registered_page_card_details,
+    registered_page_cards,
+)
+from dashboard.components.packages import builtin_enabled
 from dashboard.constants import ACCENT, assignment_subjects
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import (
@@ -54,7 +65,9 @@ from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.widgets.inputs import (
     NumberSlider,
+    SettingsBrowseEdit,
     SettingsColorButton,
+    SettingsComboBox,
     SettingsLineEdit,
     SettingsSwitch,
 )
@@ -124,13 +137,20 @@ class DashboardSettingsPage(DashboardPage):
             "id": "dashboard_appearance",
             "builder": "_build_dashboard_appearance_category",
         },
+        {
+            "display_name": "桌面",
+            "content": "调整桌面侧边栏的操作和项目",
+            "glyph": "\uE7F4",
+            "id": "desktop",
+            "builder": "_build_desktop_category",
+        },
     )
 
     OPEN_ACTIONS = (
         ("fluent_dashboard", "仪表盘"),
         ("assignment_edit", "编辑作业"),
     )
-    TRAY_ACTIONS = TRAY_MENU_ACTIONS + (("menu", "托盘菜单"),)
+    TRAY_ACTIONS = tuple(item for item in TRAY_MENU_ACTIONS if item[0] != "desktop") + (("menu", "托盘菜单"),)
 
     def _initialize_page_state(self):
         self._loading = True
@@ -142,6 +162,11 @@ class DashboardSettingsPage(DashboardPage):
         self._title_theme_params_link = None
         self._title_theme_params_link_spec = None
         self._tray_menu_prefs = None
+        self._desktop_sidebar_items = None
+        self._saved_desktop_sidebar_items = None
+        self._desktop_sidebar_list = None
+        self._desktop_category_page = None
+        self._desktop_notice_host = None
 
     def _build_ui(self):
         super()._build_ui()
@@ -449,6 +474,422 @@ class DashboardSettingsPage(DashboardPage):
         update_custom_accent_visibility()
         return page
 
+    def _build_desktop_category(self):
+        page, _layout = self._new_category()
+        self._desktop_category_page = page
+        self._refresh_builtin_component_state()
+        items = normalize_desktop_sidebar_items(
+            self._config.get("desktop_sidebar_items")
+        )
+        self._desktop_sidebar_items = [dict(item) for item in items]
+        self._saved_desktop_sidebar_items = [dict(item) for item in items]
+        entries = _load_dashboard_entries("settings/desktop.json", {
+            "sidebar_items": self._desktop_sidebar_records(),
+            "sidebar_icon": self._desktop_sidebar_icon,
+            "sidebar_actions": self._desktop_sidebar_actions,
+            "add_sidebar_item": self._add_desktop_sidebar_item,
+            "reorder_sidebar_items": self._reorder_desktop_sidebar_items,
+            "desktop_notice": "启用内置组件「桌面」后即可调整侧边栏",
+        })
+        self._render_schema(page, entries)
+        components = self._category_components[page]
+        self._desktop_sidebar_list = components["desktop_sidebar_items"]
+        notice = components["desktop_notice"]
+        self._desktop_notice_host = notice.parentWidget()
+        self._sync_desktop_category_state()
+        return page
+
+    def _refresh_builtin_component_state(self):
+        live = load_config(CONFIG_FILE)
+        states = live.get("builtin_components")
+        if isinstance(states, dict):
+            self._config["builtin_components"] = dict(states)
+
+    def _sync_desktop_category_state(self, refresh=False):
+        if self._desktop_category_page is None:
+            return
+        if refresh:
+            self._refresh_builtin_component_state()
+        enabled = builtin_enabled(self._config, "hwm_desktop")
+        self._desktop_category_page.setEnabled(enabled)
+        if self._desktop_notice_host is not None:
+            self._desktop_notice_host.setVisible(not enabled)
+        self._queue_category_height_refresh()
+
+    def refresh_category(self, index):
+        super().refresh_category(index)
+        if (0 <= index < len(self.CATEGORY_DEFINITIONS)
+                and self.CATEGORY_DEFINITIONS[index]["id"] == "desktop"):
+            self._sync_desktop_category_state(refresh=True)
+
+    def _desktop_sidebar_item(self, identifier):
+        for item in self._desktop_sidebar_items or []:
+            if item.get("id") == identifier:
+                return item
+        return None
+
+    def _desktop_sidebar_records(self):
+        records = []
+        for item in self._desktop_sidebar_items or []:
+            records.append(self._desktop_sidebar_record(item))
+        return records
+
+    def _desktop_sidebar_record(self, item):
+        kind = item.get("type", "")
+        title = dict(DESKTOP_SIDEBAR_TYPES).get(kind, kind)
+        subtitle = ""
+        if kind == "exit":
+            _, enabled = desktop_exit_preferences(item)
+            subtitle = DESKTOP_EXIT_ACTIONS[enabled[0]] if len(enabled) == 1 else f"已启用 {len(enabled)} 个选项"
+        elif kind == "dashboard":
+            subtitle = "打开仪表盘"
+        elif kind == "dashboard_page":
+            subtitle = self._dashboard_route_label(item.get("page", ""))
+        elif kind == "explorer":
+            subtitle = "打开文件资源管理器"
+        elif kind in ("file", "directory"):
+            path = item.get("path", "")
+            name = Path(path).name
+            if name:
+                title = name
+            subtitle = path
+        return {
+            "id": item.get("id", ""),
+            "type": kind,
+            "title": title,
+            "subtitle": subtitle,
+        }
+
+    def _desktop_sidebar_icon(self, record):
+        kind = record.get("type")
+        if kind == "dashboard_page":
+            item = self._desktop_sidebar_item(record.get("id")) or {}
+            return self._dashboard_page_glyph(item.get("page", "")) or "\uE8A5"
+        return {
+            "exit": "\uE7E8",
+            "dashboard": "\uE713",
+            "explorer": "\uEC50",
+            "file": "\uE7C3",
+            "directory": "\uE8B7",
+        }.get(kind, "\uE7C3")
+
+    def _desktop_sidebar_actions(self, record):
+        kind = record.get("type")
+        if kind == "exit":
+            return [{"label": "更改", "callback": self._edit_desktop_exit}]
+        actions = []
+        if kind in ("dashboard_page", "file", "directory"):
+            actions.append({
+                "label": "更改",
+                "callback": self._edit_desktop_sidebar_item,
+            })
+        actions.append({
+            "label": "删除",
+            "callback": self._delete_desktop_sidebar_item,
+        })
+        return actions
+
+    def _refresh_desktop_sidebar_list(self):
+        if self._desktop_sidebar_list is not None:
+            self._desktop_sidebar_list.set_data(self._desktop_sidebar_records())
+        self._queue_category_height_refresh()
+
+    def _append_desktop_sidebar_item(self, item):
+        if self._desktop_sidebar_items is None:
+            self._desktop_sidebar_items = []
+        self._desktop_sidebar_items.append(item)
+        self._refresh_desktop_sidebar_list()
+        self._mark_dirty("desktop_sidebar_items")
+
+    def _reorder_desktop_sidebar_items(self, records, _order):
+        if self._desktop_sidebar_items is None:
+            return
+        by_id = {item.get("id"): item for item in self._desktop_sidebar_items}
+        reordered = [
+            by_id[record["id"]]
+            for record in records
+            if record.get("id") in by_id
+        ]
+        reordered.extend(
+            item for item in self._desktop_sidebar_items
+            if item.get("id") not in {record.get("id") for record in records}
+        )
+        self._desktop_sidebar_items = reordered
+        self._mark_dirty("desktop_sidebar_items")
+
+    def _desktop_application_dir(self):
+        component_directory = getattr(self.dashboard, "_component_directory", None)
+        if component_directory is not None:
+            return Path(component_directory).parent
+        return None
+
+    def _desktop_page_choices(self):
+        return list(registered_page_cards(
+            self._config, self._desktop_application_dir()
+        ))
+
+    def _dashboard_page_glyph(self, route):
+        for page_id, _title, glyph in registered_page_card_details(
+            self._config, self._desktop_application_dir()
+        ):
+            if page_id == route:
+                return glyph
+        return ""
+
+    def _dashboard_route_label(self, route):
+        for value, label in self._desktop_page_choices():
+            if value == route:
+                return label
+        if route.startswith("hwm:"):
+            return route[4:].replace("/", " · ")
+        return route
+
+    @staticmethod
+    def _desktop_path_browse(kind, initial=""):
+        if kind == "file":
+            browse = SettingsBrowseEdit(title="选择文件")
+        else:
+            browse = SettingsBrowseEdit(title="选择目录", directory=True)
+        if initial:
+            browse.setText(initial)
+        return browse
+
+    def _edit_desktop_sidebar_path_item(self, item):
+        kind = item.get("type")
+        is_file = kind == "file"
+        browse = self._desktop_path_browse(kind, item.get("path", ""))
+
+        def commit():
+            path = browse.text().strip()
+            if not path:
+                self.dashboard.show_message_popup(
+                    "未选择文件" if is_file else "未选择目录",
+                    "请先选择要打开的文件" if is_file else "请先选择要打开的目录",
+                )
+                return
+            item["path"] = path
+            self._refresh_desktop_sidebar_list()
+            self._mark_dirty("desktop_sidebar_items")
+            self.dashboard.close_popup_page()
+
+        entries = [
+            {
+                "type": "item",
+                "label": "文件" if is_file else "目录",
+                "note": "选择要选中的任意文件" if is_file else "选择要打开的任意目录",
+                "control": browse,
+            },
+            {
+                "type": "actions",
+                "footer": True,
+                "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                    {"label": "确定", "callback": commit, "color": ACCENT},
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup(
+            "更改文件" if is_file else "更改目录", entries=entries
+        )
+
+    def _choose_desktop_sidebar_page(self, current=None):
+        choices = self._desktop_page_choices()
+        if not choices:
+            self.dashboard.show_message_popup("无法选择页面", "当前没有可打开的仪表盘页面")
+            return False
+        combo = SettingsComboBox()
+        combo.apply_scale(self._scale)
+        for value, label in choices:
+            combo.addItem(label, value)
+        if current is not None:
+            index = combo.findData(current.get("page"))
+            if index >= 0:
+                combo.setCurrentIndex(index)
+
+        def commit():
+            route = combo.currentData()
+            if current is None:
+                self._append_desktop_sidebar_item({
+                    "id": uuid.uuid4().hex[:12],
+                    "type": "dashboard_page",
+                    "page": route,
+                })
+            else:
+                current["page"] = route
+                self._refresh_desktop_sidebar_list()
+                self._mark_dirty("desktop_sidebar_items")
+            self.dashboard.close_popup_page()
+
+        entries = [
+            {
+                "type": "item",
+                "label": "页面",
+                "note": "选择要打开的页面",
+                "control": combo,
+            },
+            {
+                "type": "actions",
+                "footer": True,
+                "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                    {"label": "确定", "callback": commit, "color": ACCENT},
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup("选择页面", entries=entries)
+        return True
+
+    def _add_desktop_sidebar_item(self, *_args):
+        if not builtin_enabled(self._config, "hwm_desktop"):
+            return
+        existing_types = {
+            item.get("type") for item in self._desktop_sidebar_items or []
+        }
+        choices = [
+            (key, label) for key, label in DESKTOP_SIDEBAR_TYPES
+            if key != "exit" or "exit" not in existing_types
+        ]
+        combo = SettingsComboBox()
+        combo.apply_scale(self._scale)
+        for value, label in choices:
+            combo.addItem(label, value)
+        page_combo = SettingsComboBox()
+        page_combo.apply_scale(self._scale)
+        for value, label in self._desktop_page_choices():
+            page_combo.addItem(label, value)
+        page_spec = {
+            "type": "item",
+            "label": "页面",
+            "note": "选择要打开的页面",
+            "control": page_combo,
+        }
+        file_spec = {
+            "type": "item",
+            "label": "文件",
+            "note": "选择要选中的任意文件",
+            "control": SettingsBrowseEdit(title="选择文件"),
+        }
+        directory_spec = {
+            "type": "item",
+            "label": "目录",
+            "note": "选择要打开的任意目录",
+            "control": SettingsBrowseEdit(title="选择目录", directory=True),
+        }
+
+        def update_rows(*_args):
+            kind = combo.currentData()
+            for spec, visible in (
+                (page_spec, kind == "dashboard_page"),
+                (file_spec, kind == "file"),
+                (directory_spec, kind == "directory"),
+            ):
+                row = spec.get("row")
+                if row is not None:
+                    row.setVisible(visible)
+
+        def commit():
+            kind = combo.currentData()
+            if kind == "dashboard_page":
+                route = page_combo.currentData()
+                if not route:
+                    return
+                self._append_desktop_sidebar_item({
+                    "id": uuid.uuid4().hex[:12],
+                    "type": "dashboard_page",
+                    "page": route,
+                })
+                self.dashboard.close_popup_page()
+            elif kind == "file":
+                path = file_spec["control"].text().strip()
+                if not path:
+                    self.dashboard.show_message_popup(
+                        "未选择文件", "请先选择要打开的文件"
+                    )
+                    return
+                self._append_desktop_sidebar_item({
+                    "id": uuid.uuid4().hex[:12],
+                    "type": kind,
+                    "path": path,
+                })
+                self.dashboard.close_popup_page()
+            elif kind == "directory":
+                path = directory_spec["control"].text().strip()
+                if not path:
+                    self.dashboard.show_message_popup(
+                        "未选择目录", "请先选择要打开的目录"
+                    )
+                    return
+                self._append_desktop_sidebar_item({
+                    "id": uuid.uuid4().hex[:12],
+                    "type": kind,
+                    "path": path,
+                })
+                self.dashboard.close_popup_page()
+            else:
+                self._append_desktop_sidebar_item({
+                    "id": uuid.uuid4().hex[:12],
+                    "type": kind,
+                })
+                self.dashboard.close_popup_page()
+
+        combo.currentIndexChanged.connect(update_rows)
+        entries = [
+            {"type": "text", "text": "向桌面侧边栏添加操作或项目"},
+            {"type": "item", "label": "类型", "control": combo},
+            page_spec,
+            file_spec,
+            directory_spec,
+            {
+                "type": "actions",
+                "footer": True,
+                "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                    {"label": "确定", "callback": commit, "color": ACCENT},
+                ],
+            },
+        ]
+        self.dashboard.show_top_level_popup("添加操作或项目", entries=entries)
+        update_rows()
+
+    def _edit_desktop_sidebar_item(self, record, _index=None):
+        item = self._desktop_sidebar_item(record.get("id"))
+        if item is None:
+            return
+        kind = item.get("type")
+        if kind == "dashboard_page":
+            self._choose_desktop_sidebar_page(item)
+        elif kind in ("file", "directory"):
+            self._edit_desktop_sidebar_path_item(item)
+
+    def _delete_desktop_sidebar_item(self, record, _index=None):
+        item = self._desktop_sidebar_item(record.get("id"))
+        if item is None or item.get("type") == "exit":
+            return
+
+        def confirm():
+            self.dashboard.close_popup_page()
+            self._desktop_sidebar_items = [
+                entry for entry in self._desktop_sidebar_items or []
+                if entry.get("id") != item.get("id")
+            ]
+            self._refresh_desktop_sidebar_list()
+            self._mark_dirty("desktop_sidebar_items")
+
+        self.dashboard.show_top_level_popup("删除操作或项目", entries=[
+            {
+                "type": "text",
+                "text": f"确定删除「{record.get('title', '')}」吗？保存设置后生效",
+            },
+            {
+                "type": "actions",
+                "footer": True,
+                "buttons": [
+                    {"label": "取消", "callback": self.dashboard.close_popup_page},
+                    {"label": "删除", "callback": confirm, "color": ACCENT},
+                ],
+            },
+        ])
+
     def _load_values(self):
         self._loading = True
         self._display_range = tuple(int(self._config.get(key, DEFAULT_CONFIG[key])) for key in self.RANGE_KEYS)
@@ -489,6 +930,12 @@ class DashboardSettingsPage(DashboardPage):
             self._subjects = self._saved_subjects.copy()
             self._subject_list.set_data(self._subjects)
             self._refresh_category_stack_height()
+        if (self._desktop_sidebar_items is not None
+                and self._saved_desktop_sidebar_items is not None):
+            self._desktop_sidebar_items = [
+                dict(item) for item in self._saved_desktop_sidebar_items
+            ]
+            self._refresh_desktop_sidebar_list()
         self._animation_params.clear()
         self._title_theme_params.clear()
         self._tray_menu_prefs = None
@@ -654,6 +1101,25 @@ class DashboardSettingsPage(DashboardPage):
             entries=content_entries,
         )
 
+    def _edit_desktop_exit(self, record, _index=None):
+        item = self._desktop_sidebar_item(record["id"])
+        if item is None:
+            return
+        order, enabled = desktop_exit_preferences(item)
+        visible = set(enabled)
+
+        def commit():
+            item.update(order=list(order), actions=[key for key in order if key in visible])
+            self._refresh_desktop_sidebar_list()
+            self._mark_dirty("desktop_sidebar_items")
+            self.dashboard.close_popup_page()
+
+        self._edit_menu_choices(
+            "更改退出选项",
+            "至少启用一项，可拖动排序\n仅启用一项时点击退出会直接执行，包括关机或重启电脑",
+            DESKTOP_EXIT_ACTIONS, order, visible, commit, require_one=True,
+        )
+
     def _edit_tray_menu(self, _link=None):
         from dashboard.components.packages import available_tray_items
         try:
@@ -692,6 +1158,12 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("tray_menu")
             self.dashboard.close_popup_page()
 
+        self._edit_menu_choices(
+            "选择哪些选项显示在托盘菜单上", "调整托盘菜单项的顺序和显示状态",
+            action_labels, order, visible, commit,
+        )
+
+    def _edit_menu_choices(self, title, description, action_labels, order, visible, commit, require_one=False):
         def menu_records():
             return [
                 {"key": key, "label": action_labels[key], "enabled": key in visible}
@@ -701,6 +1173,9 @@ class DashboardSettingsPage(DashboardPage):
         def toggle_visibility(record, _index):
             key = record["key"]
             if key in visible:
+                if require_one and len(visible) == 1:
+                    self.dashboard.show_message_popup("至少启用一项", "请先启用其他退出选项")
+                    return
                 visible.remove(key)
             else:
                 visible.add(key)
@@ -733,9 +1208,9 @@ class DashboardSettingsPage(DashboardPage):
 
         entries = build_entries()
         self.dashboard.show_top_level_popup(
-            "选择哪些选项显示在托盘菜单上",
+            title,
             entries=entries,
-            description="调整托盘菜单项的顺序和显示状态",
+            description=description,
         )
 
     def _save_editing_config(self, updated):
@@ -796,6 +1271,10 @@ class DashboardSettingsPage(DashboardPage):
             order, visible = self._tray_menu_prefs
             updated["tray_menu_action_order"] = list(order)
             updated["tray_menu_visible_actions"] = list(visible)
+        if self._desktop_sidebar_items is not None:
+            updated["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
+                self._desktop_sidebar_items
+            )
 
         if updated["display_range_left_percent"] >= updated["display_range_right_percent"]:
             self._show_validation_error("显示区域的左侧必须小于右侧")
@@ -844,6 +1323,14 @@ class DashboardSettingsPage(DashboardPage):
             for key in RESTART_REQUIRED_CONFIG_KEYS
         )
         self._config = updated
+        if self._desktop_sidebar_items is not None:
+            normalized = normalize_desktop_sidebar_items(
+                self._desktop_sidebar_items
+            )
+            self._desktop_sidebar_items = [dict(item) for item in normalized]
+            self._saved_desktop_sidebar_items = [
+                dict(item) for item in normalized
+            ]
         self._animation_params.clear()
         self._title_theme_params.clear()
         self._tray_menu_prefs = None

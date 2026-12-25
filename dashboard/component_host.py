@@ -527,5 +527,5 @@ class DashboardComponentHost:
         if not self._component_startup_error:
             return
         error = self._component_startup_error
-        self.show_message_popup("第三方组件未能加载", error)
+        self.show_message_popup("外部组件未能加载", error)
         self._component_startup_error = ""

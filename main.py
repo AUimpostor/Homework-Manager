@@ -217,9 +217,10 @@ def python_executable():
 
 
 def launch_component(component, extra_args=()):
-    if component == "assignment_preview":
+    if component in ("assignment_preview", "desktop"):
         from dashboard.components.packages import builtin_enabled
-        if not builtin_enabled(load_config(CONFIG_FILE), "hwm_preview"):
+        key = "hwm_desktop" if component == "desktop" else "hwm_preview"
+        if not builtin_enabled(load_config(CONFIG_FILE), key):
             return None
     if getattr(sys, "frozen", False):
         command = [sys.executable] if component == "main" else [
@@ -230,6 +231,7 @@ def launch_component(component, extra_args=()):
             "display": "display.py",
             "fluent_dashboard": "dashboard_app.py",
             "assignment_preview": "preview.py",
+            "desktop": "desktop.py",
             "main": "main.py",
         }
         target = APPLICATION_DIR / names[component]
@@ -243,7 +245,7 @@ def launch_component(component, extra_args=()):
     process = subprocess.Popen(
         command, cwd=str(APPLICATION_DIR), creationflags=creation_flags, env=environment
     )
-    if component == "fluent_dashboard":
+    if component in ("fluent_dashboard", "desktop"):
         allow_foreground_window(process.pid)
     # 回收已退出的组件进程句柄，只保留仍在运行的对象。
     COMPONENT_PROCESSES[:] = [
@@ -458,6 +460,8 @@ def open_dashboard_window(page=None):
         activate_window(f"{APP_NAME} 仪表盘", raise_on_denied=True)
         if page in ("assignment", "hwm:data/backup"):
             request_dashboard_page("archive" if page == "hwm:data/backup" else page)
+        elif page:
+            request_dashboard_page("route")
         return
     page_args = ["--open-page", page] if page else []
     spec = dashboard_splash_spec()
@@ -576,6 +580,22 @@ def ensure_display_running():
         launch_component("display")
 
 
+def sync_desktop_display(watching):
+    """Keep watching until both the desktop and the old display have exited."""
+    if component_running("desktop"):
+        if is_display_running():
+            request_shutdown("display")
+        return True
+    if is_display_running():
+        # A quick desktop close can precede the display releasing its mutex.
+        return watching
+    try:
+        launch_component("display")
+    except OSError as error:
+        show_windows_notification(f"无法启动作业显示器：{error}", "桌面")
+    return False
+
+
 def load_tray_click_action():
     config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "fluent_dashboard")
@@ -626,7 +646,7 @@ def show_school_class_prompt(force_show=False):
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     ttk.Label(
         outer,
-        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制第三方组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的第三方组件",
+        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制外部组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的外部组件",
         foreground="#000000",
         font=("Microsoft YaHei UI", 9),
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
@@ -804,7 +824,7 @@ def shutdown_components(host=None):
                     break
     for component in (
         "fluent_dashboard",
-        "assignment_preview", "display"
+        "assignment_preview", "desktop", "display"
     ):
         request_shutdown(component)
 
@@ -942,7 +962,9 @@ def main():
         pass
     reset_assignment_if_new_day()
     write_storage_timestamp()
-    ensure_display_running()
+    desktop_active = component_running("desktop")
+    if not desktop_active:
+        ensure_display_running()
     tray_click_action = load_tray_click_action()
 
     housekeeping_stop = threading.Event()
@@ -1005,8 +1027,10 @@ def main():
         stop_hwm(icon, restart=True)
 
     def wait_for_control_action():
+        watching_desktop = desktop_active
         while True:
-            action = wait_for_main_action(main_control_events)
+            action = (wait_for_main_action(main_control_events, 300) if watching_desktop
+                      else wait_for_main_action(main_control_events))
             if not action or action == "stop":
                 return
             if action == "exit":
@@ -1020,8 +1044,23 @@ def main():
                 return
             if action == "open":
                 open_default_window()
+            if action == "dashboard":
+                open_dashboard()
+            if action == "dashboard_page":
+                page = None
+                try:
+                    request_file = CONFIG_FILE.with_name("dashboard_page_request.json")
+                    request = json.loads(request_file.read_text(encoding="utf-8-sig"))
+                    if isinstance(request, dict) and isinstance(request.get("page"), str):
+                        page = request["page"].strip() or None
+                except (OSError, ValueError, TypeError):
+                    page = None
+                if page:
+                    open_dashboard_window(page=page)
             if action == "schedule":
                 apply_scheduled_push_service()
+            if action in ("desktop_started", "timeout") and not stopping.locked():
+                watching_desktop = sync_desktop_display(watching_desktop)
 
     def on_icon_stop(_icon):
         stop_main_control_wait(main_control_events)
@@ -1032,6 +1071,7 @@ def main():
         "fluent_dashboard": open_dashboard,
         "assignment_edit": open_assignment_edit,
         "assignment_preview": open_assignment_preview,
+        "desktop": lambda _icon, _item: launch_component("desktop"),
         "restart": restart_hwm,
         "exit": exit_hwm,
     }
@@ -1084,6 +1124,8 @@ def main():
                 defaults["fluent_dashboard"] = True
         if not builtin_enabled(config, "hwm_preview"):
             order = [key for key in order if key != "assignment_preview"]
+        if not builtin_enabled(config, "hwm_desktop"):
+            order = [key for key in order if key != "desktop"]
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
         def component_handler(package_id, item_id):
@@ -1115,7 +1157,8 @@ def main():
         menu, menu_signature = build_tray_menu()
     except (OSError, ValueError, TypeError):
         menu_stamp = None
-        menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key]) for key, label in TRAY_MENU_ACTIONS])
+        menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key])
+                              for key, label in TRAY_MENU_ACTIONS if key != "desktop"])
         menu_signature = None
     icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
 
@@ -1244,6 +1287,7 @@ def run_entry_point():
             "display": "display",
             "fluent_dashboard": "dashboard_app",
             "assignment_preview": "preview",
+            "desktop": "desktop",
         }
         if component not in component_modules:
             raise ValueError("未知组件: {}".format(component))

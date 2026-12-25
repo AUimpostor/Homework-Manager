@@ -663,7 +663,7 @@ def _entries(
         elif kind == "item":
             _fields(entry, {
                 "type", "control_type", "data_key", "label", "note",
-                "minimum", "maximum", "max_length", "output", "ranges",
+                "minimum", "maximum", "max_length", "output", "ranges", "file_types",
             })
             control_type = entry.get("control_type")
             data_key = _identifier(entry.get("data_key"), "组件数据键")
@@ -678,6 +678,8 @@ def _entries(
             default = data_defaults[data_key]
             if control_type != "time" and any(key in entry for key in ("output", "ranges")):
                 raise ValueError("只有 time 控件支持时间配置")
+            if control_type != "browse" and "file_types" in entry:
+                raise ValueError("只有 browse 控件支持文件类型配置")
             if control_type == "text":
                 if not isinstance(default, str):
                     raise ValueError(f"text 控件默认值必须是文本：{data_key}")
@@ -728,6 +730,23 @@ def _entries(
                         raise ValueError("日期范围包含没有可选日期的年月")
                 if any(key in entry for key in ("minimum", "maximum", "max_length")):
                     raise ValueError("time 控件不支持范围或 max_length")
+            elif control_type == "browse":
+                if not isinstance(default, str):
+                    raise ValueError(f"browse 控件默认值必须是文本：{data_key}")
+                if any(key in entry for key in ("minimum", "maximum", "max_length")):
+                    raise ValueError("browse 控件不支持范围或 max_length")
+                if "file_types" in entry:
+                    file_types = entry["file_types"]
+                    if isinstance(file_types, str):
+                        items = [file_types]
+                    elif isinstance(file_types, list) and 1 <= len(file_types) <= 8:
+                        items = file_types
+                    else:
+                        raise ValueError("file_types 必须是字符串或 1 至 8 项字符串列表")
+                    for item in items:
+                        _string(item, "file_types", 1000 if isinstance(file_types, str) else 200)
+                        if any(char in item for char in ("\n", "\r", "\0")):
+                            raise ValueError("无效的 file_types")
             elif control_type == "number":
                 if type(default) is not int:
                     raise ValueError(f"number 控件默认值必须是整数：{data_key}")
@@ -931,9 +950,10 @@ def _read_package(path, *, builtin=False):
                 _string(card.get("title"), "卡片标题")
                 _string(card.get("description"), "卡片说明")
                 _string(card.get("glyph"), "卡片图标", 1)
-                if package_id == "hwm_preview":
-                    if card.get("component") != "assignment_preview" or "page" in card:
-                        raise ValueError(f"无效的预览组件卡片：{file}")
+                target = {"hwm_preview": "assignment_preview", "hwm_desktop": "desktop"}.get(package_id)
+                if target:
+                    if card.get("component") != target or "page" in card:
+                        raise ValueError(f"内置组件卡片目标无效：{file}")
                 elif "component" in card or not str(card.get("page")).startswith(
                     f"hwm:{package_id.removeprefix('hwm_')}/"
                 ):

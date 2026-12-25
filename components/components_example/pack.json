@@ -1,8 +1,8 @@
 {
   "id": "components_example",
   "name": "组件开发示例",
-  "description": "演示第三方组件的功能与用法",
-  "details": "为第三方组件开发者提供可参考的组件包，展示页面、浮窗、数据控件、卡片列表和外部动作的配置方式\n也可用于了解托盘选项、常驻 worker 及应用启动和退出时的自动运行机制",
+  "description": "演示外部组件的功能与用法",
+  "details": "为外部组件开发者提供可参考的组件包，展示页面、浮窗、数据控件、卡片列表和外部动作的配置方式\n也可用于了解托盘选项、常驻 worker 及应用启动和退出时的自动运行机制",
   "version": "2.1.0",
   "website": "https://github.com/AUimpostor/Homework-Manager",
   "author": "AUimpostor",

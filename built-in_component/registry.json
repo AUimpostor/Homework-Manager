@@ -15,6 +15,10 @@
     "required": false,
     "default_enabled": true
   },
+  "hwm_desktop": {
+    "required": false,
+    "default_enabled": false
+  },
   "hwm_assignment": {
     "required": false,
     "default_enabled": true

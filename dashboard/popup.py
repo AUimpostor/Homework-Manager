@@ -135,6 +135,37 @@ class PopupBackButton(CaptionButton):
 
 
 class AnimatedActionMenu(MarkdownMenu):
+    @classmethod
+    def for_dashboard(cls, parent, scale):
+        menu = cls(parent)
+        menu.setObjectName("settingsCancelMenu")
+        font = QFont(parent.font())
+        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+        font.setPixelSize(max(9, round(14 * scale)))
+        menu.setFont(font)
+        menu.setStyleSheet(theme_stylesheet(
+            f"""
+            QMenu#settingsCancelMenu {{
+                background: #f2f2f2;
+                color: #242328;
+                border: 1px solid #7a7a7a;
+                padding: {max(2, round(3 * scale))}px 0px;
+            }}
+            QMenu#settingsCancelMenu::item {{
+                background: transparent;
+                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::icon {{
+                left: {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::item:selected {{
+                background: #d8d8d8;
+                color: #242328;
+            }}
+            """
+        ))
+        return menu
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._popup_animation = QPropertyAnimation(self, b"geometry", self)

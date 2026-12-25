@@ -34,6 +34,7 @@ BUILTIN_PAGE_ROUTES = {
     "settings/custom_info": ("settings", "custom_info"),
     "settings/preferences": ("settings", "preferences"),
     "settings/dashboard_appearance": ("settings", "dashboard_appearance"),
+    "settings/desktop": ("settings", "desktop"),
     "assignment/subject_list": ("assignment", "overview"),
     "push/schedule": ("push", "schedule"),
     "push/mail_subscribers": ("push", "mail"),

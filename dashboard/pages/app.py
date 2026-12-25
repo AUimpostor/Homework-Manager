@@ -201,7 +201,7 @@ class DashboardAppPage(DashboardPage):
             self._components_list[0].set_data(entries[-1]["data"])
             return
         entries.extend([
-            {"type": "title", "label": "第三方组件"},
+            {"type": "title", "label": "外部组件"},
             {"type": "actions", "buttons": [
                 {"label": "添加组件", "callback": self._add_component},
                 {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
@@ -211,7 +211,7 @@ class DashboardAppPage(DashboardPage):
         packages, enabled, error = dashboard.scan_component_packages(reuse=reuse)
         self._append_component_list(entries, packages, enabled, error)
         lists = [entry for entry in entries if entry.get("type") == "list"]
-        lists[1]["schema"]["empty_text"] = "未发现第三方组件包"
+        lists[1]["schema"]["empty_text"] = "未发现外部组件包"
         if self._components_list is None:
             status = {"type": "text", "text": " "}
             entries.insert(-1, status)
