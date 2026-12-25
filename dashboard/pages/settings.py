@@ -131,18 +131,18 @@ class DashboardSettingsPage(DashboardPage):
             "builder": "_build_preferences_category",
         },
         {
-            "display_name": "仪表盘外观",
-            "content": "调整仪表盘的外观",
-            "glyph": "\uE790",
-            "id": "dashboard_appearance",
-            "builder": "_build_dashboard_appearance_category",
-        },
-        {
             "display_name": "桌面",
             "content": "调整桌面侧边栏的操作和项目",
             "glyph": "\uE7F4",
             "id": "desktop",
             "builder": "_build_desktop_category",
+        },
+        {
+            "display_name": "界面外观",
+            "content": "调整界面外观",
+            "glyph": "\uE790",
+            "id": "dashboard_appearance",
+            "builder": "_build_dashboard_appearance_category",
         },
     )
 
@@ -393,7 +393,7 @@ class DashboardSettingsPage(DashboardPage):
             self._refresh_subject_list()
 
         self.dashboard.show_top_level_popup("删除科目", entries=[
-            {"type": "text", "text": f"确定删除科目「{record['name']}」吗？保存设置后生效"},
+            {"type": "text", "text": f"确定删除科目“{record['name']}”吗？保存设置后生效"},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "删除", "callback": confirm, "color": ACCENT},
@@ -489,7 +489,7 @@ class DashboardSettingsPage(DashboardPage):
             "sidebar_actions": self._desktop_sidebar_actions,
             "add_sidebar_item": self._add_desktop_sidebar_item,
             "reorder_sidebar_items": self._reorder_desktop_sidebar_items,
-            "desktop_notice": "启用内置组件「桌面」后即可调整侧边栏",
+            "desktop_notice": "启用内置组件“桌面”后即可调整侧边栏",
         })
         self._render_schema(page, entries)
         components = self._category_components[page]
@@ -878,7 +878,7 @@ class DashboardSettingsPage(DashboardPage):
         self.dashboard.show_top_level_popup("删除操作或项目", entries=[
             {
                 "type": "text",
-                "text": f"确定删除「{record.get('title', '')}」吗？保存设置后生效",
+                "text": f"确定删除“{record.get('title', '')}”吗？",
             },
             {
                 "type": "actions",
@@ -1235,7 +1235,7 @@ class DashboardSettingsPage(DashboardPage):
             for key, assignments in group.items():
                 if key in removed:
                     if assignments != []:
-                        raise ValueError(f"科目「{removed[key]}」仍有作业，无法删除")
+                        raise ValueError(f"科目“{removed[key]}”仍有作业，无法删除")
                     continue
                 target = renamed.get(key, key)
                 if target in migrated:

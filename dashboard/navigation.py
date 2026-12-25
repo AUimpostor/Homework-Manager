@@ -277,42 +277,24 @@ class DashboardNavigation:
         )
 
     def _start_lazy_page_build(self, page_id, category=None, row=None):
-        """先播放进入空白页的转场，动画结束后再构建目标页并从空白页渐入"""
+        """保留当前页面，待目标页面构建完成后切换"""
         if self._lazy_build_pending:
             return
         self._lazy_build_pending = True
-        self._remember_view()
-        self._apply_shared_sidebar_width()
-        page_factory = self._page_registry[page_id].page_class()
-        self._shared_sidebar.group_label.setText(
-            page_factory.SIDEBAR_GROUP_LABEL
-        )
-        self._title_bar._title.setText("仪表盘")
-        self._title_bar.set_settings_mode(
-            True, self._shared_sidebar.width()
-        )
-
-        def build():
+        try:
             if self._closing or self._close_overlay is not None:
-                self._lazy_build_pending = False
                 return
-            page = None
-            try:
-                page = self._ensure_page(page_id, category)
-                self._select_registered_category(page, category, row)
-            finally:
-                self._lazy_build_pending = False
-            if page is not None and not self._closing and self._close_overlay is None:
+            page = self._ensure_page(page_id, category)
+            self._select_registered_category(page, category, row)
+            if not self._closing and self._close_overlay is None:
+                self._remember_view()
                 self._switch_page(
                     page,
                     entering=True,
                     prepare=lambda: self._prepare_registered_page(page_id, page),
-                    fade_only=True,
                 )
-
-        # 等空白页的进入动画播放完毕后再开始构建，避免构建阻塞转场
-        self._page_reveal_callback = build
-        self._switch_page(self._loading_page, entering=True)
+        finally:
+            self._lazy_build_pending = False
 
     @staticmethod
     def _refresh_data_page(page):

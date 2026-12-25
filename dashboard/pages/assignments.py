@@ -218,7 +218,7 @@ class DashboardAssignmentPage(DashboardPage):
         host_layout.setSpacing(round(8 * self._scale))
         if subject is None:
             if not self._assignment_subjects:
-                host_layout.addWidget(MarkdownLabel("请在设置的「编辑」分类中添加科目"))
+                host_layout.addWidget(MarkdownLabel("请在设置的“编辑”分类中添加科目"))
             for item_subject in self._assignment_subjects:
                 self._add_assignment_list(host_layout, index, item_subject, heading=True)
         else:

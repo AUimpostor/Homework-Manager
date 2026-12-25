@@ -10,7 +10,7 @@
       {"label": "更新示例备注", "run": {"type": "worker", "action": "save"}}
     ]},
     {"type": "title", "label": "应用启动和退出记录"},
-    {"type": "text", "text": "在「管理权限」中授权 worker 和需要记录的启动项、退出项，正常退出并重新启动应用后查看记录，仅关闭仪表盘不会触发记录"},
+    {"type": "text", "text": "在“管理权限”中授权 worker 和需要记录的启动项、退出项，正常退出并重新启动应用后查看记录，仅关闭仪表盘不会触发记录"},
     {"type": "actions", "buttons": [
       {"label": "查看最近记录", "run": {"type": "worker", "action": "show_times"}}
     ]},
