@@ -525,6 +525,8 @@ class DashboardPopupLayer(QWidget):
         if self._closing_popup:
             return
         self._closing_popup = True
+        self._back_arrow_animation.stop()
+        self._reset_back_arrow()
         self.dashboard._input_guard.acquire("popup_close")
         self.back_button.setProperty("popupClosing", True)
         self.back_button.style().unpolish(self.back_button)
