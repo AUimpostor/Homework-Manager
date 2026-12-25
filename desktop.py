@@ -509,15 +509,15 @@ class Tile(QWidget):
             painter.scale(1 - .05 * self.press, 1 - .05 * self.press)
         active = self.action and (self.underMouse() or self.hasFocus())
         fill = QColor(desk.ink)
-        base = 0 if self.glyph else 30 if desk.dark else 23
-        fill.setAlpha(round(base + (52 - base) * self.hover + (58 if self.glyph else 38) * self.press))
+        base = 0 if self.glyph else 26
+        fill.setAlpha(round(base + (38 - base) * self.hover + (58 if self.glyph else 38) * self.press))
         background = self.custom_color or self.tile_background
         if self.action and not self.path and not self.glyph and not self.translucent and background is None:
             background = desk.accent
         if background is not None:
             background = QColor(background)
             if self.translucent:
-                background.setAlpha(base)
+                background.setAlpha(round(128 + 25 * self.hover))
                 fill.setAlpha(max(0, fill.alpha() - base))
             painter.fillRect(self.rect(), background)
         painter.fillRect(self.rect(), fill)
@@ -1366,7 +1366,7 @@ class Desktop(QWidget):
         tween(self, "_window", self.windowOpacity(), 0, 120, self.set_desktop_opacity, self.stop)
 
     def background_color(self):
-        return QColor(23, 23, 27, 172) if self.dark else QColor(249, 249, 249, 164)
+        return QColor(23, 23, 27, 172) if self.dark else QColor(222, 222, 226, 190)
 
     def paintEvent(self, event):
         painter = QPainter(self)
