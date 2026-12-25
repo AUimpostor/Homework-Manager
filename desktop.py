@@ -28,7 +28,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve, QFileInfo, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
+    QEasingCurve, QEvent, QFileInfo, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -75,14 +75,14 @@ def font(size, family="Microsoft YaHei UI"):
     return result
 
 
-def tween(owner, key, start, end, duration, update, finish=None):
+def tween(owner, key, start, end, duration, update, finish=None, *, easing=QEasingCurve.Type.Linear):
     previous = getattr(owner, key, None)
     if previous is not None:
         previous.stop()
         previous.deleteLater()
     animation = QVariantAnimation(owner)
     setattr(owner, key, animation)
-    animation.setEasingCurve(QEasingCurve.Type.Linear)
+    animation.setEasingCurve(easing)
     animation.setDuration(duration)
     animation.setStartValue(float(start))
     animation.setEndValue(float(end))
@@ -94,58 +94,67 @@ def tween(owner, key, start, end, duration, update, finish=None):
 
 
 class Sidebar(QWidget):
-    """Only the expanded pane needs its own HWND for Windows acrylic."""
-
     def __init__(self, desk):
-        super().__init__(desk)
+        # Keep the rail and pane on the same surface for their entire lifetime.
+        flags = Qt.WindowType.Widget
+        if QApplication.platformName() == "windows":
+            flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                     | Qt.WindowType.WindowDoesNotAcceptFocus)
+        super().__init__(desk, flags)
+        if self.isWindow():
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.desk = desk
         self.progress = 0.
+        self.selection_position = 1.
         self.native = False
 
-    def acrylic(self):
+    def apply_acrylic(self):
         if not self.isWindow():
             return
-        color = self.desk.accent
-        tint = (0x55 << 24) | (color.blue() << 16) | (color.green() << 8) | color.red()
+        # Combine the former 49% base over 33% accent into one DWM tint (ABGR).
+        base = self.desk.background_color().getRgb()
+        accent = self.desk.accent.getRgb()
+        tint = 168 << 24
+        for i in range(3):
+            tint |= ((3 * base[i] + accent[i] + 2) // 4) << (8 * i)
         try:
             self.native = _set_acrylic_backdrop(self.winId(), gradient_color=tint)
         except (AttributeError, OSError):
             self.native = False
 
     def slide(self, expanded):
-        if expanded and not self.isWindow() and QApplication.platformName() == "windows":
-            self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
-                                | Qt.WindowType.WindowDoesNotAcceptFocus)
-            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            self.desk.place_sidebar()
-            self.show()
-            self.acrylic()
-
         def frame(value):
+            if value == self.progress:
+                return
+            if not self.progress:
+                self.apply_acrylic()
+            elif not value and self.native:
+                _set_acrylic_backdrop(self.winId(), enabled=False)
+                self.native = False
             self.progress = value
             self.desk.place_sidebar()
 
-        def finish():
-            if not expanded and self.isWindow():
-                self.setWindowFlags(Qt.WindowType.Widget)
-                self.native = False
-                self.desk.place_sidebar()
-                self.show()
-                self.raise_()
+        tween(self, "_slide", self.progress, int(expanded), 180 if expanded else 70,
+              frame, easing=QEasingCurve.Type.OutCubic)
 
-        tween(self, "_slide", self.progress, int(expanded), 160 if expanded else 140, frame, finish)
+    @staticmethod
+    def visible_width(side, progress):
+        return round(side + (PANE - side) * progress)
 
     def paintEvent(self, event):
-        if not self.progress:
+        if not self.progress and not self.isWindow():
             return
         painter = QPainter(self)
-        tint = QColor("#18181d" if self.desk.dark else "#fafafa")
-        tint.setAlpha(round(self.progress * (125 if self.native else 222)))
-        painter.fillRect(self.rect(), tint)
-        if not self.native:
+        if self.native or not self.progress:
+            # Fully transparent pixels in a layered window pass mouse clicks through.
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+        else:
+            tint = self.desk.background_color()
+            tint.setAlpha(242)
+            painter.fillRect(self.rect(), tint)
             accent = QColor(self.desk.accent)
-            accent.setAlpha(round(42 * self.progress))
+            accent.setAlpha(51)
             painter.fillRect(self.rect(), accent)
         painter.end()
 
@@ -161,6 +170,7 @@ class Tile(QWidget):
         self.icon = None
         self.slot = self.path = None
         self.hover = self.press = 0.
+        self._sidebar_press_rising = False
         self.lines = []
         self.setAccessibleName(label)
         if action:
@@ -184,11 +194,21 @@ class Tile(QWidget):
         self.press = value
         self.update()
 
+    def finish_sidebar_press_rise(self):
+        self._sidebar_press_rising = False
+        if not self.pressed:
+            tween(self, "_press", self.press, 0, 180, self.set_press)
+
     def mousePressEvent(self, event):
         if self.action and event.button() == Qt.MouseButton.LeftButton:
             self.pressed = True
             self.origin = event.position().toPoint()
-            tween(self, "_press", self.press, 1, 60, self.set_press)
+            if self.glyph:
+                self._sidebar_press_rising = True
+                tween(self, "_press", self.press, 1, 80, self.set_press,
+                      self.finish_sidebar_press_rise)
+            else:
+                tween(self, "_press", self.press, 1, 60, self.set_press)
 
     def mouseMoveEvent(self, event):
         if (self.pressed and self.path and
@@ -207,7 +227,8 @@ class Tile(QWidget):
     def mouseReleaseEvent(self, event):
         if self.pressed:
             self.pressed = False
-            tween(self, "_press", self.press, 0, 100, self.set_press)
+            if not self.glyph or not self._sidebar_press_rising:
+                tween(self, "_press", self.press, 0, 180 if self.glyph else 100, self.set_press)
             if self.rect().contains(event.position().toPoint()):
                 self.action()
 
@@ -243,7 +264,7 @@ class Tile(QWidget):
         active = self.action and (self.underMouse() or self.hasFocus())
         fill = QColor(desk.ink)
         base = 0 if self.glyph else 30 if desk.dark else 23
-        fill.setAlpha(round(base + (52 - base) * self.hover + 14 * self.press))
+        fill.setAlpha(round(base + (52 - base) * self.hover + (58 if self.glyph else 14) * self.press))
         painter.fillRect(self.rect(), fill)
         if active and (not self.glyph or self.hasFocus()):
             painter.save()
@@ -252,8 +273,10 @@ class Tile(QWidget):
             painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
             painter.restore()
         if self.glyph:
+            if self in desk.buttons[1:3]:
+                top = 4 + round(desk.sidebar.selection_position * self.height()) - self.y()
+                painter.fillRect(0, top, 4, self.height(), desk.accent)
             if self.selected:
-                painter.fillRect(0, 0, 4, self.height(), desk.accent)
                 if not active:
                     painter.setOpacity(.4)
             painter.setFont(font(16, "Segoe MDL2 Assets"))
@@ -337,6 +360,7 @@ class Desktop(QWidget):
         self.fade.setOpacity(1)
         self.scroll.setGraphicsEffect(self.fade)
         self.sidebar = Sidebar(self)
+        QApplication.instance().installEventFilter(self)
         self.buttons = [
             Tile(self.sidebar, self, label, action, glyph)
             for label, glyph, action in (
@@ -387,7 +411,7 @@ class Desktop(QWidget):
             path = Path(item.get("path", ""))
             label = path.name or str(path)
             glyph = "\ue8b7" if kind == "directory" else "\ue7c3"
-            action = lambda path=path: self.launch(path)
+            action = lambda path=path, kind=kind: self.open_sidebar_location(path, kind)
         else:
             return None
         tile = Tile(self.sidebar, self, label, action, glyph)
@@ -450,6 +474,23 @@ class Desktop(QWidget):
             subprocess.Popen(["explorer.exe"])
         except OSError:
             show_windows_notification("无法打开文件资源管理器", "桌面")
+            return
+        if self.expanded:
+            self.toggle_menu()
+
+    def open_sidebar_location(self, path, kind):
+        try:
+            if not (path.is_dir() if kind == "directory" else path.is_file()):
+                raise FileNotFoundError(path)
+            arguments = ["explorer.exe"]
+            if kind == "file":
+                arguments.append("/select,")
+            subprocess.Popen([*arguments, str(path.resolve())])
+        except OSError:
+            show_windows_notification(f"无法打开 {path.name}", "桌面")
+            return
+        if self.expanded:
+            self.toggle_menu()
 
     def open_dashboard_page(self, route):
         if self.expanded:
@@ -496,7 +537,8 @@ class Desktop(QWidget):
         if (dark, QColor(color)) != (self.dark, self.accent):
             self.dark, self.accent = dark, QColor(color)
             self.ink = QColor("#ffffff" if dark else "#151515")
-            self.sidebar.acrylic()
+            if self.sidebar.progress:
+                self.sidebar.apply_acrylic()
             self.update()
             changed = True
         content_changed = sections != self.sections or error != self.error
@@ -508,12 +550,28 @@ class Desktop(QWidget):
         self.expanded = not self.expanded
         self.sidebar.slide(self.expanded)
 
+    def eventFilter(self, watched, event):
+        if (self.expanded and self.isVisible()
+                and event.type() == QEvent.Type.MouseButtonPress
+                and isinstance(watched, QWidget) and watched.window() is self
+                and not self.sidebar.rect().contains(
+                    self.sidebar.mapFromGlobal(event.globalPosition().toPoint()))):
+            self.toggle_menu()
+        return super().eventFilter(watched, event)
+
     def change_page(self, apps):
         if self.expanded:
             self.toggle_menu()
         if apps == self.apps and (not apps or self.board):
             return
         self.apps = apps
+        def move_indicator(value):
+            self.sidebar.selection_position = value
+            for button in self.buttons[1:3]:
+                button.update()
+
+        tween(self.sidebar, "_selection", self.sidebar.selection_position,
+              2 if apps else 1, 200, move_indicator)
         if apps and self.board is None:
             try:
                 self.board = read_board(TILES_FILE)
@@ -727,7 +785,20 @@ class Desktop(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         if not event.spontaneous():
-            tween(self, "_window", 0, 1, 150, self.setWindowOpacity)
+            tween(self, "_window", 0, 1, 150, self.set_desktop_opacity)
+        if self.sidebar.isWindow():
+            self.place_sidebar()
+            self.sidebar.show()
+
+    def hideEvent(self, event):
+        if self.sidebar.isWindow():
+            self.sidebar.hide()
+        super().hideEvent(event)
+
+    def set_desktop_opacity(self, opacity):
+        self.setWindowOpacity(opacity)
+        if self.sidebar.isWindow():
+            self.sidebar.setWindowOpacity(opacity)
 
     def stop(self):
         self.closing = True
@@ -741,18 +812,23 @@ class Desktop(QWidget):
     def closeEvent(self, event):
         if self.closing:
             self.timer.stop()
+            if hasattr(self.sidebar, "_slide"):
+                self.sidebar._slide.stop()
             self.sidebar.hide()
             event.accept()
             return
         event.ignore()
         if self.expanded:
             self.toggle_menu()
-        tween(self, "_window", self.windowOpacity(), 0, 120, self.setWindowOpacity, self.stop)
+        tween(self, "_window", self.windowOpacity(), 0, 120, self.set_desktop_opacity, self.stop)
+
+    def background_color(self):
+        return QColor(23, 23, 27, 172) if self.dark else QColor(249, 249, 249, 164)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(self.rect(), QColor(23, 23, 27, 172) if self.dark else QColor(249, 249, 249, 164))
+        painter.fillRect(self.rect(), self.background_color())
         painter.end()
 
     def moveEvent(self, event):
@@ -765,7 +841,7 @@ class Desktop(QWidget):
     def place_sidebar(self):
         total = len(self.buttons)
         side = max(1, min(RAIL, (self.height() - 4) // max(5, total)))
-        width = round(side + (PANE - side) * self.sidebar.progress)
+        width = self.sidebar.visible_width(side, self.sidebar.progress)
         origin = self.mapToGlobal(QPoint()) if self.sidebar.isWindow() else QPoint()
         self.sidebar.setGeometry(origin.x(), origin.y(), width, self.height())
         self.sidebar.update()
