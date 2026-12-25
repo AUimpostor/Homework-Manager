@@ -241,8 +241,9 @@ class DashboardAssignmentPage(DashboardPage):
 
         def remove_assignment(_record, row, button=None):
             if button is None:
-                button = assignment_list
-            self._show_remove_assignment_menu(button, subject, row)
+                self._remove_assignment(subject, row)
+            else:
+                self._show_remove_assignment_menu(button, subject, row)
 
         def reorder_assignments(_records, order):
             entries = self.assignments.get(subject, [])

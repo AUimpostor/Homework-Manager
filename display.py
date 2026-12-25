@@ -1003,8 +1003,6 @@ class AssignmentDisplay(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.generation += 1
-            self.cancel_schedule()
             self._drag_origin_y = event.position().y()
             self._drag_last_y = self._drag_origin_y
             self._dragging = False
@@ -1018,6 +1016,8 @@ class AssignmentDisplay(QWidget):
             return
         position_y = event.position().y()
         if not self._dragging and abs(position_y - self._drag_origin_y) >= 2:
+            self.generation += 1
+            self.cancel_schedule()
             self._dragging = True
         if self._dragging:
             delta = position_y - self._drag_last_y
