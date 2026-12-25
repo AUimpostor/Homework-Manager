@@ -825,9 +825,13 @@ class DashboardSettingsPage(DashboardPage):
                     automatic=True,
                 )
                 shutil.copy2(CONFIG_FILE, backup)
+            # Dictionary equality ignores subject order, which both editor views use.
+            subjects_changed = self._subjects is not None and self._subjects != self._saved_subjects
             self._save_editing_config(updated)
-            if any(updated[key] != self._config.get(key)
-                   for key in ("assignment_subjects", "assignment_subjects_empty", "assignment_overview")):
+            if subjects_changed or any(
+                updated[key] != self._config.get(key)
+                for key in ("assignment_subjects", "assignment_subjects_empty", "assignment_overview")
+            ):
                 self.dashboard.invalidate_assignment_page()
             update_display_startup(updated["auto_start_display"])
         except (OSError, TypeError, ValueError) as error:
