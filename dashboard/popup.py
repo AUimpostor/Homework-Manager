@@ -22,13 +22,12 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPropertyAnimation,
-    QRect,
     QRectF,
     QTimer,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -44,7 +43,7 @@ from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import (
     build_page_content, build_standard_popup_footer, standard_dashboard_list_style,
 )
-from dashboard.widgets.inputs import LongTextEdit
+from dashboard.widgets.inputs import LongTextEdit, PopupExpansion
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -168,22 +167,33 @@ class AnimatedActionMenu(MarkdownMenu):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._popup_animation = QPropertyAnimation(self, b"geometry", self)
-        self._popup_animation.setDuration(105)
-        self._popup_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._popup_animation = PopupExpansion(self)
+        self._anchor_y = None
 
-    def popup(self, position, action=None):
-        self._popup_animation.stop()
-        super().popup(position, action)
-        final_geometry = self.geometry()
-        if final_geometry.height() <= 1:
-            return
-        start_geometry = QRect(final_geometry)
-        start_geometry.setHeight(1)
-        start_geometry.moveTop(final_geometry.bottom())
-        self._popup_animation.setStartValue(start_geometry)
-        self._popup_animation.setEndValue(final_geometry)
-        self._popup_animation.start()
+    def popup_above(self, anchor, align_left=False, gap=4):
+        self.adjustSize()
+        size = self.sizeHint()
+        x = 0 if align_left else anchor.width() - size.width()
+        self._anchor_y = anchor.mapToGlobal(anchor.rect().center()).y()
+        self.popup(anchor.mapToGlobal(QPoint(x, -size.height() - gap)))
+
+    def exec_at(self, position):
+        self._anchor_y = position.y()
+        return self.exec(position)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        anchor_y = self._anchor_y
+        self._anchor_y = None
+        if isinstance(parent, AnimatedActionMenu):
+            row = parent.actionGeometry(self.menuAction())
+            anchor_y = parent.mapToGlobal(row.center()).y()
+        self._popup_animation.expand(self, QCursor.pos().y() if anchor_y is None else anchor_y)
+
+    def hideEvent(self, event):
+        self._popup_animation.finish()
+        super().hideEvent(event)
 
 
 class DashboardPopupLayer(QWidget):

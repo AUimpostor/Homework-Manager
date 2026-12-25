@@ -912,15 +912,7 @@ class DashboardSettingsPage(DashboardPage):
     def _show_cancel_menu(self):
         if not self._dirty:
             return
-        self.cancel_menu.adjustSize()
-        menu_size = self.cancel_menu.sizeHint()
-        position = self.cancel_button.mapToGlobal(
-            QPoint(
-                self.cancel_button.width() - menu_size.width(),
-                -menu_size.height() - max(2, round(4 * self._scale)),
-            )
-        )
-        self.cancel_menu.popup(position)
+        self.cancel_menu.popup_above(self.cancel_button, gap=max(2, round(4 * self._scale)))
 
     def _cancel_changes(self):
         if not self._dirty:

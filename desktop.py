@@ -199,7 +199,8 @@ class Tile(QWidget):
         self.icon = None
         self.slot = self.path = None
         self.hover = self.press = 0.
-        self._sidebar_press_rising = False
+        self._press_rising = False
+        self._touch_feedback = False
         self.lines = []
         self.setAccessibleName(label)
         if action:
@@ -223,26 +224,34 @@ class Tile(QWidget):
         self.press = value
         self.update()
 
-    def finish_sidebar_press_rise(self):
-        self._sidebar_press_rising = False
-        if not self.pressed:
+    def finish_press_rise(self):
+        self._press_rising = False
+        if not self.pressed and not self._touch_feedback:
+            tween(self, "_press", self.press, 0, 180, self.set_press)
+
+    def touch_feedback(self, active):
+        self._touch_feedback = active
+        if active:
+            self._press_rising = True
+            tween(self, "_press", self.press, 1, 80, self.set_press,
+                  self.finish_press_rise)
+        elif not self.pressed and not self._press_rising:
             tween(self, "_press", self.press, 0, 180, self.set_press)
 
     def mousePressEvent(self, event):
         if self.action and event.button() == Qt.MouseButton.LeftButton:
             self.pressed = True
             self.origin = event.position().toPoint()
-            if self.glyph:
-                self._sidebar_press_rising = True
+            if not self._touch_feedback:
+                self._press_rising = True
                 tween(self, "_press", self.press, 1, 80, self.set_press,
-                      self.finish_sidebar_press_rise)
-            else:
-                tween(self, "_press", self.press, 1, 60, self.set_press)
+                      self.finish_press_rise)
 
     def mouseMoveEvent(self, event):
         if (self.pressed and self.path and
                 (event.position().toPoint() - self.origin).manhattanLength() >= QApplication.startDragDistance()):
             self.pressed = False
+            self._press_rising = False
             tween(self, "_press", self.press, 0, 100, self.set_press)
             drag = QDrag(self)
             mime = QMimeData()
@@ -256,8 +265,8 @@ class Tile(QWidget):
     def mouseReleaseEvent(self, event):
         if self.pressed:
             self.pressed = False
-            if not self.glyph or not self._sidebar_press_rising:
-                tween(self, "_press", self.press, 0, 180 if self.glyph else 100, self.set_press)
+            if not self._press_rising:
+                tween(self, "_press", self.press, 0, 180, self.set_press)
             if self.rect().contains(event.position().toPoint()):
                 self.action()
 
@@ -293,7 +302,7 @@ class Tile(QWidget):
         active = self.action and (self.underMouse() or self.hasFocus())
         fill = QColor(desk.ink)
         base = 0 if self.glyph else 30 if desk.dark else 23
-        fill.setAlpha(round(base + (52 - base) * self.hover + (58 if self.glyph else 14) * self.press))
+        fill.setAlpha(round(base + (52 - base) * self.hover + (58 if self.glyph else 38) * self.press))
         painter.fillRect(self.rect(), fill)
         if active and (not self.glyph or self.hasFocus()):
             painter.save()
@@ -368,6 +377,7 @@ class Desktop(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.icons = QFileIconProvider()
         self.expanded = self.apps = False
+        self._touch_tile = None
         self.board = None
         self.data = []
         self.sections = []
@@ -462,8 +472,7 @@ class Desktop(QWidget):
              "callback": lambda key=key: self._run_exit_action(key)}
             for key in enabled
         ], 1.0)
-        menu.adjustSize()
-        menu.popup(tile.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4)))
+        menu.popup_above(tile, align_left=True)
 
     def _run_exit_action(self, key):
         if key == "close":
@@ -580,6 +589,22 @@ class Desktop(QWidget):
         self.sidebar.slide(self.expanded)
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.TouchBegin and self.apps:
+            points = event.points()
+            if points:
+                position = points[0].globalPosition().toPoint()
+                tile = QApplication.widgetAt(position)
+                if isinstance(tile, Tile) and tile.desktop is self and not tile.glyph and tile.action:
+                    self._touch_tile = tile
+                    tile.touch_feedback(True)
+        elif event.type() in (QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
+            tile = self._touch_tile
+            self._touch_tile = None
+            if tile is not None:
+                try:
+                    tile.touch_feedback(False)
+                except RuntimeError:
+                    pass
         if (self.expanded and self.isVisible()
                 and event.type() == QEvent.Type.MouseButtonPress
                 and isinstance(watched, QWidget) and watched.window() is self
@@ -731,24 +756,24 @@ class Desktop(QWidget):
         board = deepcopy(self.board)
         groups = board["groups"]
         section = groups[group]
-        menu = QMenu(self)
-        menu.setStyleSheet(theme_stylesheet(
-            "QMenu {background: #ffffff; color: #191919; padding: 4px; border: 1px solid #cccccc}"
-            "QMenu::item {padding: 7px 30px 7px 14px} QMenu::item:selected {background: #e6e6e6}"
-        ))
+        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
         actions = {}
         if index is not None:
             item = section["tiles"][index]
             actions[menu.addAction("打开")] = ("open", None)
             actions[menu.addAction("重命名")] = ("rename", item)
-            sizes = menu.addMenu("调整大小")
+            sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
+            sizes.setTitle("调整大小")
+            menu.addMenu(sizes)
             for size, (w, h) in SIZES.items():
                 action = sizes.addAction(f"{size}  {w} × {h}")
                 action.setCheckable(True)
                 action.setChecked(size == item["size"])
                 actions[action] = ("size", size)
             if len(groups) > 1:
-                move = menu.addMenu("移动到分组")
+                move = AnimatedActionMenu.for_dashboard(menu, 1.0)
+                move.setTitle("移动到分组")
+                menu.addMenu(move)
                 for i, other in enumerate(groups):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
@@ -759,7 +784,7 @@ class Desktop(QWidget):
         actions[menu.addAction("重命名分组")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
             actions[menu.addAction("删除空分组")] = ("delete", None)
-        selected = menu.exec(self.mapToGlobal(point))
+        selected = menu.exec_at(self.mapToGlobal(point))
         menu.deleteLater()
         if selected not in actions:
             return

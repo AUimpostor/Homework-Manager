@@ -29,7 +29,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRect,
     QRectF,
-    QSequentialAnimationGroup,
+    QVariantAnimation,
     QSignalBlocker,
     QSize,
     QTimer,
@@ -38,7 +38,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
-    QPixmap, QSyntaxHighlighter, QTextDocument, QTextLayout,
+    QPixmap, QRegion, QSyntaxHighlighter, QTextDocument, QTextLayout,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -386,6 +386,44 @@ class _StandardFieldSize:
         self.updateGeometry()
 
 
+class PopupExpansion(QVariantAnimation):
+    """Reveal the final layout without moving or resizing any rows."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._popup = None
+        self.setStartValue(0.)
+        self.setEndValue(1.)
+        self.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.valueChanged.connect(self._reveal)
+        self.finished.connect(self.finish)
+
+    def expand(self, popup, anchor_y):
+        self.finish()
+        self._popup = popup
+        self._upward = popup.geometry().center().y() < anchor_y
+        self._mask = popup.mask()
+        self.setDuration(105 if popup.height() <= 160 else 205)
+        self._reveal(0.)
+        self.start()
+
+    def _reveal(self, progress):
+        if self._popup is None:
+            return
+        rect = self._popup.rect()
+        rect.setHeight(max(1, round(rect.height() * progress)))
+        if self._upward:
+            rect.moveBottom(self._popup.rect().bottom())
+        region = QRegion(rect)
+        self._popup.setMask(region if self._mask.isEmpty() else region & self._mask)
+
+    def finish(self):
+        self.stop()
+        if self._popup is not None:
+            self._popup.setMask(self._mask)
+            self._popup = None
+
+
 class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
     BORDER_WIDTH = 2
     BACKGROUND = QColor(theme_color("#ffffff"))
@@ -405,7 +443,8 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
         self._border_width = self.BORDER_WIDTH
         self._init_hover()
         self._popup_open = False
-        self._popup_animation = None
+        self._popup_animation = PopupExpansion(self)
+        self.view().window().installEventFilter(self)
         self._text_padding = 10
         self._arrow_width = 26
         self._arrow_font = QFont("Segoe MDL2 Assets")
@@ -488,65 +527,19 @@ class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):
         if popup is not self.window() and not popup.windowFlags() & Qt.WindowType.NoDropShadowWindowHint:
             popup.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
         super().showPopup()
-        popup = self.view().window()
-        final_geometry = popup.geometry()
-        if final_geometry.height() <= 1:
-            self._restore_popup_scrollbar()
-            return
 
-        combo_top = self.mapToGlobal(QPoint(0, 0)).y()
-        start_geometry = QRect(final_geometry)
-        start_geometry.setHeight(1)
-        if final_geometry.bottom() <= combo_top:
-            start_geometry.moveTop(final_geometry.bottom())
-
-        if self._popup_animation is not None:
-            self._popup_animation.stop()
-        # 滑动展开期间隐藏滚动条，避免滚动条在动画中途闪现或挤压选项宽度
-        self.view().setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-
-        # Short popups are prone to geometry/layout feedback during a two-stage
-        # animation (especially when the view's size hint or scrollbar changes).
-        # Use one animation for them to avoid the visible micro-rebound.
-        if final_geometry.height() <= 160:
-            self._popup_animation = QPropertyAnimation(popup, b"geometry", self)
-            self._popup_animation.setDuration(105)
-            self._popup_animation.setStartValue(start_geometry)
-            self._popup_animation.setEndValue(final_geometry)
-            self._popup_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        else:
-            intermediate_geometry = QRect(start_geometry)
-            intermediate_geometry.setHeight(max(1, round(final_geometry.height() * 0.72)))
-            self._popup_animation = QSequentialAnimationGroup(self)
-            fast = QPropertyAnimation(popup, b"geometry", self._popup_animation)
-            fast.setDuration(55)
-            fast.setStartValue(start_geometry)
-            fast.setEndValue(intermediate_geometry)
-            fast.setEasingCurve(QEasingCurve.Type.OutCubic)
-            slow = QPropertyAnimation(popup, b"geometry", self._popup_animation)
-            slow.setDuration(150)
-            slow.setStartValue(intermediate_geometry)
-            slow.setEndValue(final_geometry)
-            slow.setEasingCurve(QEasingCurve.Type.OutQuart)
-            self._popup_animation.addAnimation(fast)
-            self._popup_animation.addAnimation(slow)
-
-        self._popup_animation.finished.connect(self._restore_popup_scrollbar)
-        self._popup_animation.start()
-
-    def _restore_popup_scrollbar(self):
-        """展开动画结束后恢复按需显示的滚动条"""
-        self.view().setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide) and watched is self.view().window():
+            if event.type() == QEvent.Type.Show:
+                self._popup_animation.expand(watched, self.mapToGlobal(self.rect().center()).y())
+            else:
+                self._popup_animation.finish()
+        return super().eventFilter(watched, event)
 
     def hidePopup(self):
         super().hidePopup()
         self._popup_open = False
         self._animate_hover(self.underMouse())
-        self._restore_popup_scrollbar()
 
     def paintEvent(self, event):
         border_color = _interpolate_color(

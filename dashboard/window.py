@@ -1005,15 +1005,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             setattr(self, "_action_menu", None)
             if getattr(self, "_action_menu", None) is current else None
         )
-        menu.adjustSize()
-        size = menu.sizeHint()
-        position = anchor.mapToGlobal(
-            QPoint(
-                0 if align_left else anchor.width() - size.width(),
-                -size.height() - 4,
-            )
-        )
-        menu.popup(position)
+        menu.popup_above(anchor, align_left)
         return menu
 
     def show_confirmation_menu(self, anchor, label, on_confirm, icon=""):
