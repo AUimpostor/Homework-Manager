@@ -829,12 +829,20 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             and self.isActiveWindow()
             and not self._closing
         ):
-            if not self._acrylic_drag_fallback:
-                self._stop_acrylic_fallback_animation()
-                self._acrylic_drag_fallback = True
-                self._shared_sidebar.dragFallbackProgress = 1.0
-                self._apply_native_acrylic(False)
+            self._begin_acrylic_fallback()
             self._acrylic_drag_timer.start()
+
+    def _begin_acrylic_fallback(self):
+        if not self._acrylic_enabled or sys.platform != "win32":
+            return
+        self._acrylic_drag_timer.stop()
+        if not self._acrylic_drag_fallback:
+            self._stop_acrylic_fallback_animation()
+            self._acrylic_drag_fallback = True
+            self._shared_sidebar.dragFallbackProgress = 1.0
+            # 先铺好纯色底，避免系统移除模糊时透出桌面
+            self._shared_sidebar.repaint()
+            self._apply_native_acrylic(False)
 
     def _restore_acrylic_after_move(self):
         if not self._acrylic_drag_fallback:
@@ -876,8 +884,16 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         if not hasattr(self, "_title_bar"):
             return
         if event.type() == QEvent.Type.WindowStateChange:
+            if self.isMinimized():
+                self._title_bar.cancel_state_animation()
+                self.setWindowOpacity(0.0)
+            elif not event.oldState() & Qt.WindowState.WindowMinimized:
+                self._title_bar.cancel_state_animation()
             self._update_resize_margins()
             self._title_bar.set_maximized(self.isMaximized())
+            if (event.oldState() & Qt.WindowState.WindowMinimized
+                    and not self.isMinimized()):
+                self._title_bar.animate_restore()
         if event.type() == QEvent.Type.ActivationChange:
             if self._acrylic_drag_fallback:
                 return
@@ -1186,6 +1202,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             return
         if not self._closing and self.isVisible() and not self.isMinimized():
             event.ignore()
+            self._title_bar.cancel_state_animation()
             self._start_close_animation()
             return
         self._closing = True

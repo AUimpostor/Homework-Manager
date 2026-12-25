@@ -17,7 +17,7 @@
 
 import ctypes
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QRegion
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
 
@@ -29,6 +29,7 @@ from dashboard.constants import (
     RESIZE_HIT_WIDTH,
 )
 from dashboard.widgets.painting import _paint_pixel_border
+from dashboard.window_effects import CloseSnapshot, ResizeSnapshot
 
 
 class CaptionButton(QPushButton):
@@ -83,7 +84,13 @@ class TitleBar(QWidget):
         self._minimize.setToolTip("最小化")
         self._maximize.setToolTip("最大化")
         self._close.setToolTip("关闭")
-        self._minimize.clicked.connect(self._window.showMinimized)
+        self._switching = False
+        self._opacity_animation = QPropertyAnimation(self._window, b"windowOpacity", self)
+        self._opacity_animation.setDuration(120)
+        self._opacity_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._opacity_animation.finished.connect(self._finish_transition)
+        self._snapshot = None
+        self._minimize.clicked.connect(self._minimize_window)
         self._maximize.clicked.connect(self._toggle_maximize)
         self._close.clicked.connect(self._window.close)
 
@@ -100,10 +107,87 @@ class TitleBar(QWidget):
         self.apply_scale(1.0)
 
     def _toggle_maximize(self):
-        if self._window.isMaximized():
-            self._window.showNormal()
-        else:
-            self._window.showMaximized()
+        window = self._window
+        if self._snapshot is not None or window._closing:
+            return
+        self._opacity_animation.stop()
+        window.setWindowOpacity(1.0)
+        window._begin_acrylic_fallback()
+        snapshot = ResizeSnapshot(window)
+        self._snapshot = snapshot
+        snapshot.show()
+        snapshot.repaint()
+        QTimer.singleShot(16, snapshot, self._switch_state)
+
+    def _switch_state(self):
+        window = self._window
+        snapshot = self._snapshot
+        if snapshot is None:
+            return
+        window.setWindowOpacity(0.0)
+        # 自己触发的状态变化不应取消这次过渡
+        self._switching = True
+        try:
+            if window.isMaximized():
+                window.showNormal()
+            else:
+                window.showMaximized()
+        finally:
+            self._switching = False
+        snapshot.animation.finished.connect(self._finish_resize)
+        # 窗口管理器可能在状态通知之后才提交新的客户区尺寸
+        QTimer.singleShot(16, snapshot, lambda: snapshot.transition_to(window))
+
+    def _finish_resize(self):
+        # finished 可能先于最后一次异步绘制，交接前同步画完两层
+        self._snapshot.repaint()
+        self._window.repaint()
+        self._window.setWindowOpacity(1.0)
+        QTimer.singleShot(16, self._snapshot, self.cancel_state_animation)
+
+    def cancel_state_animation(self):
+        if self._switching:
+            return
+        self._opacity_animation.stop()
+        snapshot = self._snapshot
+        self._snapshot = None
+        if snapshot is not None:
+            if isinstance(snapshot, ResizeSnapshot):
+                snapshot.animation.stop()
+            snapshot.hide()
+            snapshot.deleteLater()
+        if not self._window.isMinimized():
+            self._window.setWindowOpacity(1.0)
+        self._finish_transition()
+
+    def _finish_transition(self):
+        self._window._acrylic_drag_timer.stop()
+        self._window._restore_acrylic_after_move()
+
+    def _minimize_window(self):
+        window = self._window
+        if self._snapshot is not None or window._closing:
+            return
+        self._opacity_animation.stop()
+        window._begin_acrylic_fallback()
+        snapshot = CloseSnapshot(
+            window.grab(), window.geometry(),
+            slide_distance=max(1, round(80 * window._scale)),
+        )
+        self._snapshot = snapshot
+        snapshot.presented.connect(lambda: window.setWindowOpacity(0.0))
+        snapshot.finished.connect(self._finish_minimize)
+        snapshot.start()
+
+    def _finish_minimize(self):
+        self._snapshot = None
+        self._window.showMinimized()
+
+    def animate_restore(self):
+        self._window._begin_acrylic_fallback()
+        self._opacity_animation.setStartValue(0.0)
+        self._opacity_animation.setEndValue(1.0)
+        self._opacity_animation.start()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

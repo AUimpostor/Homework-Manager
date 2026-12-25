@@ -361,7 +361,59 @@ class InputGuard(QWidget):
         pass
 
 
+class ResizeSnapshot(QWidget):
+    """在固定画布中缩放两端的快照，避免逐帧调整主窗口布局"""
+
+    def __init__(self, window):
+        super().__init__(
+            window, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._source = window.grab()
+        self._start = window.geometry()
+        self._target = None
+        # 首次显示前就覆盖两端区域，避免主窗口透明后再扩展快照窗口
+        end = window.normalGeometry() if window.isMaximized() else window.screen().availableGeometry()
+        self.setGeometry(self._start.united(end))
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(60)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.animation.valueChanged.connect(lambda _: self.update())
+
+    def transition_to(self, window):
+        end = window.geometry()
+        self._target = window.grab()
+        bounds = self.geometry()
+        if not bounds.contains(end):
+            bounds = bounds.united(end)
+            self.setGeometry(bounds)
+        self.animation.setStartValue(QRectF(self._start.translated(-bounds.topLeft())))
+        self.animation.setEndValue(QRectF(end.translated(-bounds.topLeft())))
+        self.animation.start()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self._target is None:
+            painter.drawPixmap(self._start.topLeft() - self.pos(), self._source)
+        elif self.animation.currentTime() == self.animation.duration():
+            painter.drawPixmap(self.animation.endValue().topLeft().toPoint(), self._target)
+        else:
+            rect = self.animation.currentValue()
+            progress = self.animation.easingCurve().valueForProgress(
+                self.animation.currentTime() / self.animation.duration()
+            )
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(rect, self._source, QRectF(self._source.rect()))
+            painter.setOpacity(progress)
+            painter.drawPixmap(rect, self._target, QRectF(self._target.rect()))
+        painter.end()
+
+
 class CloseSnapshot(QWidget):
+    SLIDE_DURATION = 130
     SCALE_DURATION = 180
     SCALE_RATIO = 0.96
     FADE_DURATION = 180
@@ -369,7 +421,7 @@ class CloseSnapshot(QWidget):
     finished = Signal()
     presented = Signal()
 
-    def __init__(self, pixmap, geometry):
+    def __init__(self, pixmap, geometry, *, slide_distance=0):
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -385,17 +437,25 @@ class CloseSnapshot(QWidget):
         self._opacity = 1.0
         self.setGeometry(geometry)
 
-        self._scale = QPropertyAnimation(self, b"scaleProgress", self)
-        self._scale.setDuration(self.SCALE_DURATION)
-        self._scale.setStartValue(0.0)
-        self._scale.setEndValue(1.0)
+        self._scale = QPropertyAnimation(
+            self, b"pos" if slide_distance else b"scaleProgress", self
+        )
+        self._scale.setDuration(self.SLIDE_DURATION if slide_distance else self.SCALE_DURATION)
+        self._scale.setStartValue(geometry.topLeft() if slide_distance else 0.0)
+        self._scale.setEndValue(
+            geometry.topLeft() + QPoint(0, slide_distance) if slide_distance else 1.0
+        )
         self._scale.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        self._fade = QPropertyAnimation(self, b"fadeOpacity", self)
-        self._fade.setDuration(self.FADE_DURATION)
+        self._fade = QPropertyAnimation(
+            self, b"windowOpacity" if slide_distance else b"fadeOpacity", self
+        )
+        self._fade.setDuration(self.SLIDE_DURATION if slide_distance else self.FADE_DURATION)
         self._fade.setStartValue(1.0)
         self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InQuad)
+        self._fade.setEasingCurve(
+            QEasingCurve.Type.OutQuad if slide_distance else QEasingCurve.Type.InQuad
+        )
 
         self._animation = QParallelAnimationGroup(self)
         self._animation.addAnimation(self._scale)
