@@ -86,7 +86,6 @@ from appIdentity import (
     registered_uninstall_command,
 )
 from appInfo import APP_NAME, APP_VERSION
-from assignment_schedule import schedule_state
 
 
 APPLICATION_DIR = (
@@ -97,7 +96,6 @@ APPLICATION_DIR = (
 RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
-ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 TRAY_ICON_FILE = (
     Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "icon.ico"
     if getattr(sys, "frozen", False)
@@ -150,20 +148,24 @@ def reset_assignment_if_new_day():
         )
 
         assignment = load_assignment_data(assignment_file)
+        changed = False
         for subject in assignment:
             if not isinstance(subject, dict):
                 continue
             for assignments in subject.values():
                 if isinstance(assignments, list):
                     for index, entry in enumerate(assignments):
-                        if isinstance(entry, dict):
+                        if isinstance(entry, dict) and entry.get("schedule") is None and entry.get("hide") is not True:
                             entry["hide"] = True
+                            changed = True
                         elif isinstance(entry, str):
                             assignments[index] = {"assignment": entry, "hide": True}
-        save_assignment_data(assignment_file, assignment)
-        notify_display_assignments_updated(assignment)
-        if not assignment_missing:
-            show_windows_notification("已重置所有科目的所有作业", "重置完成")
+                            changed = True
+        if changed:
+            save_assignment_data(assignment_file, assignment)
+            notify_display_assignments_updated(assignment)
+            if not assignment_missing:
+                show_windows_notification("已隐藏无计划的作业", "重置完成")
 
 
 def _file_stamp(path):
@@ -172,49 +174,6 @@ def _file_stamp(path):
     except FileNotFoundError:
         return None
     return info.st_ino, info.st_size, info.st_mtime_ns
-
-
-def _refresh_scheduled_visibility(now):
-    assignments = load_assignment_data(ASSIGNMENT_FILE)
-    changed = False
-    next_check = None
-
-    for subject_work in assignments:
-        if not isinstance(subject_work, dict):
-            raise ValueError("每个科目必须是 JSON 对象")
-        for subject_entries in subject_work.values():
-            if not isinstance(subject_entries, list):
-                raise ValueError("科目作业必须是 JSON 数组")
-            for entry in subject_entries:
-                if not isinstance(entry, dict) or entry.get("schedule") is None:
-                    continue
-                active, boundary = schedule_state(entry["schedule"], now)
-                if boundary is not None and (next_check is None or boundary < next_check):
-                    next_check = boundary
-                should_hide = not active
-                if entry.get("hide") is not should_hide:
-                    entry["hide"] = should_hide
-                    changed = True
-
-    if changed:
-        _, identity = save_assignment_data(ASSIGNMENT_FILE, assignments)
-        notify_display_assignments_updated(assignments, saved_file=(ASSIGNMENT_FILE, identity))
-    return changed, next_check
-
-
-def update_scheduled_visibility(now=None):
-    return _refresh_scheduled_visibility(now or datetime.now())[0]
-
-
-def log_schedule_failure(error):
-    message = "{} scheduled visibility update failed: {}\n".format(
-        datetime.now().isoformat(timespec="seconds"), error
-    )
-    try:
-        with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
-            log.write(message)
-    except OSError:
-        print(message, end="")
 
 
 def write_storage_timestamp():
@@ -982,57 +941,23 @@ def main():
     except OSError:
         pass
     reset_assignment_if_new_day()
-    schedule_stamp = next_check = checked_at = None
-    try:
-        now = datetime.now()
-        schedule_stamp = _file_stamp(ASSIGNMENT_FILE)
-        _, next_check = _refresh_scheduled_visibility(now)
-        checked_at = now
-    except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-        log_schedule_failure(error)
-        show_windows_notification(
-            "计划作业状态更新失败，请查看 push.log", "计划作业错误"
-        )
     write_storage_timestamp()
     ensure_display_running()
     tray_click_action = load_tray_click_action()
 
-    housekeeping_stop = ScheduleWakeup(DATA_DIR)
+    housekeeping_stop = threading.Event()
     erase_data = threading.Event()
 
-    def housekeeping_loop(stop_event):
-        stamp, deadline, last_check = schedule_stamp, next_check, checked_at
-        last_storage_write = time.monotonic()
-        last_schedule_error = None
-        while not stop_event.is_set():
-            delay = 30
+    def housekeeping_loop():
+        delay = STORAGE_WRITE_INTERVAL_SECONDS
+        while not housekeeping_stop.wait(delay):
             try:
-                now = datetime.now()
-                current = _file_stamp(ASSIGNMENT_FILE)
-                if (last_check is None or now < last_check or current != stamp
-                        or (deadline is not None and now >= deadline)):
-                    _, deadline = _refresh_scheduled_visibility(now)
-                    stamp, last_check = current, now
-            except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+                write_storage_timestamp()
+                delay = STORAGE_WRITE_INTERVAL_SECONDS
+            except OSError:
                 delay = 1
-                if str(error) != last_schedule_error:
-                    log_schedule_failure(error)
-                    last_schedule_error = str(error)
-            else:
-                last_schedule_error = None
-            if time.monotonic() - last_storage_write >= STORAGE_WRITE_INTERVAL_SECONDS:
-                try:
-                    write_storage_timestamp()
-                    last_storage_write = time.monotonic()
-                except OSError:
-                    delay = 1
-            if deadline is not None and last_schedule_error is None:
-                delay = min(delay, (deadline - datetime.now()).total_seconds())
-            stop_event.wait(delay)
 
-    housekeeping_thread = threading.Thread(
-        target=housekeeping_stop.run, args=(housekeeping_loop,), daemon=True
-    )
+    housekeeping_thread = threading.Thread(target=housekeeping_loop, daemon=True)
     housekeeping_thread.start()
     apply_scheduled_push_service()
 

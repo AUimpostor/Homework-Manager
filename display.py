@@ -23,12 +23,14 @@ import threading
 import time
 from bisect import bisect_right
 from collections import OrderedDict
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
+from assignment_schedule import assignment_is_visible, schedule_snapshot
 from inline_markdown import formatted_text_layout
 from appInfo import APP_NAME
 
@@ -222,7 +224,8 @@ def acquire_single_instance():
     return mutex
 
 
-def format_assignment(work_list, config=None):
+def format_assignment(work_list, config=None, *, now=None):
+    now = now or datetime.now()
     names = subject_names(config or {}, SUBJECT_NAMES)
     sections = []
     for subject_work in work_list:
@@ -242,7 +245,7 @@ def format_assignment(work_list, config=None):
                     if (
                         isinstance(text, str)
                         and text.strip()
-                        and assignment.get("hide", False) is not True
+                        and assignment_is_visible(assignment, now)
                     ):
                         assignments.append({
                             "assignment": text.strip(),
@@ -421,6 +424,14 @@ class AssignmentDisplay(QWidget):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._run_pending)
+        self._visibility_timer = QTimer(self)
+        self._visibility_timer.setSingleShot(True)
+        self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._visibility_timer.timeout.connect(self._check_visibility)
+        now = datetime.now()
+        self._track_visibility(assignment_data, now)
+        if self._schedule_states:
+            self.sections = format_assignment(assignment_data, config, now=now)
         self._transition_timer = QTimer(self)
         self._transition_timer.setInterval(16)
         self._transition_timer.timeout.connect(self._advance_assignment_transition)
@@ -654,9 +665,28 @@ class AssignmentDisplay(QWidget):
         while len(self._tiles) > viewport // step + 3:
             self._tiles.popitem(last=False)
 
+    def _track_visibility(self, data, now):
+        states, delay = schedule_snapshot(data, now)
+        self._schedule_states = states
+        if delay is None:
+            self._visibility_timer.stop()
+        else:
+            self._visibility_timer.start(delay)
+
+    def _check_visibility(self):
+        # 离场期间新快照尚未排版，必须按最新数据判断
+        pending = self._pending_assignment_snapshot
+        data = pending[0] if pending else self.assignment_data
+        previous = self._schedule_states
+        self._track_visibility(data, datetime.now())
+        if previous != self._schedule_states:
+            self.apply_assignment_snapshot(data)
+
     def apply_assignment_snapshot(self, data):
         try:
-            new_sections = format_assignment(data, self.config)
+            now = datetime.now()
+            new_sections = format_assignment(data, self.config, now=now)
+            self._track_visibility(data, now)
         except (TypeError, ValueError) as error:
             print("接收作业更新失败：{}".format(error))
             return
@@ -1015,12 +1045,15 @@ class AssignmentDisplay(QWidget):
     def reload(self):
         try:
             config = _load_display_config()
-            changed = config != self.config
+            pending = self._pending_assignment_snapshot
+            changed = config != self.config or pending is not None
             if changed:
-                data = self.assignment_data
+                data = pending[0] if pending else self.assignment_data
                 if config["assignment_subjects"] != self.config["assignment_subjects"]:
                     data = load_assignment_data(ASSIGNMENT_FILE)
-                sections = format_assignment(data, config)
+                now = datetime.now()
+                sections = format_assignment(data, config, now=now)
+                self._track_visibility(data, now)
         except (OSError, json.JSONDecodeError, ValueError) as error:
             print("刷新作业列表失败：{}".format(error))
             return
@@ -1068,6 +1101,7 @@ class AssignmentDisplay(QWidget):
         super().changeEvent(event)
 
     def closeEvent(self, event):
+        self._visibility_timer.stop()
         self.generation += 1
         self.cancel_schedule()
         self._transition_timer.stop()

@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
     QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from config import assignment_marker, numbered_assignments, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, subject_names
+from assignment_schedule import assignment_is_visible
+from config import assignment_marker, numbered_assignments, backup_created_at, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, subject_names
 from display import assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
@@ -53,7 +54,8 @@ SUBJECT_NAMES = {
 }
 
 
-def visible_sections(data=None):
+def visible_sections(data=None, *, now=None):
+    now = now or datetime.now()
     names = subject_names(load_config(CONFIG_FILE), SUBJECT_NAMES)
     if "foreign_language" in names:
         names = {"english": names["foreign_language"], **names}
@@ -72,7 +74,7 @@ def visible_sections(data=None):
             for assignment in assignments if isinstance(assignments, list) else []:
                 if isinstance(assignment, str) and assignment.strip():
                     visible.append({"assignment": assignment.strip()})
-                elif isinstance(assignment, dict) and not assignment.get("hide", False):
+                elif isinstance(assignment, dict) and assignment_is_visible(assignment, now):
                     text = assignment.get("assignment", "")
                     if isinstance(text, str) and text.strip():
                         visible.append({
@@ -87,9 +89,7 @@ def visible_sections(data=None):
 
 
 def backup_creation_time(path):
-    stat = path.stat()
-    created = getattr(stat, "st_birthtime", stat.st_ctime)
-    return datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M:%S")
+    return backup_created_at(path).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def assignment_backups():
@@ -273,11 +273,12 @@ class Assignmentpreview(QWidget):
                 data = json.load(source)
             if not isinstance(data, dict):
                 raise ValueError("作业档案必须按科目分组")
+            sections = visible_sections(data, now=backup_created_at(path))
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
             QMessageBox.critical(self, "无法读取档案", str(error))
             return False
         self.viewing_today = False
-        self.sections = visible_sections(data)
+        self.sections = sections
         title = backup_display_name(path)
         if path.name.startswith("auto_"):
             title += " - 自动保存"

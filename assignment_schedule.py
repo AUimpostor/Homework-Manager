@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import math
 import re
 from datetime import datetime, time, timedelta
 
@@ -113,6 +114,36 @@ def normalize_schedule(schedule):
 
 def schedule_is_active(schedule, now=None):
     return schedule_state(schedule, now or datetime.now())[0]
+
+
+def assignment_is_visible(entry, now=None):
+    """计划优先于旧档案中缓存的 hide，只有无计划作业使用手动隐藏状态"""
+    schedule = entry.get("schedule")
+    if schedule is None:
+        return not entry.get("hide", False)
+    return schedule_is_active(schedule, now)
+
+
+def schedule_snapshot(groups, now):
+    """返回计划状态和下次检查的毫秒间隔，供浮窗和编辑器比较内存快照"""
+    states = {}
+    delay = None
+    for group in groups:
+        for subject, entries in group.items():
+            for index, entry in enumerate(entries):
+                if not isinstance(entry, dict) or entry.get("schedule") is None:
+                    continue
+                schedule = entry["schedule"]
+                active, boundary = schedule_state(schedule, now)
+                if schedule["type"] == "always":
+                    continue
+                states[subject, index] = active
+                # 休眠或系统时钟调整后最多等待 30 秒，临近边界时精确唤醒
+                if delay is None:
+                    delay = 30000
+                if boundary is not None:
+                    delay = min(delay, max(1, math.ceil((boundary - now).total_seconds() * 1000)))
+    return states, delay
 
 
 def schedule_state(schedule, now):

@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from assignment_schedule import WEEKDAYS, normalize_schedule, schedule_is_active
+from assignment_schedule import WEEKDAYS, assignment_is_visible, normalize_schedule, schedule_snapshot
 from config import (
     data_directory,
     load_assignment_data,
@@ -140,6 +140,11 @@ class DashboardAssignmentPage(DashboardPage):
         self._display_sync = _DisplaySync()
         self._display_sync.finished.connect(self._display_sync_finished, Qt.ConnectionType.QueuedConnection)
         self._sync_pool = dashboard._assignment_sync_pool
+        self._visibility_timer = QTimer(self)
+        self._visibility_timer.setSingleShot(True)
+        self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._visibility_timer.timeout.connect(lambda: self._refresh_assignment_views(()))
+        self._track_visibility()
 
     @staticmethod
     def _load_assignments():
@@ -256,7 +261,7 @@ class DashboardAssignmentPage(DashboardPage):
             "reorder_assignments": reorder_assignments,
             "add_assignment": lambda _checked=False, key=subject: self._open_assignment_editor(key),
             "edit_assignment": edit_assignment,
-            "visibility_label": lambda record: '显示' if record.get('hide', False) else '隐藏',
+            "visibility_label": lambda record: '隐藏' if assignment_is_visible(record) else '显示',
             "can_toggle_visibility": lambda record: record.get('schedule') is None,
             "visibility_tooltip": lambda record: '此作业的显示状态由计划控制' if record.get('schedule') is not None else '',
             "toggle_visibility": toggle_visibility,
@@ -278,10 +283,11 @@ class DashboardAssignmentPage(DashboardPage):
         self._assignment_lists[(category_index, subject)] = assignment_list
 
     def _assignment_card_data(self, subject):
+        now = datetime.now()
         data = []
         for index, assignment in enumerate(self.assignments.get(subject, [])):
             details = []
-            if assignment.get("hide", False):
+            if not assignment_is_visible(assignment, now):
                 details.append("已隐藏")
             if assignment.get("secondary", False):
                 details.append("次要作业")
@@ -293,8 +299,23 @@ class DashboardAssignmentPage(DashboardPage):
             data.append(record)
         return data
 
+    def _track_visibility(self):
+        self._schedule_states, delay = schedule_snapshot([self.assignments], datetime.now())
+        if delay is None:
+            self._visibility_timer.stop()
+        else:
+            self._visibility_timer.start(delay)
+
     def _refresh_assignment_views(self, subjects=None, *, updated=None):
-        subjects = None if subjects is None else set(subjects)
+        previous = self._schedule_states
+        self._track_visibility()
+        if subjects is not None:
+            subjects = set(subjects)
+            # 编辑其他科目时也可能恰好跨过计划边界
+            subjects.update(key[0] for key, active in self._schedule_states.items()
+                            if previous.get(key) != active)
+            if not subjects:
+                return
         current = self.category_stack.currentIndex()
         changed = False
         for key, assignment_list in self._assignment_lists.items():
@@ -1132,10 +1153,7 @@ class DashboardAssignmentPage(DashboardPage):
             now = datetime.now().isoformat(timespec="seconds")
             changed.update({
                 "assignment": text,
-                "hide": (
-                    not schedule_is_active(schedule)
-                    if schedule is not None else hide.isChecked()
-                ),
+                "hide": hide.isChecked(),
                 "hide_marker": state["hide_marker"],
                 "exclude_from_numbering": state["exclude_from_numbering"],
                 "secondary": secondary.isChecked(),

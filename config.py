@@ -23,6 +23,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -488,8 +489,8 @@ def save_storage(storage_file, storage):
 def load_assignment_data(assignment_file):
     assignment_path = Path(assignment_file)
     try:
-        with assignment_path.open("r", encoding="utf-8") as source:
-            data = json.load(source)
+        # 先关闭文件再解析，缩短 Windows 上阻止其他进程替换文件的时间
+        data = json.loads(assignment_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             if "english" in data and "foreign_language" not in data:
                 config = load_config(assignment_path.with_name("config.json"))
@@ -514,6 +515,22 @@ def load_assignment_data(assignment_file):
     return data
 
 
+def _replace_assignment_file(temporary, path):
+    # Windows 读取句柄可能短暂阻止替换，限制同步保存的等待时间
+    delays = iter((0.01, 0.02, 0.04, 0.08))
+    while True:
+        try:
+            temporary.replace(path)
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            delay = next(delays, None)
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def save_assignment_data(assignment_file, data):
     path = Path(assignment_file)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -533,9 +550,12 @@ def save_assignment_data(assignment_file, data):
             target.write(snapshot)
             target.write("\n")
         identity = temporary.stat()
-        temporary.replace(path)
+        _replace_assignment_file(temporary, path)
     except OSError:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass  # 保留原始保存错误
         raise
     return snapshot, identity
 
@@ -677,6 +697,12 @@ def backup_display_name(path):
         if index.isdigit():
             return "自动档案（{}）".format(index)
     return name
+
+
+def backup_created_at(path):
+    # copy2 保留源文件修改时间，计划应以生成档案的时间为准
+    stat = Path(path).stat()
+    return datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_ctime))
 
 
 def backup_modified_time(path):

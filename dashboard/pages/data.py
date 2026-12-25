@@ -26,6 +26,7 @@ from config import (
     BACKUP_EXTENSIONS,
     backup_directory,
     backup_display_name,
+    backup_created_at,
     backup_modified_time,
     copy_archive_file,
     copy_custom_archive,
@@ -224,7 +225,8 @@ class DashboardDataPage(DashboardPage):
             if export_type == "uaf":
                 raw = _read_archive_json(source)
                 backup_date = datetime.fromtimestamp(source.stat().st_mtime).date()
-                export_uaf_pdf(raw, Path(path), backup_date, load_config(CONFIG_FILE))
+                export_uaf_pdf(raw, Path(path), backup_date, load_config(CONFIG_FILE),
+                               now=backup_created_at(source))
             elif export_type == "tar":
                 copy_custom_archive(source, path, directories)
             else:

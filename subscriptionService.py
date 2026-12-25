@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from assignment_schedule import assignment_is_visible
 from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data, subject_names
 from appIdentity import APP_ID
 
@@ -221,7 +222,8 @@ def save_settings(settings, directory=APP_DIR):
     finally:
         temporary.unlink(missing_ok=True)
 
-def assignment_text(directory=APP_DIR):
+def assignment_text(directory=APP_DIR, *, now=None):
+    now = now or datetime.now()
     data_dir = data_directory(directory)
     data = load_assignment_data(data_dir / "assignment.json")
     names = subject_names(load_config(data_dir / "config.json"), SUBJECT_NAMES)
@@ -234,7 +236,7 @@ def assignment_text(directory=APP_DIR):
             for assignment in assignments if isinstance(assignments, list) else []:
                 if isinstance(assignment, str) and assignment.strip():
                     visible.append({"assignment": assignment.strip()})
-                elif isinstance(assignment, dict) and not assignment.get("hide", False):
+                elif isinstance(assignment, dict) and assignment_is_visible(assignment, now):
                     text = assignment.get("assignment", "")
                     if isinstance(text, str) and text.strip():
                         visible.append({
@@ -249,9 +251,10 @@ def assignment_text(directory=APP_DIR):
 
 
 def render_push_content(settings, person, directory=APP_DIR):
-    sections = assignment_text(directory)
+    now = datetime.now()
+    sections = assignment_text(directory, now=now)
     app_config = load_config(data_directory(directory) / "config.json")
-    return _render_push_content(settings, person, sections, app_config)
+    return _render_push_content(settings, person, sections, app_config, now)
 
 
 def render_assignment_html(directory=APP_DIR):
@@ -297,7 +300,7 @@ def _render_assignment_html(sections, app_config):
     return '<div style="text-align: {}">{}</div>'.format(alignment, content)
 
 
-def _render_push_content(settings, person, sections, app_config):
+def _render_push_content(settings, person, sections, app_config, now):
     lines = []
     for name, assignments in sections:
         lines.append(name + "：")
@@ -308,7 +311,6 @@ def _render_push_content(settings, person, sections, app_config):
             lines.append("  " + text)
         lines.append("")
 
-    now = datetime.now()
     replacements = {
         "%date%": now.strftime("%Y-%m-%d"),
         "%time%": now.strftime("%H:%M"),
@@ -341,7 +343,7 @@ def _render_push_content(settings, person, sections, app_config):
     return title, body, html_body
 
 
-def send_push(settings, directory=APP_DIR, recipients=None):
+def send_push(settings, directory=APP_DIR, recipients=None, *, now=None):
     from email.message import EmailMessage
 
     source = settings["source"]
@@ -352,11 +354,12 @@ def send_push(settings, directory=APP_DIR, recipients=None):
     targets = [person for person in targets if person.get("enabled", True) is not False]
     if not targets:
         raise ValueError("没有可发送的订阅账户。")
-    sections = assignment_text(directory)
+    now = now or datetime.now()
+    sections = assignment_text(directory, now=now)
     app_config = load_config(data_directory(directory) / "config.json")
     for person in targets:
         msg = EmailMessage()
-        title, body, html_body = _render_push_content(settings, person, sections, app_config)
+        title, body, html_body = _render_push_content(settings, person, sections, app_config, now)
         msg["Subject"] = title.replace("\r", " ").replace("\n", " ")
         msg["From"] = source["email"]
         msg["To"] = person["email"]
@@ -370,7 +373,7 @@ def send_push(settings, directory=APP_DIR, recipients=None):
 def render_dingtalk_content(settings, directory=APP_DIR, now=None):
     now = now or datetime.now()
     app_config = load_config(data_directory(directory) / "config.json")
-    sections = assignment_text(directory)
+    sections = assignment_text(directory, now=now)
     # %asg% 使用 Markdown 结构：科目加粗、作业以列表项呈现，
     # 各科目之间用水平分隔线隔开
     blocks = []
@@ -478,7 +481,7 @@ def _post_dingtalk_message(subscriber, title, text, timeout=15):
         raise ValueError("钉钉发送失败：{}".format(reason))
 
 
-def send_dingtalk(settings, directory=APP_DIR, recipients=None):
+def send_dingtalk(settings, directory=APP_DIR, recipients=None, *, now=None):
     targets = recipients if recipients is not None else settings.get("dingtalk_subscribers", [])
     targets = [
         subscriber for subscriber in targets
@@ -486,7 +489,7 @@ def send_dingtalk(settings, directory=APP_DIR, recipients=None):
     ]
     if not targets:
         raise ValueError("没有已启用的接收群组")
-    text = render_dingtalk_content(settings, directory)
+    text = render_dingtalk_content(settings, directory, now=now)
     title = _dingtalk_message_title(text)
     sent = 0
     errors = []
@@ -596,14 +599,14 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
         if "email" in channels and email_subscribers:
             try:
                 results["email"] = send_push(
-                    settings, directory, recipients=email_subscribers
+                    settings, directory, recipients=email_subscribers, now=now
                 )
             except Exception as error:
                 errors.append("email: {}".format(error))
         if "dingtalk" in channels and dingtalk_subscribers:
             try:
                 dingtalk_result = send_dingtalk(
-                    settings, directory, recipients=dingtalk_subscribers
+                    settings, directory, recipients=dingtalk_subscribers, now=now
                 )
                 results["dingtalk"] = dingtalk_result["sent"]
                 errors.extend(

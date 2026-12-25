@@ -25,7 +25,7 @@ import unicodedata
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter
 
-from assignment_schedule import normalize_schedule
+from assignment_schedule import assignment_is_visible, normalize_schedule
 from config import DEFAULT_CONFIG, subject_names
 from dashboard.constants import ASSIGNMENT_SUBJECT_NAMES
 
@@ -217,7 +217,8 @@ def _validate_config_archive(path):
             raise ValueError(f"配置项“{key}”的数据类型无效")
 
 
-def _uaf_assignments(raw, backup_date, config=None):
+def _uaf_assignments(raw, backup_date, config=None, *, now=None):
+    now = now or datetime.now()
     names = subject_names(config or {}, ASSIGNMENT_SUBJECT_NAMES)
     if "foreign_language" in names:
         names = {"english": names["foreign_language"], **names}
@@ -231,7 +232,7 @@ def _uaf_assignments(raw, backup_date, config=None):
             raise ValueError(f"科目“{name}”的作业必须是列表")
         for index, item in enumerate(items, 1):
             # Filter once so hidden text cannot reach either PDF layer.
-            if isinstance(item, dict) and item.get("hide") is True:
+            if isinstance(item, dict) and not assignment_is_visible(item, now):
                 continue
             location = f"科目“{name}”第 {index} 项作业"
             if not 1 <= len(name) <= 200:
@@ -261,7 +262,7 @@ def _uaf_assignments(raw, backup_date, config=None):
     return assignments
 
 
-def export_uaf_pdf(raw, output_path, backup_date, config=None):
+def export_uaf_pdf(raw, output_path, backup_date, config=None, *, now=None):
     from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSaveFile, QSizeF
     from PySide6.QtGui import (
         QAbstractTextDocumentLayout,
@@ -281,7 +282,7 @@ def export_uaf_pdf(raw, output_path, backup_date, config=None):
     except ImportError as error:
         raise ValueError("生成 UAF PDF 需要 pypdf") from error
 
-    assignments = _uaf_assignments(raw, backup_date, config)
+    assignments = _uaf_assignments(raw, backup_date, config, now=now)
     payload_buffer = io.StringIO(newline="")
     payload_buffer.write(_UAF_HEADER + "\n")
     # 为所有数据字段加引号，包括含独立 CR 的字段

@@ -551,7 +551,7 @@ def notify_display_assignments_updated(data, *, saved_file=None):
     mapping = None
     view = None
     try:
-        # 在锁内检查，避免排队期间发生的档案恢复或计划更新被旧快照覆盖
+        # 在锁内检查，避免排队期间发生的档案恢复或新编辑被旧快照覆盖
         if saved_file is not None:
             path, original = saved_file
             current = path.stat()
