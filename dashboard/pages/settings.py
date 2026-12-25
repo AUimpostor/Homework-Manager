@@ -57,6 +57,7 @@ from dashboard.widgets.inputs import (
     NumberSlider,
     SettingsColorButton,
     SettingsLineEdit,
+    SettingsSwitch,
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.text import MarkdownLabel
@@ -522,8 +523,21 @@ class DashboardSettingsPage(DashboardPage):
             return
 
         sliders = {}
+        rewind = None
         children = []
+        if "fast_rewind" in fields:
+            rewind = SettingsSwitch(parent=self)
+            rewind.apply_scale(self._scale)
+            rewind.setChecked(params.get("fast_rewind") is True)
+            children.append({
+                "type": "item",
+                "label": "使用快速回滚而不是淡出渐入",
+                "note": "滚动到末尾并停留后，快速向上回到顶部",
+                "control": rewind,
+            })
         for key in fields:
+            if key == "fast_rewind":
+                continue
             ui = ANIMATION_PARAMETER_UI.get(key)
             if ui is None:
                 raise KeyError("动画参数缺少界面配置: {}".format(key))
@@ -543,10 +557,17 @@ class DashboardSettingsPage(DashboardPage):
                 "control": control,
             })
 
+        if rewind is not None:
+            for key in ("fade_interval", "fade_step"):
+                sliders[key].setDisabled(rewind.isChecked())
+                rewind.toggled.connect(sliders[key].setDisabled)
+
         def commit():
             self._animation_params[animation] = {
                 key: control.value() for key, control in sliders.items()
             }
+            if rewind is not None:
+                self._animation_params[animation]["fast_rewind"] = rewind.isChecked()
             self._mark_dirty("display_animation")
             self.dashboard.close_popup_page()
 

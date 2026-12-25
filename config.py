@@ -176,6 +176,7 @@ DISPLAY_ANIMATION_REGISTRY = {
             "scroll_step_size": 1,
             "scroll_end_pause": 1200,
             "restart_pause": 800,
+            "fast_rewind": False,
             "fade_interval": 15,
             "fade_step": 3,
         },
@@ -184,6 +185,7 @@ DISPLAY_ANIMATION_REGISTRY = {
             "scroll_step_size",
             "scroll_end_pause",
             "restart_pause",
+            "fast_rewind",
             "fade_interval",
             "fade_step",
         ),
@@ -349,6 +351,11 @@ def save_custom_params(application_dir, directory, defaults_table, name, params)
     target_dir = custom_directory(application_dir) / directory
     target_dir.mkdir(parents=True, exist_ok=True)
     path = target_dir / "{}.json".format(name)
+    if path.is_file():
+        with path.open("r", encoding="utf-8") as source:
+            existing = json.load(source)
+        if isinstance(existing, dict):
+            normalized = {**existing, **normalized}
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
     with temporary.open("w", encoding="utf-8") as target:
         json.dump(normalized, target, ensure_ascii=False, indent=4)

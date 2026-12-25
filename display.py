@@ -814,11 +814,28 @@ class AssignmentDisplay(QWidget):
             if generation != self.generation:
                 return
             if self.offset >= limit:
-                self.schedule(self.config["scroll_end_pause"], fade_out, self.alpha)
+                if self.config.get("fast_rewind") is True:
+                    self.schedule(self.config["scroll_end_pause"], rewind)
+                else:
+                    self.schedule(self.config["scroll_end_pause"], fade_out, self.alpha)
                 return
             self.offset = min(self.offset + step, limit)
             self.update()
             self.schedule(self.config["scroll_step_interval"], scroll_step)
+
+        def rewind(started=None):
+            if generation != self.generation:
+                return
+            now = time.monotonic()
+            if started is None:
+                started = now
+            progress = min(1.0, (now - started) / 0.35)
+            self.offset = limit * (1.0 - progress) ** 2
+            self.update()
+            if progress < 1.0:
+                self.schedule(16, rewind, started)
+            else:
+                self.schedule(self.config["restart_pause"], scroll_step)
 
         def fade_out(alpha):
             if generation != self.generation:
