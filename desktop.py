@@ -32,7 +32,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QDialog, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QMenu, QScrollArea, QScroller, QVBoxLayout, QWidget,
@@ -57,7 +57,7 @@ from desktop_tiles import (
     CELL, SIZES, TILES_FILE, grid_columns, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
     read_board, save_board, supported,
 )
-from desktop_tile_assets import resolve_tile_assets
+from desktop_tile_assets import ApplicationIcon, resolve_tile_assets
 from desktop_wallpaper import Wallpaper
 from display import (
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
@@ -114,8 +114,8 @@ class TileAssetCache:
                 assets = None
             with self.lock:
                 if self.entries.get(key) is entry and assets:
-                    entry["image"] = assets[0]
-                    entry["image_stamp"] = _tile_file_stamp(assets[0])
+                    entry["image"] = assets if isinstance(assets, Path) else assets[0]
+                    entry["image_stamp"] = _tile_file_stamp(entry["image"])
 
         future.add_done_callback(remember)
         return future
@@ -361,6 +361,7 @@ class Tile(QWidget):
         self.glyph = glyph
         self.selected = self.pressed = False
         self.icon = None
+        self.icon_source = None
         self.assets_pending = False
         self.tile_art = None
         self.tile_background = None
@@ -397,6 +398,11 @@ class Tile(QWidget):
 
     def _set_assets(self, assets):
         self.assets_pending = False
+        if isinstance(assets, (ApplicationIcon, Path)):
+            self.icon_source = assets.path if isinstance(assets, ApplicationIcon) else assets
+            self.icon = QIcon(QPixmap.fromImage(assets.image)) if isinstance(assets, ApplicationIcon) else None
+            self.update()
+            return
         if not assets:
             self.update()
             return
@@ -564,7 +570,9 @@ class Tile(QWidget):
                                           round((self.height() - artwork.deviceIndependentSize().height()) / 2)), artwork)
             elif not self.assets_pending:
                 if self.icon is None:
-                    self.icon = desk.icons.icon(QFileInfo(str(self.path)))
+                    self.icon = desk.icons.icon(QFileInfo(str(self.icon_source or self.path)))
+                    if self.icon.isNull() and self.icon_source:
+                        self.icon = desk.icons.icon(QFileInfo(str(self.path)))
                     if self.icon.isNull():
                         self.icon = desk.icons.icon(QFileIconProvider.IconType.File)
                 side = min(64 if self.height() > 150 else 36, self.width() // 2)
