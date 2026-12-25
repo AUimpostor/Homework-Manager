@@ -159,6 +159,35 @@ class Sidebar(QWidget):
         painter.end()
 
 
+class GroupHeader(QLabel):
+    def __init__(self, parent, desktop, group, title):
+        super().__init__(parent)
+        self.desktop, self.group, self.title = desktop, group, title
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.desktop.rename_group(self.group)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+
+class GroupNameEdit(SettingsLineEdit):
+    finished = Signal()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.finished.emit()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.setProperty("cancelled", True)
+            self.clearFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class Tile(QWidget):
     def __init__(self, parent, desktop, label, action=None, glyph=None):
         super().__init__(parent)
@@ -659,6 +688,31 @@ class Desktop(QWidget):
         dialog.deleteLater()
         return result
 
+    def rename_group(self, group):
+        header = self.group_headers.get(group)
+        if header is None or not self.board:
+            return
+        field = GroupNameEdit(self.board["groups"][group]["name"], header.parentWidget())
+        field.setGeometry(header.geometry())
+        header.hide()
+        field.show()
+        field.setFocus()
+        field.selectAll()
+
+        def finish():
+            name = field.text().strip()
+            cancelled = field.property("cancelled")
+            field.hide()
+            field.deleteLater()
+            header.show()
+            if not cancelled and name and name != self.board["groups"][group]["name"]:
+                board = deepcopy(self.board)
+                board["groups"][group]["name"] = name
+                self.commit(board)
+
+        field.finished.connect(finish)
+        field.returnPressed.connect(field.clearFocus)
+
     def slot_at(self, point):
         canvas = self.scroll.widget()
         local = canvas.mapFrom(self, point)
@@ -702,7 +756,7 @@ class Desktop(QWidget):
             menu.addSeparator()
         actions[menu.addAction("添加应用")] = ("add", None)
         actions[menu.addAction("新建分组")] = ("new", None)
-        actions[menu.addAction("重命名分组")] = ("rename", section)
+        actions[menu.addAction("重命名分组")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
             actions[menu.addAction("删除空分组")] = ("delete", None)
         selected = menu.exec(self.mapToGlobal(point))
@@ -716,6 +770,8 @@ class Desktop(QWidget):
             return self.choose(group)
         if command == "move":
             return self.move_tile((group, index), (value, None))
+        if command == "rename_group":
+            return self.rename_group(group)
         if command == "size":
             item["size"] = value
         elif command == "remove":
@@ -867,6 +923,7 @@ class Desktop(QWidget):
         margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
         canvas = QWidget()
         self.group_rects = []
+        self.group_headers = {}
         heights = [0] * columns
         groups = self.sections
         if self.apps:
@@ -885,7 +942,9 @@ class Desktop(QWidget):
             x = margin + column * (group_width + gap)
             y = heights[column]
             if title:
-                header = QLabel(canvas)
+                header = GroupHeader(canvas, self, group, title) if self.apps else QLabel(canvas)
+                if self.apps:
+                    self.group_headers[group] = header
                 header.setTextFormat(Qt.TextFormat.PlainText)
                 header.setFont(font(16))
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
