@@ -25,10 +25,11 @@ import sys
 import threading
 import time
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QFileInfo, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
+    QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from appInfo import APP_NAME
+from assignment_schedule import schedule_snapshot
 from config import (
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences,
     load_assignment_data, load_config, normalize_desktop_sidebar_items,
@@ -414,9 +416,20 @@ class Desktop(QWidget):
         )
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(2000)
+        self.file_watcher = QFileSystemWatcher(self)
+        self.file_watcher.fileChanged.connect(self.refresh)
+        self.file_watcher.directoryChanged.connect(self.refresh)
+        self._watch_data_files()
         self.refresh()
+
+    def _watch_data_files(self):
+        watched = set(self.file_watcher.files()) | set(self.file_watcher.directories())
+        for path in {CONFIG_FILE.parent, ASSIGNMENTS.parent, CONFIG_FILE, ASSIGNMENTS}:
+            name = str(path)
+            if name not in watched and path.exists():
+                self.file_watcher.addPath(name)
 
     def _set_sidebar_items(self, items):
         if items == self._sidebar_items:
@@ -549,7 +562,9 @@ class Desktop(QWidget):
         except (OSError, ValueError):
             show_windows_notification("无法打开仪表盘页面", "桌面")
 
-    def refresh(self):
+    def refresh(self, *_args):
+        self._watch_data_files()
+        acrylic_enabled = bool(self.config.get("dashboard_full_acrylic", True))
         try:
             stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (CONFIG_FILE, ASSIGNMENTS))
             changed = stamp != self.stamp
@@ -567,7 +582,13 @@ class Desktop(QWidget):
                 if items != self._sidebar_items:
                     self._set_sidebar_items(items)
                     changed = True
-            sections = format_assignment(self.data, self.config)
+            now = datetime.now()
+            sections = format_assignment(self.data, self.config, now=now)
+            _, delay = schedule_snapshot(self.data, now)
+            if delay is None:
+                self.timer.stop()
+            else:
+                self.timer.start(delay)
             error = ""
         except (ValueError, OSError, TypeError):
             sections, error, changed = [], "无法读取作业", False
