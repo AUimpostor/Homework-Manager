@@ -70,8 +70,6 @@ def group_tiles(group):
         add = group["add_tile"] = {}
     if not isinstance(add.get("size"), str) or add["size"] not in SIZES:
         add["size"] = "中"
-    add.setdefault("translucent", True)
-    add.setdefault("color", "#808080")
     return [*group["tiles"], add]
 
 

@@ -514,16 +514,14 @@ class Tile(QWidget):
             painter.translate(self.width() * .025 * self.press, self.height() * .025 * self.press)
             painter.scale(1 - .05 * self.press, 1 - .05 * self.press)
         active = self.action and (self.underMouse() or self.hasFocus())
-        fill = QColor(desk.ink)
-        base = 0 if self.glyph else 26
-        fill.setAlpha(round(base + (38 - base) * self.hover + (58 if self.glyph else 38) * self.press))
         background = self.custom_color or self.tile_background
-        if self.action and not self.path and not self.glyph and not self.translucent and background is None:
-            background = desk.accent
+        fill = QColor("white" if not desk.dark and not self.glyph and background is None else desk.ink)
+        base = 0 if self.glyph else 38 if not desk.dark and background is None else 26
+        fill.setAlpha(round(base + (38 - base) * self.hover + (58 if self.glyph else 38) * self.press))
         if background is not None:
             background = QColor(background)
             if self.translucent:
-                background.setAlpha(round(128 + 25 * self.hover))
+                background.setAlpha(round((26 if desk.dark else 38) + 25 * self.hover))
                 fill.setAlpha(max(0, fill.alpha() - base))
             painter.fillRect(self.rect(), background)
         painter.fillRect(self.rect(), fill)
@@ -548,7 +546,7 @@ class Tile(QWidget):
             if desk.sidebar.progress:
                 painter.drawText(self.rect().adjusted(self.height(), 0, 0, 0), ALIGN.AlignVCenter, self.label)
         elif self.action and not self.path:
-            if not self.translucent:
+            if not self.translucent and background is not None:
                 painter.setPen(QColor("black" if background.lightness() > 145 else "white"))
             painter.setFont(font(28, "Segoe UI Light"))
             if self.height() < 70:
@@ -1121,7 +1119,7 @@ class Desktop(QWidget):
         if not isinstance(style, dict):
             style = {}
         color = QColor(style["color"]) if isinstance(style.get("color"), str) else QColor()
-        return color if color.isValid() else QColor("#808080"), style.get("translucent") is not False
+        return color if color.isValid() else None, style.get("translucent", True) is True
 
     def subject_menu(self, subject, point):
         if self.subject_styles is None:
@@ -1133,20 +1131,29 @@ class Desktop(QWidget):
         toggle.setCheckable(True)
         toggle.setChecked(translucent)
         choose = menu.addAction("颜色")
+        clear = menu.addAction("清除颜色")
+        clear.setEnabled(color is not None or not translucent)
         selected = menu.exec_at(point)
         menu.deleteLater()
         if selected == toggle:
             translucent = not translucent
         elif selected == choose:
-            color = QColorDialog.getColor(color, self, "选择磁贴颜色")
+            color = QColorDialog.getColor(color or self.accent, self, "选择磁贴颜色")
             if not color.isValid():
                 return
+        elif selected == clear:
+            color, translucent = None, True
         else:
             return
         styles = deepcopy(self.subject_styles)
         if not isinstance(styles.get(subject), dict):
             styles[subject] = {}
-        styles[subject].update(color=color.name(), translucent=translucent)
+        styles[subject].pop("color", None)
+        styles[subject].pop("translucent", None)
+        if color is not None:
+            styles[subject]["color"] = color.name()
+        if color is not None or not translucent:
+            styles[subject]["translucent"] = translucent
         try:
             save_board(self.subject_file, styles)
         except OSError as error:
@@ -1171,9 +1178,12 @@ class Desktop(QWidget):
                 actions[menu.addAction("重命名")] = ("rename", item)
             transparent = menu.addAction("半透明")
             transparent.setCheckable(True)
-            transparent.setChecked(item.get("translucent") is True)
+            transparent.setChecked(item.get("translucent", True) is True)
             actions[transparent] = ("translucent", None)
             actions[menu.addAction("颜色")] = ("color", None)
+            clear_color = menu.addAction("清除颜色")
+            clear_color.setEnabled("color" in item or item.get("translucent", True) is not True)
+            actions[clear_color] = ("clear_color", None)
             sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
             sizes.setTitle("调整大小")
             menu.addMenu(sizes)
@@ -1218,7 +1228,7 @@ class Desktop(QWidget):
             item["size"] = value
             layout_group(section, self.group_rects[group][0].width(), item)
         elif command == "translucent":
-            item["translucent"] = not (item.get("translucent") is True)
+            item["translucent"] = not (item.get("translucent", True) is True)
         elif command == "color":
             initial = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
             if not initial.isValid():
@@ -1227,6 +1237,9 @@ class Desktop(QWidget):
             if not color.isValid():
                 return
             item["color"] = color.name()
+        elif command == "clear_color":
+            item.pop("color", None)
+            item.pop("translucent", None)
         elif command == "remove":
             section["tiles"].pop(index)
         elif command == "remove_add":
@@ -1473,7 +1486,7 @@ class Desktop(QWidget):
                         tile.slot = (group, index)
                     color = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
                     tile.custom_color = color if color.isValid() else None
-                    tile.translucent = item.get("translucent") is True
+                    tile.translucent = item.get("translucent", True) is True
                     tile.setGeometry(x + dx, y + dy, w, h)
                     if tile.path:
                         tile.load_assets()
