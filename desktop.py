@@ -475,6 +475,10 @@ class Desktop(QWidget):
         else:
             return None
         tile = Tile(self.sidebar, self, label, action, glyph)
+        if kind == "exit":
+            _, enabled = desktop_exit_preferences(item)
+            if len(enabled) > 1:
+                QTimer.singleShot(0, tile, lambda: self._prepare_exit_menu(tile, enabled))
         if path is not None:
             tile.path = path
         return tile
@@ -484,8 +488,15 @@ class Desktop(QWidget):
         if len(enabled) == 1:
             self._run_exit_action(enabled[0])
             return
+        menu = self._prepare_exit_menu(tile, enabled)
+        menu.popup_above(tile, align_left=True)
+
+    def _prepare_exit_menu(self, tile, enabled):
+        menu = getattr(tile, "_exit_menu", None)
+        if menu is not None:
+            return menu
         menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
-        menu.aboutToHide.connect(menu.deleteLater)
+        tile._exit_menu = menu
         icons = {"close": "\uE8BB", "exit": "\uE7E8", "restart": "\uE777",
                  "shutdown": "\uE7E8", "reboot": "\uE777"}
         populate_dashboard_action_menu(menu, [
@@ -493,7 +504,8 @@ class Desktop(QWidget):
              "callback": lambda key=key: self._run_exit_action(key)}
             for key in enabled
         ], 1.0)
-        menu.popup_above(tile, align_left=True)
+        menu.adjustSize()
+        return menu
 
     def _run_exit_action(self, key):
         if key == "close":
