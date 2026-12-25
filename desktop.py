@@ -178,7 +178,8 @@ class Sidebar(QWidget):
         accent = self.desk.accent.getRgb()
         tint = 168 << 24
         for i in range(3):
-            tint |= ((3 * base[i] + accent[i] + 2) // 4) << (8 * i)
+            tint |= (((3 * base[i] + accent[i] + 2) // 4) if self.desk.dark
+                     else ((base[i] + accent[i] + 1) // 2)) << (8 * i)
         try:
             self.native = _set_acrylic_backdrop(self.winId(), gradient_color=tint)
         except (AttributeError, OSError):
@@ -204,10 +205,10 @@ class Sidebar(QWidget):
         return round(side + (PANE - side) * progress)
 
     def paintEvent(self, event):
-        if not self.progress and not self.isWindow() and self.desk.dark:
+        if not self.progress and not self.isWindow():
             return
         painter = QPainter(self)
-        if self.native or (not self.progress and self.desk.dark):
+        if self.native or not self.progress:
             # Fully transparent pixels in a layered window pass mouse clicks through.
             painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
         else:
@@ -215,7 +216,7 @@ class Sidebar(QWidget):
             tint.setAlpha(242)
             painter.fillRect(self.rect(), tint)
             accent = QColor(self.desk.accent)
-            accent.setAlpha(51)
+            accent.setAlpha(51 if self.desk.dark else 102)
             painter.fillRect(self.rect(), accent)
         painter.end()
 
@@ -875,8 +876,6 @@ class Desktop(QWidget):
             or acrylic_enabled != bool(self.config.get("dashboard_full_acrylic", True))
         ):
             self.sidebar.apply_acrylic()
-            self.sidebar.update()
-        elif theme_changed:
             self.sidebar.update()
         content_changed = sections != self.sections or error != self.error
         self.sections, self.error = sections, error
