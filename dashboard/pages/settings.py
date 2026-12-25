@@ -53,14 +53,12 @@ from dashboard.popup import AnimatedActionMenu
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.widgets.inputs import (
-    DashboardColorButton,
     NumberSlider,
     SettingsColorButton,
     SettingsLineEdit,
     SettingsSwitch,
 )
 from dashboard.widgets.lists import DashboardSchemaList
-from dashboard.widgets.text import MarkdownLabel
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.widgets.scrolling import (
     ANIMATION_PARAMETER_UI,
@@ -694,25 +692,19 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("tray_menu")
             self.dashboard.close_popup_page()
 
-        def toggle_visibility(record, index, button=None):
+        def menu_records():
+            return [
+                {"key": key, "label": action_labels[key], "enabled": key in visible}
+                for key in order
+            ]
+
+        def toggle_visibility(record, _index):
             key = record["key"]
             if key in visible:
                 visible.remove(key)
             else:
                 visible.add(key)
-            record["enabled"] = key in visible
-            popup = self.dashboard._popup_layer
-            card_list = popup.findChild(DashboardSchemaList) if popup else None
-            card = card_list._row_widgets[index][0] if card_list else None
-            if card is None:
-                return
-            if button is None:
-                button = card.findChild(DashboardColorButton, "dashboardActionButton")
-            if button is not None:
-                button.setText("禁用" if record["enabled"] else "启用")
-            icon = card.findChild(MarkdownLabel, "dashboardSchemaListIcon")
-            if icon is not None:
-                icon.setText("\uE73E" if record["enabled"] else "\uE711")
+            entries[0]["widget"].set_data(menu_records())
 
         def reorder(records, _indices):
             order[:] = [record["key"] for record in records]
@@ -728,13 +720,9 @@ class DashboardSettingsPage(DashboardPage):
                     "expandable": {"actions": [{
                         "label": lambda record: "禁用" if record["enabled"] else "启用",
                         "callback": toggle_visibility,
-                        "pass_button": True,
                     }]},
                 },
-                "data": [
-                    {"key": key, "label": action_labels[key], "enabled": key in visible}
-                    for key in order
-                ],
+                "data": menu_records(),
             }]
             actions = _load_dashboard_entries("popup/settings/tray_menu.json", {
                 "close": self.dashboard.close_popup_page,
@@ -743,9 +731,10 @@ class DashboardSettingsPage(DashboardPage):
             })
             return [*entries, *actions]
 
+        entries = build_entries()
         self.dashboard.show_top_level_popup(
             "选择哪些选项显示在托盘菜单上",
-            entries=build_entries(),
+            entries=entries,
             description="调整托盘菜单项的顺序和显示状态",
         )
 
