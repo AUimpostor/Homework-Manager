@@ -204,10 +204,10 @@ class Sidebar(QWidget):
         return round(side + (PANE - side) * progress)
 
     def paintEvent(self, event):
-        if not self.progress and not self.isWindow():
+        if not self.progress and not self.isWindow() and self.desk.dark:
             return
         painter = QPainter(self)
-        if self.native or not self.progress:
+        if self.native or (not self.progress and self.desk.dark):
             # Fully transparent pixels in a layered window pass mouse clicks through.
             painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
         else:
@@ -876,6 +876,8 @@ class Desktop(QWidget):
         ):
             self.sidebar.apply_acrylic()
             self.sidebar.update()
+        elif theme_changed:
+            self.sidebar.update()
         content_changed = sections != self.sections or error != self.error
         self.sections, self.error = sections, error
         if changed or (content_changed and not self.apps):
@@ -1112,7 +1114,7 @@ class Desktop(QWidget):
         if not isinstance(style, dict):
             style = {}
         color = QColor(style["color"]) if isinstance(style.get("color"), str) else QColor()
-        return color if color.isValid() else QColor("#D3D3D3"), style.get("translucent") is not False
+        return color if color.isValid() else QColor("#808080"), style.get("translucent") is not False
 
     def subject_menu(self, subject, point):
         if self.subject_styles is None:
