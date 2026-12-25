@@ -152,6 +152,15 @@ class DashboardListTitle(_TapOnlyActivation, MarkdownLabel):
         return super().event(event)
 
 
+class _ListLayout(QVBoxLayout):
+    """父容器异步跟进高度时，保持行高，超出部分由列表裁剪"""
+
+    def setGeometry(self, rect):
+        bounds = QRect(rect)
+        bounds.setHeight(self.sizeHint().height())
+        super().setGeometry(bounds)
+
+
 class _CardLayout(QVBoxLayout):
     """Keep the header fixed while the action area is clipped during expansion."""
 
@@ -308,6 +317,23 @@ class DashboardSchemaList(QWidget):
     VIRTUAL_THRESHOLD = 64
     INITIAL_ROWS = 20
 
+    @staticmethod
+    def add_item(records, item):
+        """将新卡片插入源列表首位，返回索引供保存失败时回滚
+
+        页面完成校验和保存后再调用 set_data，支持同一份数据对应多个视图
+        """
+        index = 0
+        records.insert(index, item)
+        return index
+
+    @staticmethod
+    def remove_item(records, index):
+        """从源列表移除指定卡片，返回原记录供移动或按原索引回滚"""
+        if not 0 <= index < len(records):
+            raise IndexError("卡片索引超出范围")
+        return records.pop(index)
+
     def __init__(self, schema, data=(), parent=None):
         super().__init__(parent)
         self.schema = schema
@@ -329,6 +355,14 @@ class DashboardSchemaList(QWidget):
         self._refreshing_height = False
         self._height_notify_pending = False
         self._last_flow_width = -1
+        self._row_animation = QVariantAnimation(self)
+        self._row_animation.setDuration(200)
+        self._row_animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._row_animation.setStartValue(0.0)
+        self._row_animation.setEndValue(1.0)
+        self._row_animation.valueChanged.connect(self._advance_rows)
+        self._row_animation.finished.connect(self._finish_rows)
+        self._transitions = []
         self._expand_animation = QVariantAnimation(self)
         self._expand_animation.setDuration(200)
         self._expand_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
@@ -356,9 +390,10 @@ class DashboardSchemaList(QWidget):
         self._action_refresh_timer.setSingleShot(True)
         self._action_refresh_timer.setInterval(0)
         self._action_refresh_timer.timeout.connect(self._refresh_action_heights)
-        self._layout = QVBoxLayout(self)
+        self._layout = _ListLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
+        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
@@ -513,6 +548,7 @@ class DashboardSchemaList(QWidget):
             self._drag_preview.raise_()
 
     def _start_drag_preview(self):
+        self._finish_rows()
         self._finish_drop_animation()
         card = self._row_widgets[self._drag_source][0]
         self._drag_offset = card.mapFromGlobal(self._drag_start_position)
@@ -931,6 +967,8 @@ class DashboardSchemaList(QWidget):
                 watched.installEventFilter(self)
 
         self._layout.addWidget(host)
+        if self.isVisible():
+            host.show()
         if add_entry:
             self._add_widget = host
         else:
@@ -960,6 +998,8 @@ class DashboardSchemaList(QWidget):
         spacer.setProperty("rowIndex", index)
         spacer._snapshot = dict(record)
         self._layout.addWidget(spacer)
+        if self.isVisible():
+            spacer.show()
         self._row_widgets[index] = (spacer, None)
         return spacer
 
@@ -1019,6 +1059,7 @@ class DashboardSchemaList(QWidget):
                 first = bisect_left(indices, top - height, key=row_y)
                 last = bisect_right(indices, top + 2 * height, key=row_y)
                 indices = self._live_indices.union(range(first, last))
+            transitioning = {new for _, new, _ in self._transitions}
             for index in indices:
                 card, actions = self._row_widgets[index]
                 if top - height <= card.y() <= top + 2 * height:
@@ -1028,6 +1069,7 @@ class DashboardSchemaList(QWidget):
                 elif (isinstance(card, DashboardListCard) and index != 0
                       and index not in self._expansion_starts
                       and index not in (self._expanded_index, self._drag_source)
+                      and card not in transitioning
                       and card is not self._drop_card):
                     if actions is not None:
                         actions.setHeightRefreshCallback(None)
@@ -1084,14 +1126,16 @@ class DashboardSchemaList(QWidget):
                 card = self._make_spacer(record, index, height)
             else:
                 card = self._make_row(record, index)
-            if self._layout.itemAt(index + offset).widget() is not card:
-                self._layout.insertWidget(index + offset, card)
         for card, actions in previous.values():
             if actions is not None:
                 actions.setHeightRefreshCallback(None)
             self._layout.removeWidget(card)
             card.hide()
             card.deleteLater()
+        # 先移除失效行，避免删除一项时逐个重新插入后面的所有控件
+        for index, (card, _) in self._row_widgets.items():
+            if self._layout.itemAt(index + offset).widget() is not card:
+                self._layout.insertWidget(index + offset, card)
 
     def _update_in_place(self):
         """同一批记录局部编辑时复用布局，屏外占位行只更新快照"""
@@ -1124,10 +1168,137 @@ class DashboardSchemaList(QWidget):
             self._notify_height_changed()
         return True
 
+    def _display_rows(self):
+        if self._placeholder is not None:
+            return {0: self._placeholder}
+        indices = self._live_indices if self._virtual else self._row_widgets
+        return {i: self._row_widgets[i][0] for i in indices}
+
+    def _previous_rows(self):
+        previous = self._display_rows()
+        if not self._transitions:
+            return previous, {}
+
+        # 连续增删时从当前画面接续，保留正在收起的行和已展开的部分高度
+        frames = {}
+        offset = int(self._add_widget is not None)
+        previous = {self._layout.indexOf(row) - offset: row for row in previous.values()}
+        for snapshot, new, _ in self._transitions:
+            row = new if new is not None else snapshot
+            index = self._layout.indexOf(row) - offset
+            previous[index] = row
+            bounds = row.geometry()
+            frames[row] = (bounds, self.grab(bounds) if not bounds.isEmpty() else None)
+        self._finish_rows()
+        return previous, frames
+
+    def _animate_rows(self, previous, frames, visible):
+        current = self._display_rows()
+        retained = (set(previous.values()) & set(current.values())) - frames.keys()
+        # 旧控件已退出布局，但 deleteLater 尚未执行，只为可见的旧行生成快照
+        removed = {i: row for i, row in previous.items()
+                   if row not in retained and (row in frames or visible.intersects(row.geometry()))}
+        added = {i: row for i, row in current.items()
+                 if row not in retained and (i in removed or visible.intersects(row.geometry()))}
+        for index in sorted(removed.keys() | added.keys()):
+            old, new = removed.get(index), added.get(index)
+            if (old not in frames and isinstance(old, DashboardListCard) and isinstance(new, DashboardListCard)
+                    and old._snapshot == new._snapshot and old.height() == new.sizeHint().height()):
+                # 强制刷新会重建整张列表，避免未改动的行跟着闪动
+                continue
+            snapshot = None
+            start = 0
+            if old is not None:
+                bounds, pixmap = frames[old] if old in frames else (old.geometry(), old.grab())
+                start = bounds.height()
+                if pixmap is None and new is None:
+                    continue
+                if pixmap is not None:
+                    snapshot = self._row_snapshot(pixmap, index if new is None else None)
+            if new is not None:
+                new.setGraphicsEffect(QGraphicsOpacityEffect(new))
+            self._transitions.append((snapshot, new, start))
+        if self._transitions:
+            self._advance_rows(0.0)
+            self._row_animation.start()
+
+    def _row_snapshot(self, pixmap, index):
+        snapshot = QLabel(self)
+        snapshot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        snapshot.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        snapshot.setPixmap(pixmap)
+        snapshot.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        # 删除时占据原行，替换时覆盖在新行上，不额外占用布局高度
+        if index is not None:
+            self._layout.insertWidget(index + int(self._add_widget is not None), snapshot)
+        snapshot.setGraphicsEffect(QGraphicsOpacityEffect(snapshot))
+        snapshot.show()
+        return snapshot
+
+    def _advance_rows(self, progress):
+        resized = False
+        for snapshot, new, start in self._transitions:
+            if snapshot is not None:
+                snapshot.graphicsEffect().setOpacity(1 - progress)
+            if new is not None:
+                new.graphicsEffect().setOpacity(progress)
+            row = new if new is not None else snapshot
+            target = new.sizeHint().height() if new is not None else 0
+            height = round(start + (target - start) * progress)
+            if height != row.height() or (new is None and row.maximumHeight() != height):
+                row.setFixedHeight(height)
+                resized = True
+        if resized:
+            self._layout.activate()
+            self._notify_height_changed()
+        self._position_snapshots()
+
+    def _position_snapshots(self):
+        for snapshot, new, _ in self._transitions:
+            if snapshot is not None and new is not None:
+                snapshot.setGeometry(new.geometry())
+
+    def _finish_rows(self):
+        if not self._transitions:
+            return
+        self._row_animation.stop()
+        for snapshot, new, _ in self._transitions:
+            if snapshot is not None:
+                self._layout.removeWidget(snapshot)
+                snapshot.hide()
+                snapshot.deleteLater()
+            if new is not None:
+                new.setGraphicsEffect(None)
+                if new.minimumHeight() == new.maximumHeight():
+                    new.setMinimumHeight(0)
+                    new.setMaximumHeight(16777215)
+        self._transitions.clear()
+        self._layout.activate()
+        self._notify_height_changed()
+        if self._virtual:
+            self._visible_rows_timer.start(0)
+
     def set_data(self, data, *, force=False):
         self._finish_drop_animation()
         if self._drag_source is not None:
             self._clear_drag_state()
+        data = list(data or [])
+        if not self.isVisible():
+            self._finish_rows()
+            self._set_data(data, force)
+            return
+        if (self._transitions and not force and len(data) == len(self._row_widgets)
+                and all(self._row_widgets[i][0]._snapshot == row for i, row in enumerate(data))):
+            self._set_data(data, force)
+            return
+        area = self._find_scroll_area()
+        viewport = area.viewport() if area is not None else self.window()
+        visible = QRect(self.mapFrom(viewport, viewport.rect().topLeft()), viewport.size())
+        previous, frames = self._previous_rows()
+        self._set_data(data, force)
+        self._animate_rows(previous, frames, visible)
+
+    def _set_data(self, data, force):
         previous_key = self._selected_key
         previous_expanded = self._expanded_index
         expanded_key = (
@@ -1135,7 +1306,7 @@ class DashboardSchemaList(QWidget):
             if previous_expanded is not None and previous_expanded < len(self._data)
             else None
         )
-        self._data = list(data or [])
+        self._data = data
         self._expanded_index = None if expanded_key is None else next(
             (index for index, record in enumerate(self._data)
              if self._key(record, index) == expanded_key),
@@ -1145,6 +1316,15 @@ class DashboardSchemaList(QWidget):
             self._placeholder is not None or self._data
         ) and self._update_in_place():
             return
+        # 隐藏持有焦点的按钮会触发 Qt 的 Tab 导航，滚动区随即定位到
+        # 尚未完成布局的下一控件，重建期间由列表临时持有焦点
+        focused_action = None
+        focus = QApplication.focusWidget()
+        if previous_expanded is not None and isinstance(focus, DashboardColorButton):
+            _, actions = self._row_widgets[previous_expanded]
+            if actions is not None and actions.isAncestorOf(focus):
+                focused_action = actions.findChildren(DashboardColorButton).index(focus)
+                self.setFocus(Qt.FocusReason.OtherFocusReason)
         virtual = len(self._data) >= self.VIRTUAL_THRESHOLD and all(map(self._can_defer, self._data))
         if force or virtual != self._virtual or not self._data or self._placeholder is not None or self._expansion_starts:
             self._clear_rows()
@@ -1178,6 +1358,11 @@ class DashboardSchemaList(QWidget):
             self._refresh_selection_styles()
             self._sync_visible_rows()
         self._layout.activate()
+        if focused_action is not None and self.hasFocus() and self._expanded_index is not None:
+            _, actions = self._row_widgets[self._expanded_index]
+            buttons = actions.findChildren(DashboardColorButton) if actions is not None else []
+            if focused_action < len(buttons) and buttons[focused_action].isEnabled():
+                buttons[focused_action].setFocus(Qt.FocusReason.OtherFocusReason)
         self._notify_height_changed()
         # 列表构建时宽度可能还未知，等布局落定后再按真实宽度校正一次
         self._action_refresh_timer.start()
@@ -1205,6 +1390,8 @@ class DashboardSchemaList(QWidget):
         placeholder.setObjectName("dashboardSchemaListEmpty")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._layout.addWidget(placeholder)
+        if self.isVisible():
+            placeholder.show()
         self._placeholder = placeholder
 
     def refresh(self):
@@ -1315,6 +1502,7 @@ class DashboardSchemaList(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._position_snapshots()
         if self._virtual and not self._syncing_rows:
             self._visible_rows_timer.start(0)
         width = event.size().width()

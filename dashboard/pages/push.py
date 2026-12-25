@@ -41,6 +41,7 @@ from dashboard.widgets.inputs import (
     SettingsLineEdit,
     SettingsSwitch,
 )
+from dashboard.widgets.lists import DashboardSchemaList
 from runtime import request_main_action, show_windows_notification
 
 
@@ -376,7 +377,7 @@ class DashboardPushPage(DashboardPage):
             if editing:
                 subscribers[account_index] = person
             else:
-                subscribers.append(person)
+                added_index = DashboardSchemaList.add_item(subscribers, person)
             if self._save_push_settings():
                 self.subscriber_list.set_data(subscribers)
                 self.status.setText(
@@ -386,7 +387,7 @@ class DashboardPushPage(DashboardPage):
             elif editing:
                 subscribers[account_index] = original
             else:
-                subscribers.pop()
+                DashboardSchemaList.remove_item(subscribers, added_index)
 
         entries = _load_dashboard_entries("popup/push/mail_subscriber.json", {
             "nickname": nickname,
@@ -432,11 +433,11 @@ class DashboardPushPage(DashboardPage):
         subscribers = self.push_settings.get("subscribers", [])
         if not 0 <= index < len(subscribers):
             return
-        removed = self.push_settings["subscribers"].pop(index)
+        removed = DashboardSchemaList.remove_item(subscribers, index)
         if self._save_push_settings():
             self.subscriber_list.set_data(self.push_settings["subscribers"])
         else:
-            self.push_settings["subscribers"].insert(index, removed)
+            subscribers.insert(index, removed)
 
     def _move_subscriber(self, index, offset):
         subscribers = self.push_settings.get("subscribers", [])
@@ -548,7 +549,7 @@ class DashboardPushPage(DashboardPage):
             if editing:
                 subscribers[subscriber_index] = subscriber
             else:
-                subscribers.append(subscriber)
+                added_index = DashboardSchemaList.add_item(subscribers, subscriber)
             if self._save_push_settings():
                 self.dingtalk_list.set_data(subscribers)
                 self._update_send_push_button()
@@ -561,7 +562,7 @@ class DashboardPushPage(DashboardPage):
             elif editing:
                 subscribers[subscriber_index] = original
             else:
-                subscribers.pop()
+                DashboardSchemaList.remove_item(subscribers, added_index)
 
         self.dashboard.show_top_level_popup(
             "编辑接收群组" if editing else "添加接收群组",
@@ -606,7 +607,7 @@ class DashboardPushPage(DashboardPage):
         subscribers = self.push_settings.get("dingtalk_subscribers", [])
         if not 0 <= index < len(subscribers):
             return
-        removed = subscribers.pop(index)
+        removed = DashboardSchemaList.remove_item(subscribers, index)
         if self._save_push_settings():
             self.dingtalk_list.set_data(subscribers)
             self._update_send_push_button()

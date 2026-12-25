@@ -345,7 +345,7 @@ class DashboardSettingsPage(DashboardPage):
         return page
 
     def _refresh_subject_list(self):
-        self._subject_list.set_data(self._subjects, force=True)
+        self._subject_list.set_data(self._subjects)
         self._refresh_category_stack_height()
         self._mark_dirty("assignment_subjects")
 
@@ -366,7 +366,7 @@ class DashboardSettingsPage(DashboardPage):
 
         def confirm():
             self.dashboard.close_popup_page()
-            del self._subjects[index]
+            DashboardSchemaList.remove_item(self._subjects, index)
             self._refresh_subject_list()
 
         self.dashboard.show_top_level_popup("删除科目", entries=[
@@ -411,7 +411,7 @@ class DashboardSettingsPage(DashboardPage):
                 return
             item["original_key"] = current.get("original_key")
             if index is None:
-                self._subjects.append(item)
+                DashboardSchemaList.add_item(self._subjects, item)
             else:
                 self._subjects[index] = item
             self._refresh_subject_list()
@@ -489,7 +489,7 @@ class DashboardSettingsPage(DashboardPage):
         self.cancel_menu.close()
         if self._subjects is not None:
             self._subjects = self._saved_subjects.copy()
-            self._subject_list.set_data(self._subjects, force=True)
+            self._subject_list.set_data(self._subjects)
             self._refresh_category_stack_height()
         self._animation_params.clear()
         self._title_theme_params.clear()

@@ -144,7 +144,7 @@ assets/example.txt           附加资源
 
 绑定数据键后，可用 `schema.reorder: true` 启用拖动排序并自动保存。`schema.expandable.actions` 提供卡片展开后的按钮，支持普通按钮的 `open_page`、`open_popup`、`run`、`save_data` 和 `close_popup`，也支持 `{"label":"切换状态","action":"toggle_field","field":"enabled"}` 和 `{"label":"删除","action":"delete_record"}`，这两个数据动作会立即保存。`toggle_field` 操作的字段必须是布尔值。`schema.add_entry: true` 显示添加入口，`add_title` 设置标题，`add_action` 指定普通按钮动作，例如打开组件浮窗。外部运行动作仍需声明对应权限。完整示例见 `components/components_example/components/pages/cards.json`。
 
-浮窗按钮可以使用 `action: "add_record"` 向 `data_key` 指定的列表追加记录。`record` 将卡片字段映射到 `{"data":"数据键"}`（优先读取当前浮窗控件值）、`{"value":"固定值"}` 或 `{"uuid":true}`（生成唯一标识）。添加时会校验列表和字段，保存成功后刷新列表并关闭浮窗，列表最多 64 条。完整示例见 `components/components_example/components/popups/add_card.json`。
+浮窗按钮可以使用 `action: "add_record"` 在 `data_key` 指定的列表首位插入记录。`record` 将卡片字段映射到 `{"data":"数据键"}`（优先读取当前浮窗控件值）、`{"value":"固定值"}` 或 `{"uuid":true}`（生成唯一标识）。添加时会校验列表和字段，保存成功后刷新列表并关闭浮窗，列表最多 64 条。完整示例见 `components/components_example/components/popups/add_card.json`。
 
 卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取。`selection: "first"` 默认选择第一条记录。
 

@@ -19,6 +19,7 @@ import copy
 import json
 import re
 from datetime import datetime
+from itertools import count
 
 from PySide6.QtCore import QEasingCurve, QObject, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QTextCursor
@@ -60,6 +61,7 @@ from dashboard.widgets.inputs import (
     SettingsTimeEdit,
 )
 from dashboard.widgets.layouts import FlowLayout
+from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -248,12 +250,6 @@ class DashboardAssignmentPage(DashboardPage):
                 return
             self.assignments[subject] = [entries[index] for index in order]
             if self._persist_assignments():
-                for index, record in enumerate(_records):
-                    record["_dashboard_key"] = index
-                assignment_list._selected_key = (
-                    assignment_list._key(_records[assignment_list._selected_index], assignment_list._selected_index)
-                    if assignment_list._selected_index is not None else None
-                )
                 self._refresh_assignment_views({subject}, updated=assignment_list)
 
         entries = _load_dashboard_entries("assignment/subject_list.json", {
@@ -284,7 +280,7 @@ class DashboardAssignmentPage(DashboardPage):
     def _assignment_card_data(self, subject):
         now = datetime.now()
         data = []
-        for index, assignment in enumerate(self.assignments.get(subject, [])):
+        for assignment in self.assignments.get(subject, []):
             details = []
             if not assignment_is_visible(assignment, now):
                 details.append("已隐藏")
@@ -293,7 +289,8 @@ class DashboardAssignmentPage(DashboardPage):
             if assignment.get("schedule") is not None:
                 details.append("由计划控制")
             record = dict(assignment)
-            record["_dashboard_key"] = index
+            # 仅用于当前编辑会话，插入、删除和排序不改变其余作业的卡片标识
+            record["_dashboard_key"] = id(assignment)
             record["_dashboard_status"] = " ".join(details)
             data.append(record)
         return data
@@ -375,14 +372,14 @@ class DashboardAssignmentPage(DashboardPage):
             self._refresh_assignment_views({subject})
 
     def _remove_assignment(self, subject, index):
-        del self.assignments[subject][index]
+        DashboardSchemaList.remove_item(self.assignments[subject], index)
         if self._persist_assignments():
             self._refresh_assignment_views({subject})
 
     def _copy_assignment(self, subject, index):
         duplicate = copy.deepcopy(self.assignments[subject][index])
         duplicate["date_modified"] = datetime.now().isoformat(timespec="seconds")
-        self.assignments[subject].insert(index + 1, duplicate)
+        DashboardSchemaList.add_item(self.assignments[subject], duplicate)
         if self._persist_assignments():
             self._refresh_assignment_views({subject})
 
@@ -404,9 +401,9 @@ class DashboardAssignmentPage(DashboardPage):
             self.dashboard.close_popup_page()
             if target is None or target == subject:
                 return
-            moved = self.assignments[subject].pop(index)
+            moved = DashboardSchemaList.remove_item(self.assignments[subject], index)
             moved["date_modified"] = datetime.now().isoformat(timespec="seconds")
-            self.assignments.setdefault(target, []).append(moved)
+            DashboardSchemaList.add_item(self.assignments.setdefault(target, []), moved)
             if self._persist_assignments():
                 self._refresh_assignment_views({subject, target})
 
@@ -678,6 +675,7 @@ class DashboardAssignmentPage(DashboardPage):
                 entries = [{"type": "item", "label": "提示", "control": prompt, "full_width": True}]
                 if is_choice:
                     options = []
+                    option_ids = count()
 
                     def edit_option(record=None, index=None):
                         fields = []
@@ -698,12 +696,12 @@ class DashboardAssignmentPage(DashboardPage):
                                 )
                                 return
                             item = {
-                                "id": record["id"] if record else object(),
+                                "id": record["id"] if record else next(option_ids),
                                 "name": title, "value": value,
                                 "subtitle": value or "不插入文字",
                             }
                             if index is None:
-                                options.append(item)
+                                DashboardSchemaList.add_item(options, item)
                             else:
                                 options[index] = item
                             list_entry["widget"].set_data(options)
@@ -718,7 +716,7 @@ class DashboardAssignmentPage(DashboardPage):
                         )
 
                     def delete_option(_record, index):
-                        options.pop(index)
+                        DashboardSchemaList.remove_item(options, index)
                         list_entry["widget"].set_data(options)
 
                     def reorder_options(records, _order):
@@ -1156,9 +1154,11 @@ class DashboardAssignmentPage(DashboardPage):
             else:
                 changed["schedule"] = schedule
             if editing:
-                self.assignments[subject][index] = changed
+                entry = self.assignments[subject][index]
+                entry.clear()
+                entry.update(changed)
             else:
-                self.assignments.setdefault(subject, []).append(changed)
+                DashboardSchemaList.add_item(self.assignments.setdefault(subject, []), changed)
             if self._persist_assignments():
                 self._refresh_assignment_views({subject})
                 self.dashboard.close_popup_page()

@@ -23,6 +23,7 @@ import uuid
 from shiboken6 import isValid
 
 from dashboard.constants import ACCENT
+from dashboard.widgets.lists import DashboardSchemaList
 
 
 class DashboardPackagePageMixin:
@@ -211,7 +212,7 @@ class DashboardPackagePageMixin:
                 if not isinstance(value, (str, int, float, bool)) or len(str(value)) > 2000:
                     raise ValueError("卡片字段值无效或过长")
                 record[field] = value
-            records.append(record)
+            DashboardSchemaList.add_item(records, record)
             candidate = dict(data, **{key: records})
             for entry in self._component_lists:
                 if entry.get("data_key") == key:
@@ -247,7 +248,7 @@ class DashboardPackagePageMixin:
         if not 0 <= index < len(records):
             return
         if kind == "delete_record":
-            records.pop(index)
+            DashboardSchemaList.remove_item(records, index)
         elif type(records[index].get(field)) is bool:
             records[index][field] = not records[index][field]
         else:
