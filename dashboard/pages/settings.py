@@ -1151,7 +1151,7 @@ class DashboardSettingsPage(DashboardPage):
             self.dashboard.close_popup_page()
 
         self._edit_menu_choices(
-            "选择哪些选项显示在托盘菜单上", "调整托盘菜单项的顺序和显示状态",
+            "选择哪些选项显示在托盘菜单上",
             action_labels, order, visible, commit,
         )
 

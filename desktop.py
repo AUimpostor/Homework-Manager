@@ -52,6 +52,7 @@ from dashboard.popup import AnimatedActionMenu
 from dashboard.resources import CONFIG_FILE
 from dashboard.theme import dashboard_colors, theme_stylesheet
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
+from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     CELL, SIZES, TILES_FILE, grid_columns, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
@@ -76,6 +77,17 @@ ALIGN = Qt.AlignmentFlag
 RAIL = 48
 PANE = 256
 TILE_ASSET_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-assets")
+
+
+def _menu_icon(action, glyph):
+    action.setIcon(_font_glyph_icon(glyph, "#25252a", 16))
+    return action
+
+
+def _space_menu_labels(menu):
+    for action in menu.actions():
+        if not action.isSeparator():
+            action.setText("\u00a0\u00a0" + action.text())
 
 
 def _tile_file_stamp(path):
@@ -976,8 +988,10 @@ class Desktop(QWidget):
         existing = {Path(item["path"]) for item in items}
         added = []
         for path in paths:
-            if supported(path) and path.is_file() and path not in existing:
-                added.append({"path": str(path), "name": path.stem, **style})
+            if supported(path) and (path.is_file() or path.is_dir()) and path not in existing:
+                is_folder = path.is_dir()
+                added.append({"path": str(path), "name": path.name if is_folder else path.stem,
+                              **({"type": "folder"} if is_folder else {}), **style})
                 existing.add(path)
         if added:
             items.extend(added)
@@ -990,6 +1004,11 @@ class Desktop(QWidget):
                                                 options=QFileDialog.Option.DontResolveSymlinks)
         if files:
             self.pin(group, map(Path, files))
+
+    def choose_folder(self, group):
+        folder = QFileDialog.getExistingDirectory(self, "固定文件夹到桌面")
+        if folder:
+            self.pin(group, [Path(folder)])
 
     def move_tile(self, source, target, position=None, *, preview=False):
         if source == target and position is None:
@@ -1128,11 +1147,12 @@ class Desktop(QWidget):
         color, translucent = self.subject_style(subject)
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
         toggle = menu.addAction("半透明")
-        toggle.setCheckable(True)
-        toggle.setChecked(translucent)
-        choose = menu.addAction("颜色")
-        clear = menu.addAction("清除颜色")
+        if translucent:
+            _menu_icon(toggle, "\uE73E")
+        choose = _menu_icon(menu.addAction("颜色"), "\uE790")
+        clear = _menu_icon(menu.addAction("清除颜色"), "\uE894")
         clear.setEnabled(color is not None or not translucent)
+        _space_menu_labels(menu)
         selected = menu.exec_at(point)
         menu.deleteLater()
         if selected == toggle:
@@ -1174,14 +1194,14 @@ class Desktop(QWidget):
         if index is not None:
             item = group_tiles(section)[index]
             if index != -1:
-                actions[menu.addAction("打开")] = ("open", None)
-                actions[menu.addAction("重命名")] = ("rename", item)
+                actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
+                actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
             transparent = menu.addAction("半透明")
-            transparent.setCheckable(True)
-            transparent.setChecked(item.get("translucent", True) is True)
+            if item.get("translucent", True) is True:
+                _menu_icon(transparent, "\uE73E")
             actions[transparent] = ("translucent", None)
-            actions[menu.addAction("颜色")] = ("color", None)
-            clear_color = menu.addAction("清除颜色")
+            actions[_menu_icon(menu.addAction("颜色"), "\uE790")] = ("color", None)
+            clear_color = _menu_icon(menu.addAction("清除颜色"), "\uE894")
             clear_color.setEnabled("color" in item or item.get("translucent", True) is not True)
             actions[clear_color] = ("clear_color", None)
             sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
@@ -1200,17 +1220,19 @@ class Desktop(QWidget):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
             if index != -1:
-                actions[menu.addAction("取消固定")] = ("remove", None)
+                actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
             else:
-                actions[menu.addAction("移除“添加应用”")] = ("remove_add", None)
+                actions[_menu_icon(menu.addAction("移除“添加应用”"), "\uE74D")] = ("remove_add", None)
             menu.addSeparator()
-        actions[menu.addAction("添加应用")] = ("add", None)
+        actions[_menu_icon(menu.addAction("添加应用"), "\uE710")] = ("add", None)
+        actions[_menu_icon(menu.addAction("添加文件夹"), "\uE8B7")] = ("add_folder", None)
         if section.get("add_tile") is False:
-            actions[menu.addAction("恢复“添加应用”")] = ("restore_add", None)
-        actions[menu.addAction("新建分组")] = ("new", None)
-        actions[menu.addAction("重命名分组")] = ("rename_group", None)
+            actions[_menu_icon(menu.addAction("恢复“添加应用”"), "\uE777")] = ("restore_add", None)
+        actions[_menu_icon(menu.addAction("新建分组"), "\uE710")] = ("new", None)
+        actions[_menu_icon(menu.addAction("重命名分组"), "\uE8AC")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
-            actions[menu.addAction("删除空分组")] = ("delete", None)
+            actions[_menu_icon(menu.addAction("删除空分组"), "\uE74D")] = ("delete", None)
+        _space_menu_labels(menu)
         selected = menu.exec_at(self.mapToGlobal(point))
         menu.deleteLater()
         if selected not in actions:
@@ -1220,6 +1242,8 @@ class Desktop(QWidget):
             return self.launch(Path(item["path"]))
         if command == "add":
             return self.choose(group)
+        if command == "add_folder":
+            return self.choose_folder(group)
         if command == "move":
             return self.move_tile((group, index), (value, None))
         if command == "rename_group":
@@ -1470,7 +1494,7 @@ class Desktop(QWidget):
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
                 header.setToolTip(f"{title}  拖动移动分组，单击重命名" if self.apps else title)
                 header.setStyleSheet(f"color: {self.ink.name()}")
-                header.setGeometry(x, y, group_width, 24)
+                header.setGeometry(x, y + (CELL - 24 if self.apps else 0), group_width, 24)
                 y += CELL if self.apps else 36
             if self.apps:
                 positions = layout_group(self.board["groups"][group], group_width)

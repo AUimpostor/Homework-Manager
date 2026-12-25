@@ -32,7 +32,7 @@ CELL = 48
 
 
 def supported(path):
-    return path.is_absolute() and path.suffix.lower() in (".lnk", ".exe")
+    return path.is_absolute() and (path.is_dir() or path.suffix.lower() in (".lnk", ".exe"))
 
 
 def read_board(path):
@@ -47,7 +47,9 @@ def read_board(path):
             raise ValueError("无效的磁贴分组")
         for item in group["tiles"]:
             if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
-                    or not isinstance(item.get("path"), str) or not supported(Path(item["path"]))
+                    or not isinstance(item.get("path"), str)
+                    or not Path(item["path"]).is_absolute()
+                    or (item.get("type") != "folder" and not supported(Path(item["path"])))
                     or not isinstance(item.get("size"), str) or item["size"] not in SIZES):
                 raise ValueError("无效的应用磁贴")
     return board
