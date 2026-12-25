@@ -41,7 +41,9 @@ from PySide6.QtWidgets import (
 
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
-from dashboard.page_layout import build_page_content, standard_dashboard_list_style
+from dashboard.page_layout import (
+    build_page_content, build_standard_popup_footer, standard_dashboard_list_style,
+)
 from dashboard.widgets.inputs import LongTextEdit
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
@@ -316,6 +318,8 @@ class DashboardPopupLayer(QWidget):
         self.panel.raise_()
         self.dashboard._input_guard.raise_()
         self.setFocus(Qt.FocusReason.PopupFocusReason)
+        # 显示后才能按实际视口宽度测量文本，首帧绘制前同步完成表单布局
+        self._fit_page_editors(self.stack.currentWidget())
         self.shadeOpacity = 0.0
         QTimer.singleShot(40, self._start_shade)
 
@@ -384,13 +388,7 @@ class DashboardPopupLayer(QWidget):
         footer = getattr(custom_content, "popup_footer", None)
         footer_entries = [entry for entry in entries if entry.get("footer")]
         if footer_entries:
-            footer = QWidget(wrapper)
-            footer_layout = QVBoxLayout(footer)
-            footer_layout.setContentsMargins(
-                round(24 * self._scale), round(4 * self._scale),
-                round(30 * self._scale), round(16 * self._scale),
-            )
-            build_page_content(footer_layout, footer_entries, self)
+            footer = build_standard_popup_footer(wrapper, footer_entries, self)
         if footer is not None:
             footer.setParent(wrapper)
             layout.addWidget(footer)
@@ -420,16 +418,19 @@ class DashboardPopupLayer(QWidget):
         outgoing = self.stack.currentWidget().grab()
         self._push_page(title, entries, description, custom_content)
         incoming_page = self.stack.currentWidget()
-        for editor in incoming_page.findChildren(LongTextEdit):
-            viewport_width = editor.viewport().width()
-            self._fit_editor_before_snapshot(editor)
-            if editor.viewport().width() != viewport_width:
-                self._fit_editor_before_snapshot(editor)
+        self._fit_page_editors(incoming_page)
         self._animate_page_transition(outgoing, incoming_page.grab(), "next")
 
-    def _fit_editor_before_snapshot(self, editor):
+    def _fit_page_editors(self, page):
+        for editor in page.findChildren(LongTextEdit):
+            viewport_width = editor.viewport().width()
+            self._fit_editor_layout(editor)
+            if editor.viewport().width() != viewport_width:
+                self._fit_editor_layout(editor)
+
+    def _fit_editor_layout(self, editor):
         editor.fit_document_height()
-        # Apply the form and scroll area layout requests before grabbing the page
+        # 只处理编辑框所在表单和滚动区的布局请求
         widget = editor.parentWidget()
         while widget is not self.stack:
             QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)

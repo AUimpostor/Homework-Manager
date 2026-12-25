@@ -135,6 +135,8 @@ class DashboardAppPage(DashboardPage):
             {"type": "actions", "buttons": [
                 {"label": "选择 ZIP 文件", "callback": self._add_component_archive},
                 {"label": "选择文件夹", "callback": self._add_component_folder},
+            ]},
+            {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
             ]},
         ])
@@ -351,11 +353,15 @@ class DashboardAppPage(DashboardPage):
                 "label": "删除",
                 "callback": lambda: self._confirm_component_removal(package, from_details=True),
             })
-        buttons.append({"label": "确定", "callback": close, "color": ACCENT})
         entries = _load_dashboard_entries("popup/app/component_details.json", {
             "details": "\n".join(f"{label}：{value}" for label, value in fields if value),
             "buttons": buttons,
         })
+        if not buttons:
+            entries = [entry for entry in entries if entry.get("type") != "actions"]
+        entries.append({"type": "actions", "footer": True, "buttons": [
+            {"label": "确定", "callback": close, "color": ACCENT},
+        ]})
         if replace:
             dashboard._popup_layer.replace_current_page("组件详细信息", entries)
         else:
@@ -434,7 +440,7 @@ class DashboardAppPage(DashboardPage):
                 {"type": "text", "text": record["detail"]},
                 {"type": "text", "text": "从托盘执行此操作时，不再检查组件的其他权限" if tray else
                  "每次到达上述时机都会自动执行，仍需在管理权限中授权对应操作，管理员运行还需系统确认"},
-                {"type": "actions", "buttons": [
+                {"type": "actions", "footer": True, "buttons": [
                     {"label": "授权", "callback": confirm},
                     {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
                 ]},
@@ -458,7 +464,7 @@ class DashboardAppPage(DashboardPage):
             {"type": "list", "schema": {"item": {"title": ["status", "name"], "subtitle": ["timing", "detail"]},
              "expandable": {"actions": [{"label": lambda r: "撤销授权" if choices[key(r)] else "授权",
                                          "callback": toggle}]}}, "data": rows},
-            {"type": "actions", "buttons": [
+            {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "保存并启用此组件" if apply else "确定", "callback": save, "color": ACCENT},
             ]},
@@ -530,7 +536,7 @@ class DashboardAppPage(DashboardPage):
                     return
                 self._refresh_components()
                 self.dashboard.close_popup_page()
-            entries.append({"type": "actions", "buttons": [
+            entries.append({"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "确定", "callback": commit_permissions, "color": ACCENT},
             ]})
@@ -556,7 +562,7 @@ class DashboardAppPage(DashboardPage):
             {"type": "text", "text": f"{package.name}（{package.id}）请求启用权限：{label}"},
             {"type": "text", "text": explanation},
             {"type": "text", "text": "请确认信任此组件后再授权"},
-            {"type": "actions", "buttons": [
+            {"type": "actions", "footer": True, "buttons": [
                 {"label": "允许", "callback": confirm},
                 {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
             ]},

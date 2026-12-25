@@ -238,22 +238,18 @@ class SettingsTimeEdit(QWidget):
             add_field(row, label, selector)
             controls[key] = selector
         layout.addLayout(row)
-        buttons = QHBoxLayout()
-        cancel = DashboardColorButton("取消")
-        confirm = DashboardColorButton("确定", ACCENT)
-        for button in (cancel, confirm):
-            button.apply_scale(self._scale)
-            buttons.addWidget(button)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
-        cancel.clicked.connect(self.dashboard.close_popup_page)
-
         def commit():
             value = pattern.sub(lambda m: f"{controls[tokens[m.group()][1]].currentData():0{4 if m.group() == 'YYYY' else 2}d}", self.output)
             self.setText(value)
             self.dashboard.close_popup_page()
 
-        confirm.clicked.connect(commit)
+        from dashboard.page_layout import build_standard_popup_footer
+        content.popup_footer = build_standard_popup_footer(content, [{
+            "type": "actions", "buttons": [
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "确定", "color": ACCENT, "callback": commit},
+            ],
+        }], self.dashboard)
         self.dashboard.show_top_level_popup("选择时间", custom_content=content)
 
 

@@ -540,6 +540,7 @@ def _validate_card_callback(button, page_ids, data_defaults, used_data_keys, per
 def _entries(
     value, page_ids, data_defaults, used_data_keys, depth=0,
     permissions=(), resource_names=(), runtime_enabled=False, popup_ids=(), package_id="",
+    popup=False,
 ):
     if not isinstance(value, list) or len(value) > 64 or depth > 3:
         raise ValueError("页面条目不是有效的列表")
@@ -750,7 +751,9 @@ def _entries(
         elif kind == "actions":
             if depth:
                 raise ValueError("按钮组必须位于页面顶层")
-            _fields(entry, {"type", "buttons"})
+            _fields(entry, {"type", "buttons", "footer"} if popup else {"type", "buttons"})
+            if "footer" in entry and type(entry["footer"]) is not bool:
+                raise ValueError("footer 必须是布尔值")
             buttons = entry.get("buttons")
             if not isinstance(buttons, list) or not 1 <= len(buttons) <= 8:
                 raise ValueError("无效的按钮列表")
@@ -968,7 +971,8 @@ def _read_package(path, *, builtin=False):
                 _fields(document, {"title", "description", "entries"})
                 _entries(document.get("entries"), page_ids, data_defaults, set(),
                          permissions=permissions, resource_names=archive_files,
-                         runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id)
+                         runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
+                         popup=True)
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"浮窗定义 {file}：{error}") from error
             popups.append({

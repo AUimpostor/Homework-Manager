@@ -201,7 +201,7 @@ class DashboardDataPage(DashboardPage):
                 return
             callback(selected)
 
-        entries.append({"type": "actions", "buttons": [
+        entries.append({"type": "actions", "footer": True, "buttons": [
             {"label": "取消", "callback": self.dashboard.close_popup_page},
             {"label": operation, "callback": confirm, "color": ACCENT},
         ]})

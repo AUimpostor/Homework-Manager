@@ -740,7 +740,7 @@ class DashboardPushPage(DashboardPage):
             self.schedule_weekdays = selected
             self.dashboard.close_popup_page()
 
-        entries.append({"type": "actions", "buttons": [
+        entries.append({"type": "actions", "footer": True, "buttons": [
             {"label": "取消", "callback": self.dashboard.close_popup_page},
             {"label": "确定", "callback": confirm, "color": ACCENT},
         ]})

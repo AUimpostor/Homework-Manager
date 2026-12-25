@@ -366,6 +366,20 @@ def build_standard_dashboard_footer(page, entries):
     return footer, components
 
 
+def build_standard_popup_footer(parent, entries, page):
+    """使用标准页面条目构建浮窗底栏"""
+    footer = QWidget(parent)
+    footer.setObjectName("dashboardPopupFooter")
+    layout = QVBoxLayout(footer)
+    scale = getattr(page, "_scale", 1.0)
+    layout.setContentsMargins(
+        round(24 * scale), round(4 * scale),
+        round(30 * scale), round(16 * scale),
+    )
+    build_page_content(layout, entries, page)
+    return footer
+
+
 def build_page_content(content, entries, page=None, *, components=None):
     return _build_page_content(
         content,

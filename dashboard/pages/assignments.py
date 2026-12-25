@@ -24,7 +24,6 @@ from PySide6.QtCore import QEasingCurve, QObject, Qt, QTimer, QVariantAnimation,
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLayout,
     QScrollArea,
@@ -50,7 +49,7 @@ from dashboard.constants import (
     assignment_subjects,
 )
 from dashboard.page_base import DashboardPage
-from dashboard.page_layout import build_page_content
+from dashboard.page_layout import build_page_content, build_standard_popup_footer
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.inputs import (
     DashboardColorButton,
@@ -413,7 +412,7 @@ class DashboardAssignmentPage(DashboardPage):
 
         self.dashboard.show_top_level_popup("移动作业", entries=[
             {"type": "item", "label": "移动到科目", "control": selector, "full_width": True},
-            {"type": "actions", "buttons": [
+            {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "确定", "color": ACCENT, "callback": commit},
             ]},
@@ -640,7 +639,7 @@ class DashboardAssignmentPage(DashboardPage):
                 result = rendered()
                 self.dashboard.close_popup_page()
                 insert(result)
-            entries.append({"type": "actions", "buttons": [
+            entries.append({"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "插入", "color": ACCENT, "callback": confirm_insert},
             ]})
@@ -710,7 +709,7 @@ class DashboardAssignmentPage(DashboardPage):
                             list_entry["widget"].set_data(options)
                             self.dashboard.close_popup_page()
 
-                        option_entries.append({"type": "actions", "buttons": [
+                        option_entries.append({"type": "actions", "footer": True, "buttons": [
                             {"label": "取消", "callback": self.dashboard.close_popup_page},
                             {"label": "保存" if record else "添加", "color": ACCENT, "callback": save_option},
                         ]})
@@ -824,7 +823,7 @@ class DashboardAssignmentPage(DashboardPage):
                         {"label": "选择", "callback": lambda: show_format_editor(True)},
                         {"label": "输入文本", "callback": lambda: show_format_editor(False)},
                     ]},
-                    {"type": "actions", "buttons": [
+                    {"type": "actions", "footer": True, "buttons": [
                         {"label": "取消", "callback": self.dashboard.close_popup_page},
                         {"label": "保存" if button_index is not None else "添加", "color": ACCENT, "callback": save_dictionary_button},
                     ]},
@@ -1024,9 +1023,6 @@ class DashboardAssignmentPage(DashboardPage):
         }
         advanced_options.clicked.connect(open_advanced_options)
 
-        schedule_box = QGroupBox("计划")
-        schedule_layout = self._new_form_layout()
-        schedule_box.setLayout(schedule_layout)
         schedule_type = SettingsComboBox()
         schedule_type.apply_scale(self._scale)
         schedule_type.setSizePolicy(
@@ -1041,12 +1037,10 @@ class DashboardAssignmentPage(DashboardPage):
             schedule_type.setCurrentIndex(
                 schedule_type.findData(current_schedule.get("type"))
             )
-        self._add_form_row(schedule_layout, "计划类型", schedule_type)
         weekday_host = QWidget()
         weekday_layout = QHBoxLayout(weekday_host)
         weekday_layout.setContentsMargins(0, 0, 0, 0)
         weekday_checks = {}
-        schedule_layout.addRow(weekday_host)
         selected_days = set(
             current_schedule.get("weekdays", [])
             if current_schedule and current_schedule.get("type") == "weekly"
@@ -1072,39 +1066,37 @@ class DashboardAssignmentPage(DashboardPage):
         )
         for field in (range_start, range_end):
             field.apply_scale(self._scale)
-        range_start_label = self._add_form_row(
-            schedule_layout, "起始时间", range_start
-        )
-        range_end_label = self._add_form_row(
-            schedule_layout, "结束时间", range_end
-        )
-        form.addWidget(schedule_box)
-
-        date_format_hint = MarkdownLabel("必要格式：YYYY-MM-DD HH:MM")
+        weekday_entry = {
+            "type": "item", "label": "重复日期", "control": weekday_host,
+            "full_width": True,
+        }
+        start_entry = {
+            "type": "item", "label": "起始时间", "control": range_start,
+            "full_width": True, "note": "必要格式：YYYY-MM-DD HH:MM",
+        }
+        end_entry = {
+            "type": "item", "label": "结束时间", "control": range_end,
+            "full_width": True,
+        }
+        build_page_content(form, [
+            {"type": "item", "label": "计划", "control": schedule_type,
+             "full_width": True},
+            weekday_entry,
+            start_entry,
+            end_entry,
+        ], self.dashboard)
 
         def update_schedule_controls():
             kind = schedule_type.currentData()
             is_weekly = kind == "weekly"
             is_date_time = kind == "date_time"
-            weekday_host.setVisible(is_weekly)
-            range_start.setVisible(is_date_time)
-            range_start_label.setVisible(is_date_time)
-            range_end.setVisible(is_date_time)
-            range_end_label.setVisible(is_date_time)
-            date_format_hint.setVisible(is_date_time)
+            weekday_entry["row"].setVisible(is_weekly)
+            start_entry["row"].setVisible(is_date_time)
+            end_entry["row"].setVisible(is_date_time)
             hide.setEnabled(kind == "none")
 
         schedule_type.currentIndexChanged.connect(update_schedule_controls)
         update_schedule_controls()
-        form.addWidget(date_format_hint)
-        buttons = QHBoxLayout()
-        cancel = DashboardColorButton("取消")
-        cancel.clicked.connect(self.dashboard.close_popup_page)
-        buttons.addWidget(cancel)
-        save = DashboardColorButton("确定", ACCENT)
-        buttons.addWidget(save)
-        buttons.addStretch(1)
-        form.addLayout(buttons)
         form.addStretch(1)
 
         def commit():
@@ -1171,7 +1163,12 @@ class DashboardAssignmentPage(DashboardPage):
                 self._refresh_assignment_views({subject})
                 self.dashboard.close_popup_page()
 
-        save.clicked.connect(commit)
+        content.popup_footer = build_standard_popup_footer(content, [{
+            "type": "actions", "buttons": [
+                {"label": "取消", "callback": self.dashboard.close_popup_page},
+                {"label": "确定", "color": ACCENT, "callback": commit},
+            ],
+        }], self.dashboard)
         self.dashboard.show_top_level_popup(
             "更改作业" if editing else "添加作业",
             custom_content=content,

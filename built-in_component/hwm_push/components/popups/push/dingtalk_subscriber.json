@@ -23,6 +23,7 @@
     },
     {
       "type": "actions",
+      "footer": true,
       "buttons": [
         {
           "label": "取消",

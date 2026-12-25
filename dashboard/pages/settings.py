@@ -243,7 +243,7 @@ class DashboardSettingsPage(DashboardPage):
             self._set_display_range(bounds)
             self.dashboard.close_popup_page()
 
-        entries.append({"type": "actions", "buttons": [
+        entries.append({"type": "actions", "footer": True, "buttons": [
             {"label": "取消", "callback": self.dashboard.close_popup_page},
             {"label": "确定", "callback": commit, "color": ACCENT},
         ]})
@@ -371,7 +371,7 @@ class DashboardSettingsPage(DashboardPage):
 
         self.dashboard.show_top_level_popup("删除科目", entries=[
             {"type": "text", "text": f"确定删除科目「{record['name']}」吗？保存设置后生效"},
-            {"type": "actions", "buttons": [
+            {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.dashboard.close_popup_page},
                 {"label": "删除", "callback": confirm, "color": ACCENT},
             ]},

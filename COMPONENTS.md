@@ -46,7 +46,7 @@ assets/example.txt           附加资源
 | `text` | 正文写在 `text` 中 |
 | `item` | 输入控件，必填 `label`、`control_type`、`data_key`，可选 `note` |
 | `list` | [卡片列表](#卡片列表)，用 `schema` 描述记录与操作 |
-| `actions` | 顶层按钮组，`buttons` 包含 1 至 8 个[按钮](#按钮动作) |
+| `actions` | 顶层按钮组，`buttons` 包含 1 至 8 个[按钮](#按钮动作)，浮窗中可选填布尔值 `footer` |
 
 ## 数据和输入控件
 
@@ -171,6 +171,17 @@ assets/example.txt           附加资源
 ## 按钮动作
 
 页面和浮窗的 `actions.buttons` 中，每个按钮必填 `label`，并从 `open_page`、`open_popup`、`action` 和 `run` 中选择一个。`action` 支持 `save_data`、`close_popup` 和 `add_record`，`run` 的 `type` 必须在清单的 `permissions` 中声明
+
+浮窗的顶层 `actions` 可设置 `"footer": true`，将按钮组放在浮窗底部、正文滚动区域之外；省略或设为 `false` 时显示在正文中。多个底栏按钮组按声明顺序排列，页面不支持此字段，例如：
+
+完整示例见 `components/components_example/components/popups/example.json`
+
+```json
+{"type": "actions", "footer": true, "buttons": [
+  {"label": "取消", "action": "close_popup"},
+  {"label": "保存", "style": "primary", "action": "save_data"}
+]}
+```
 
 按钮可使用 `"style": "primary"` 声明主题深蓝色的主要按钮，使用 `"style": "secondary"` 声明灰色的次要按钮；省略 `style` 时默认为次要按钮。页面和顶层浮窗均适用，例如：
 

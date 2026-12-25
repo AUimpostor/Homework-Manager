@@ -271,7 +271,7 @@ class DashboardComponentHost:
                     {"type": "text", "text": f"{package.name}（{package.id}）已获准执行此操作，现请求本次以管理员身份运行"},
                     {"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS["admin"][1]},
                     {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
-                    {"type": "actions", "buttons": [
+                    {"type": "actions", "footer": True, "buttons": [
                         {"label": "允许管理员运行", "callback": confirm_admin},
                         {"label": "以普通权限运行", "callback": execute_without_admin, "color": ACCENT},
                     ]},
@@ -294,7 +294,7 @@ class DashboardComponentHost:
                     {"type": "text", "text": f"{package.name}（{package.id}）会被授权一次操作权限：{labels}"},
                     *[{"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS[key][1]} for key in sensitive],
                     {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
-                    {"type": "actions", "buttons": [
+                    {"type": "actions", "footer": True, "buttons": [
                         {"label": "允许此操作", "callback": confirm_operation},
                         {"label": "取消", "callback": self.close_popup_page, "color": ACCENT},
                     ]},
@@ -319,7 +319,7 @@ class DashboardComponentHost:
                     "mode": "goto",
                     "action": lambda: self._open_component_details_from_permission(package),
                 },
-                {"type": "actions", "buttons": buttons},
+                {"type": "actions", "footer": True, "buttons": buttons},
             ]
             self.show_top_level_popup("组件操作未授权", entries=entries)
             return

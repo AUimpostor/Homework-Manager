@@ -18,6 +18,7 @@
     },
     {
       "type": "actions",
+      "footer": true,
       "buttons": [
         {"label": "取消", "callback": {"$binding": "close"}},
         {"label": "确定", "callback": {"$binding": "commit"}, "color": {"$binding": "accent"}}
