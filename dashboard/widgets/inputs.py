@@ -1041,7 +1041,9 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         painter.fillRect(self.rect(), background)
         if self.isEnabled() and self._hover_progress > 0 and self._press_progress < 1:
             _paint_pixel_border(self, painter, border_color, self._border_width)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setFont(self.font())
         text_background = self._color if self._primary else background
         text_color = "#242328" if text_background.lightness() >= 128 else "#ffffff"

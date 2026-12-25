@@ -149,6 +149,7 @@ def inline_layout(text, font):
 
 def draw_inline_text(painter, rect, alignment, text, *, elide=False, highlights=None):
     from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QPainter
 
     rect = QRectF(rect)
     if rect.isEmpty():
@@ -156,7 +157,10 @@ def draw_inline_text(painter, rect, alignment, text, *, elide=False, highlights=
     if inline_html(text) is None:
         if elide:
             text = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.drawText(rect, alignment, text)
+        painter.restore()
         return
     layout, line = inline_layout(text.replace("\n", " "), painter.font())
     if not line.isValid():
@@ -168,6 +172,7 @@ def draw_inline_text(painter, rect, alignment, text, *, elide=False, highlights=
     elif alignment & Qt.AlignmentFlag.AlignHCenter:
         x += (rect.width() - width) / 2
     painter.save()
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
     painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
     if elide and width > rect.width():
         ellipsis = "…"
