@@ -1150,7 +1150,7 @@ class Desktop(QWidget):
         if translucent:
             _menu_icon(toggle, "\uE73E")
         choose = _menu_icon(menu.addAction("颜色"), "\uE790")
-        clear = _menu_icon(menu.addAction("清除颜色"), "\uE894")
+        clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C")
         clear.setEnabled(color is not None or not translucent)
         _space_menu_labels(menu)
         selected = menu.exec_at(point)
@@ -1201,7 +1201,7 @@ class Desktop(QWidget):
                 _menu_icon(transparent, "\uE73E")
             actions[transparent] = ("translucent", None)
             actions[_menu_icon(menu.addAction("颜色"), "\uE790")] = ("color", None)
-            clear_color = _menu_icon(menu.addAction("清除颜色"), "\uE894")
+            clear_color = _menu_icon(menu.addAction("清除颜色"), "\uE75C")
             clear_color.setEnabled("color" in item or item.get("translucent", True) is not True)
             actions[clear_color] = ("clear_color", None)
             sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
