@@ -114,6 +114,12 @@ class Sidebar(QWidget):
     def apply_acrylic(self):
         if not self.isWindow():
             return
+        if not self.desk.config.get("dashboard_full_acrylic", True):
+            if self.native:
+                _set_acrylic_backdrop(self.winId(), enabled=False)
+                self.native = False
+            self.update()
+            return
         # Combine the former 49% base over 33% accent into one DWM tint (ABGR).
         base = self.desk.background_color().getRgb()
         accent = self.desk.accent.getRgb()
@@ -593,13 +599,18 @@ class Desktop(QWidget):
         except (ValueError, OSError, TypeError):
             sections, error, changed = [], "无法读取作业", False
         dark, color = dashboard_colors(self.config)
-        if (dark, QColor(color)) != (self.dark, self.accent):
+        theme_changed = (dark, QColor(color)) != (self.dark, self.accent)
+        if theme_changed:
             self.dark, self.accent = dark, QColor(color)
             self.ink = QColor("#ffffff" if dark else "#151515")
-            if self.sidebar.progress:
-                self.sidebar.apply_acrylic()
             self.update()
             changed = True
+        if self.sidebar.progress and (
+            theme_changed
+            or acrylic_enabled != bool(self.config.get("dashboard_full_acrylic", True))
+        ):
+            self.sidebar.apply_acrylic()
+            self.sidebar.update()
         content_changed = sections != self.sections or error != self.error
         self.sections, self.error = sections, error
         if changed or (content_changed and not self.apps):
