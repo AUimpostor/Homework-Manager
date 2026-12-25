@@ -224,7 +224,7 @@ def acquire_single_instance():
     return mutex
 
 
-def format_assignment(work_list, config=None, *, now=None):
+def format_assignment(work_list, config=None, *, now=None, include_subject_id=False):
     now = now or datetime.now()
     names = subject_names(config or {}, SUBJECT_NAMES)
     sections = []
@@ -255,7 +255,8 @@ def format_assignment(work_list, config=None, *, now=None):
                         })
             if assignments:
                 subject_name = names.get(subject, subject)
-                sections.append((subject_name, assignments))
+                section = (subject_name, assignments)
+                sections.append((*section, subject) if include_subject_id else section)
 
     return sections
 

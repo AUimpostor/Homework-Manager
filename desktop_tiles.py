@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""User-pinned desktop tiles and compact Start-style grid packing."""
+"""User-pinned desktop tiles and persistent grid positions."""
 
 import json
 from pathlib import Path
@@ -28,6 +28,7 @@ from dashboard.resources import APPLICATION_DIR
 
 TILES_FILE = custom_directory(APPLICATION_DIR) / "desktop" / "tiles.json"
 SIZES = {"小": (1, 1), "中": (2, 2), "宽": (4, 2), "大": (4, 4)}
+CELL = 48
 
 
 def supported(path):
@@ -61,25 +62,126 @@ def save_board(path, board):
         raise OSError(output.errorString())
 
 
-def pack_tiles(tiles, width):
-    """Yield rectangles in half-tile units, filling holes left by mixed sizes."""
-    columns = 2 * max(1, min(4, (width + 4) // 96))
-    unit = (width + 4) / columns
+def group_tiles(group):
+    add = group.get("add_tile")
+    if add is False:
+        return group["tiles"]
+    if not isinstance(add, dict):
+        add = group["add_tile"] = {}
+    if not isinstance(add.get("size"), str) or add["size"] not in SIZES:
+        add["size"] = "中"
+    add.setdefault("translucent", True)
+    add.setdefault("color", "#D3D3D3")
+    return [*group["tiles"], add]
+
+
+def grid_columns(width):
+    return max(2, (width + 4) // CELL)
+
+
+def group_extent(group):
+    """Minimum footprint in cells, including one row for the title."""
+    width, rows = 2, 1
+    for tile in group_tiles(group):
+        w, h = SIZES[tile["size"]]
+        x, y = tile.get("x"), tile.get("y")
+        width = max(width, w + (x if type(x) is int and 0 <= x <= 100000 else 0))
+        rows = max(rows, h + (y if type(y) is int and 0 <= y <= 100000 else 0))
+    return width, rows + 1
+
+
+def group_layout(groups, columns, legacy_width=None):
+    """Resolve group footprints without overwriting saved positions on narrow screens."""
+    boxes = []
+    for group in groups:
+        def number(key, default):
+            value = group.get(key)
+            return value if type(value) is int and 0 <= value <= 100000 else default
+
+        minimum, _ = group_extent(group)
+        width = min(columns, max(minimum, number("width", 8)))
+        positions = layout_group(group, width * CELL - 4, legacy_width=legacy_width)
+        rows = max((y + SIZES[t["size"]][1] for (_, y), t in zip(positions, group_tiles(group))),
+                   default=1)
+        height = max(rows + 1, number("height", 0))
+        x = min(number("x", 0), columns - width)
+        y = number("y", 0)
+        while True:
+            blockers = [(left, top, w, h) for left, top, w, h in boxes
+                        if left < x + width and x < left + w and top < y + height and y < top + h]
+            if not blockers:
+                break
+            x = max(left + w for left, _, w, _ in blockers)
+            if x + width > columns:
+                x = 0
+                y = min(top + h for _, top, _, h in boxes if top + h > y)
+        boxes.append((x, y, width, height))
+        if any(type(group.get(k)) is not int or not 0 <= group[k] <= 100000 for k in ("x", "y")):
+            group.update(x=x, y=y)
+    return boxes
+
+
+def grid_positions(tiles, columns, moving=None):
+    """Reserve saved rectangles first, then fill gaps without moving neighbours."""
     used = set()
-    starts = {}
-    for item in tiles:
+    positions = [None] * len(tiles)
+
+    def cells(x, y, w, h):
+        return {(x + i, y + j) for i in range(w) for j in range(h)}
+
+    for index, item in enumerate(tiles):
+        x, y = item.get("x"), item.get("y")
+        if (item is moving or type(x) is not int or type(y) is not int
+                or not 0 <= x < columns or not 0 <= y <= 100000):
+            continue
         w, h = SIZES[item["size"]]
         w = min(w, columns)
-        pos = starts.get((w, h), 0)
+        area = cells(x, y, w, h)
+        if x + w <= columns and used.isdisjoint(area):
+            positions[index] = (x, y)
+            used.update(area)
+
+    starts = {}
+    for index, item in enumerate(tiles):
+        if positions[index] is not None:
+            continue
+        w, h = SIZES[item["size"]]
+        w = min(w, columns)
+        start = starts.get((w, h), 0)
+        if item is moving:
+            start = item["y"] * columns + min(item["x"], columns - w)
         while True:
-            y, x = divmod(pos, columns)
-            pos += 1
-            if x + w > columns:
-                continue
-            cells = {(x + i, y + j) for i in range(w) for j in range(h)}
-            if used.isdisjoint(cells):
-                used.update(cells)
-                starts[w, h] = pos
+            y, x = divmod(start, columns)
+            start += 1
+            if x + w <= columns and used.isdisjoint(area := cells(x, y, w, h)):
+                positions[index] = (x, y)
+                used.update(area)
+                if item is not moving:
+                    starts[w, h] = start
                 break
+    return positions
+
+
+def layout_group(group, width, moving=None, legacy_width=None):
+    tiles = group_tiles(group)
+    if legacy_width and all("x" not in item and "y" not in item for item in tiles):
+        # Preserve the original compact rows when opening a board without coordinates.
+        columns = 2 * max(1, min(4, (legacy_width + 4) // 96))
+        for item, (x, y) in zip(tiles, grid_positions(tiles, columns)):
+            item.update(x=x, y=y)
+    positions = grid_positions(tiles, grid_columns(width), moving)
+    for item, (x, y) in zip(tiles, positions):
+        if (item is moving or type(item.get("x")) is not int or type(item.get("y")) is not int
+                or item["x"] < 0 or not 0 <= item["y"] <= 100000):
+            item.update(x=x, y=y)
+    return positions
+
+
+def pack_tiles(tiles, width, positions=None):
+    columns = grid_columns(width)
+    unit = (width + 4) / columns
+    for item, (x, y) in zip(tiles, positions or grid_positions(tiles, columns)):
+        w, h = SIZES[item["size"]]
+        w = min(w, columns)
         left, top = round(x * unit), round(y * unit)
         yield left, top, round((x + w) * unit) - left - 4, round((y + h) * unit) - top - 4

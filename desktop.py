@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -31,9 +32,9 @@ from pathlib import Path
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
+    QApplication, QColorDialog, QDialog, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QMenu, QScrollArea, QScroller, QVBoxLayout, QWidget,
 )
 
@@ -52,7 +53,11 @@ from dashboard.resources import CONFIG_FILE
 from dashboard.theme import dashboard_colors, theme_stylesheet
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.window_chrome import _set_acrylic_backdrop
-from desktop_tiles import SIZES, TILES_FILE, pack_tiles, read_board, save_board, supported
+from desktop_tiles import (
+    CELL, SIZES, TILES_FILE, grid_columns, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
+    read_board, save_board, supported,
+)
+from desktop_tile_assets import resolve_tile_assets
 from desktop_wallpaper import Wallpaper
 from display import (
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
@@ -70,6 +75,53 @@ ASSIGNMENTS = CONFIG_FILE.with_name("assignment.json")
 ALIGN = Qt.AlignmentFlag
 RAIL = 48
 PANE = 256
+TILE_ASSET_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-assets")
+
+
+def _tile_file_stamp(path):
+    try:
+        stat = Path(path).stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+class TileAssetCache:
+    def __init__(self, workers):
+        self.workers = workers
+        self.lock = threading.RLock()
+        self.entries = {}
+
+    def request(self, path):
+        path = Path(path)
+        key = os.path.normcase(str(path))
+        stamp = _tile_file_stamp(path)
+        now = time.monotonic()
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry and entry["stamp"] == stamp and now - entry["time"] < 60:
+                image = entry.get("image")
+                if image is None or _tile_file_stamp(image) == entry["image_stamp"]:
+                    return entry["future"]
+            future = self.workers.submit(resolve_tile_assets, path, 512)
+            entry = {"stamp": stamp, "time": now, "future": future}
+            self.entries[key] = entry
+
+        def remember(result):
+            try:
+                assets = result.result()
+            except Exception:
+                assets = None
+            with self.lock:
+                if self.entries.get(key) is entry and assets:
+                    entry["image"] = assets[0]
+                    entry["image_stamp"] = _tile_file_stamp(assets[0])
+
+        future.add_done_callback(remember)
+        return future
+
+
+TILE_ASSET_CACHE = TileAssetCache(TILE_ASSET_WORKERS)
 
 
 def font(size, family="Microsoft YaHei UI"):
@@ -168,17 +220,117 @@ class Sidebar(QWidget):
         painter.end()
 
 
+class GridPreview(QWidget):
+    def __init__(self, canvas, desk):
+        super().__init__(canvas)
+        self.desk = desk
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(canvas.rect())
+        self.hide()
+
+    def box(self, x, y, w, h):
+        return QRect(self.desk.grid_left + x * CELL, 36 + y * CELL, w * CELL, h * CELL)
+
+    def display(self, target, valid=True, boxes=None):
+        self.target, self.valid = target, valid
+        self.boxes = boxes or self.desk.group_boxes
+        self.raise_()
+        self.show()
+        self.update()
+
+    def paintEvent(self, event):
+        desk = self.desk
+        painter = QPainter(self)
+        ink = QColor(desk.ink)
+        ink.setAlpha(48)
+        painter.setPen(QPen(ink, 1))
+        left = desk.grid_left
+        right = left + desk.grid_count * CELL
+        clip = event.rect()
+        for x in range(left, right + 1, CELL):
+            painter.drawLine(x, 36, x, clip.bottom())
+        for y in range(36 + max(0, (clip.top() - 36) // CELL) * CELL, clip.bottom() + 1, CELL):
+            painter.drawLine(left, y, right, y)
+        ink.setAlpha(155)
+        painter.setPen(QPen(ink, 1))
+        for box in self.boxes:
+            painter.drawRect(self.box(*box).adjusted(0, 0, -1, -1))
+        color = QColor(desk.accent if self.valid else "#d94141")
+        painter.setPen(QPen(color, 1))
+        color.setAlpha(75)
+        painter.setBrush(color)
+        painter.drawRect(self.target.adjusted(0, 0, -1, -1))
+        painter.end()
+
+
 class GroupHeader(QLabel):
-    def __init__(self, parent, desktop, group, title):
+    def __init__(self, parent, desktop, group, mode="move"):
         super().__init__(parent)
-        self.desktop, self.group, self.title = desktop, group, title
+        self.desktop, self.group, self.mode = desktop, group, mode
+        self.origin = self.preview = None
+        self.setCursor({"move": Qt.CursorShape.SizeAllCursor, "width": Qt.CursorShape.SizeHorCursor,
+                        "height": Qt.CursorShape.SizeVerCursor, "both": Qt.CursorShape.SizeFDiagCursor}[mode])
+        if mode != "move":
+            self.setToolTip("拖动调整分组大小")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.desktop.rename_group(self.group)
+            self.origin = event.position().toPoint() + self.pos()
             event.accept()
         else:
             super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.origin is None:
+            return
+        point = event.position().toPoint() + self.pos()
+        delta = point - self.origin
+        if self.preview is None:
+            if delta.manhattanLength() < QApplication.startDragDistance():
+                return
+            self.preview = self.desktop.grid_preview
+        desk = self.desktop
+        bar = desk.scroll.verticalScrollBar()
+        cursor_y = self.parentWidget().mapTo(desk, point).y()
+        if cursor_y < 32 or cursor_y > desk.height() - 32:
+            bar.setValue(bar.value() + (-18 if cursor_y < 32 else 18))
+        x, y, w, h = desk.group_boxes[self.group]
+        dx, dy = round(delta.x() / CELL), round(delta.y() / CELL)
+        if self.mode == "move":
+            x = max(0, min(desk.grid_count - w, x + dx))
+            y = max(0, y + dy)
+        else:
+            mw, mh = group_extent(desk.board["groups"][self.group])
+            if self.mode != "height":
+                w = min(desk.grid_count - x, max(mw, w + dx))
+            if self.mode != "width":
+                h = max(mh, h + dy)
+        box = QRect(x, y, w, h)
+        valid = not any(i != self.group and box.intersects(QRect(*other))
+                        for i, other in enumerate(desk.group_boxes))
+        self.target = box if valid else None
+        self.preview.display(self.preview.box(x, y, w, h), valid)
+
+    def mouseReleaseEvent(self, event):
+        if self.origin is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        self.origin = None
+        if self.preview is None:
+            if self.mode == "move":
+                self.desktop.rename_group(self.group)
+            return
+        self.preview.hide()
+        self.preview = None
+        if self.target is not None:
+            board = deepcopy(self.desktop.board)
+            group = board["groups"][self.group]
+            x, y, w, h = self.target.getRect()
+            group.update(x=x, y=y)
+            if self.mode in ("width", "both"):
+                group["width"] = w
+            if self.mode in ("height", "both"):
+                group["height"] = h
+            self.desktop.commit(board)
 
 
 class GroupNameEdit(SettingsLineEdit):
@@ -198,6 +350,8 @@ class GroupNameEdit(SettingsLineEdit):
 
 
 class Tile(QWidget):
+    assets_ready = Signal(object)
+
     def __init__(self, parent, desktop, label, action=None, glyph=None):
         super().__init__(parent)
         self.desktop = desktop
@@ -206,6 +360,13 @@ class Tile(QWidget):
         self.glyph = glyph
         self.selected = self.pressed = False
         self.icon = None
+        self.assets_pending = False
+        self.tile_art = None
+        self.tile_background = None
+        self.tile_foreground = None
+        self.custom_color = None
+        self.translucent = False
+        self.assets_ready.connect(self._set_assets)
         self.slot = self.path = None
         self.hover = self.press = 0.
         self._press_rising = False
@@ -216,6 +377,40 @@ class Tile(QWidget):
             self.setToolTip(label)
             self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def load_assets(self):
+        self.assets_pending = True
+        future = TILE_ASSET_CACHE.request(self.path)
+
+        def finished(result):
+            try:
+                assets = result.result()
+            except Exception:
+                assets = None
+            try:
+                self.assets_ready.emit(assets)
+            except RuntimeError:
+                pass
+
+        future.add_done_callback(finished)
+
+    def _set_assets(self, assets):
+        self.assets_pending = False
+        if not assets:
+            self.update()
+            return
+        image, background, foreground = assets
+        artwork = QPixmap(image)
+        if artwork.isNull():
+            self.update()
+            return
+        self.tile_art = artwork
+        color = QColor(background)
+        if color.isValid() and color.alpha():
+            self.tile_background = color
+        if foreground.lower() in ("light", "dark"):
+            self.tile_foreground = QColor("white" if foreground.lower() == "light" else "black")
+        self.update()
 
     def enterEvent(self, event):
         if self.action:
@@ -257,7 +452,7 @@ class Tile(QWidget):
                       self.finish_press_rise)
 
     def mouseMoveEvent(self, event):
-        if (self.pressed and self.path and
+        if (self.pressed and self.slot is not None and
                 (event.position().toPoint() - self.origin).manhattanLength() >= QApplication.startDragDistance()):
             self.pressed = False
             self._press_rising = False
@@ -268,7 +463,10 @@ class Tile(QWidget):
             drag.setMimeData(mime)
             drag.setPixmap(self.grab())
             drag.setHotSpot(self.origin)
-            drag.exec(Qt.DropAction.MoveAction)
+            try:
+                drag.exec(Qt.DropAction.MoveAction)
+            finally:
+                self.desktop.grid_preview.hide()
             drag.deleteLater()
 
     def mouseReleaseEvent(self, event):
@@ -312,6 +510,15 @@ class Tile(QWidget):
         fill = QColor(desk.ink)
         base = 0 if self.glyph else 30 if desk.dark else 23
         fill.setAlpha(round(base + (52 - base) * self.hover + (58 if self.glyph else 38) * self.press))
+        background = self.custom_color or self.tile_background
+        if self.action and not self.path and not self.glyph and not self.translucent and background is None:
+            background = desk.accent
+        if background is not None:
+            background = QColor(background)
+            if self.translucent:
+                background.setAlpha(base)
+                fill.setAlpha(max(0, fill.alpha() - base))
+            painter.fillRect(self.rect(), background)
         painter.fillRect(self.rect(), fill)
         if active and (not self.glyph or self.hasFocus()):
             painter.save()
@@ -334,21 +541,41 @@ class Tile(QWidget):
             if desk.sidebar.progress:
                 painter.drawText(self.rect().adjusted(self.height(), 0, 0, 0), ALIGN.AlignVCenter, self.label)
         elif self.action and not self.path:
+            if not self.translucent:
+                painter.setPen(QColor("black" if background.lightness() > 145 else "white"))
             painter.setFont(font(28, "Segoe UI Light"))
+            if self.height() < 70:
+                painter.drawText(self.rect(), ALIGN.AlignCenter, "+")
+                painter.end()
+                return
             painter.drawText(self.rect().adjusted(0, 0, 0, -12), ALIGN.AlignCenter, "+")
             painter.setFont(font(12))
             painter.drawText(self.rect().adjusted(0, 0, 0, -6), ALIGN.AlignHCenter | ALIGN.AlignBottom, self.label)
         elif self.action:
-            if self.icon is None:
-                self.icon = desk.icons.icon(QFileInfo(str(self.path)))
-                if self.icon.isNull():
-                    self.icon = desk.icons.icon(QFileIconProvider.IconType.File)
-            side = min(64 if self.height() > 150 else 36, self.width() // 2)
-            self.icon.paint(painter, (self.width() - side) // 2, (self.height() - side) // 2, side, side)
+            if self.tile_art is not None:
+                side = min(self.width(), self.height())
+                artwork = self.tile_art.scaled(round(side * self.devicePixelRatioF()),
+                                               round(side * self.devicePixelRatioF()),
+                                               Qt.AspectRatioMode.KeepAspectRatio,
+                                               Qt.TransformationMode.SmoothTransformation)
+                artwork.setDevicePixelRatio(self.devicePixelRatioF())
+                painter.drawPixmap(QPoint(round((self.width() - artwork.deviceIndependentSize().width()) / 2),
+                                          round((self.height() - artwork.deviceIndependentSize().height()) / 2)), artwork)
+            elif not self.assets_pending:
+                if self.icon is None:
+                    self.icon = desk.icons.icon(QFileInfo(str(self.path)))
+                    if self.icon.isNull():
+                        self.icon = desk.icons.icon(QFileIconProvider.IconType.File)
+                side = min(64 if self.height() > 150 else 36, self.width() // 2)
+                self.icon.paint(painter, (self.width() - side) // 2, (self.height() - side) // 2, side, side)
             if self.height() < 70:
                 painter.end()
                 return
             painter.setFont(font(12, "Segoe UI"))
+            if self.custom_color is not None and not self.translucent:
+                painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
+            elif self.tile_foreground is not None:
+                painter.setPen(self.tile_foreground)
             metrics = painter.fontMetrics()
             width = self.width() - 16
             label = self.label
@@ -361,10 +588,14 @@ class Tile(QWidget):
             label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
             painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
         elif self.lines:
+            ink = desk.ink
+            if self.custom_color is not None and not self.translucent:
+                ink = QColor("black" if self.custom_color.lightness() > 145 else "white")
+            painter.setPen(ink)
             for baseline, face, text, layout in self.lines:
                 draw_assignment_item(painter, self.width() - 16 if self.right else 16,
                                      baseline, text, face, self.right, self.width() - 32,
-                                     self.columns, desk.ink, self.percent, layout)
+                                     self.columns, ink, self.percent, layout)
         painter.end()
 
 
@@ -389,6 +620,15 @@ class Desktop(QWidget):
         self.expanded = self.apps = False
         self._touch_tile = None
         self.board = None
+        self.subject_file = TILES_FILE.with_name("subject_tiles.json")
+        try:
+            self.subject_styles = json.loads(self.subject_file.read_text(encoding="utf-8-sig"))
+            if not isinstance(self.subject_styles, dict):
+                self.subject_styles = None
+        except FileNotFoundError:
+            self.subject_styles = {}
+        except (OSError, ValueError):
+            self.subject_styles = None
         self.data = []
         self.sections = []
         self.error = ""
@@ -431,6 +671,17 @@ class Desktop(QWidget):
         self.file_watcher.directoryChanged.connect(self.refresh)
         self._watch_data_files()
         self.refresh()
+        QTimer.singleShot(0, self._preload_tile_assets)
+
+    def _preload_tile_assets(self, board=None):
+        if board is None:
+            try:
+                board = read_board(TILES_FILE)
+            except (OSError, ValueError):
+                return
+        for group in board["groups"]:
+            for item in group["tiles"]:
+                TILE_ASSET_CACHE.request(item["path"])
 
     def _watch_data_files(self):
         watched = set(self.file_watcher.files()) | set(self.file_watcher.directories())
@@ -603,7 +854,7 @@ class Desktop(QWidget):
                     self._set_sidebar_items(items)
                     changed = True
             now = datetime.now()
-            sections = format_assignment(self.data, self.config, now=now)
+            sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
             _, delay = schedule_snapshot(self.data, now)
             if delay is None:
                 self.timer.stop()
@@ -699,26 +950,32 @@ class Desktop(QWidget):
             show_windows_notification(f"无法打开 {path.stem}", "桌面")
 
     def commit(self, board):
+        group_layout(board["groups"], self.grid_count)
         try:
             save_board(TILES_FILE, board)
         except OSError as error:
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
             return
         self.board = board
+        self._preload_tile_assets(board)
         self.arrange()
 
-    def pin(self, group, paths, index=None):
+    def pin(self, group, paths, position=None):
         board = deepcopy(self.board)
-        items = board["groups"][group]["tiles"]
+        section = board["groups"][group]
+        items = section["tiles"]
+        template = section.get("add_tile") or {"size": "中"}
+        style = {key: template[key] for key in ("size", "color", "translucent") if key in template}
         existing = {Path(item["path"]) for item in items}
         added = []
         for path in paths:
             if supported(path) and path.is_file() and path not in existing:
-                added.append({"path": str(path), "name": path.stem, "size": "中"})
+                added.append({"path": str(path), "name": path.stem, **style})
                 existing.add(path)
         if added:
-            pos = len(items) if index is None else index
-            items[pos:pos] = added
+            items.extend(added)
+            if position is not None:
+                self.place_dropped_tile(section, group, added[0], position)
             self.commit(board)
 
     def choose(self, group):
@@ -727,15 +984,58 @@ class Desktop(QWidget):
         if files:
             self.pin(group, map(Path, files))
 
-    def move_tile(self, source, target):
-        if source == target:
+    def move_tile(self, source, target, position=None, *, preview=False):
+        if source == target and position is None:
             return
         board = deepcopy(self.board)
         groups = board["groups"]
-        item = groups[source[0]]["tiles"].pop(source[1])
-        items = groups[target[0]]["tiles"]
-        items.insert(len(items) if target[1] is None else target[1], item)
-        self.commit(board)
+        section = groups[target[0]]
+        if source[1] == -1:
+            if source[0] != target[0]:
+                return
+            item = section["add_tile"]
+        else:
+            item = groups[source[0]]["tiles"].pop(source[1])
+            items = section["tiles"]
+            items.insert(len(items) if target[1] is None else target[1], item)
+        if position is None:
+            item.pop("x", None)
+            item.pop("y", None)
+        else:
+            self.place_dropped_tile(section, target[0], item, position)
+        if preview:
+            self.preview_tile(board, target[0], item)
+        else:
+            self.commit(board)
+
+    def place_dropped_tile(self, section, group, item, position):
+        left, top, width, height = self.group_boxes[group]
+        x, y = position
+        dx = min(left, max(0, -x))
+        dy = min(top, max(0, -y))
+        if dx:
+            left -= dx
+            width += dx
+            section.update(x=left, width=width)
+        if dy:
+            section.update(y=top - dy, height=height + dy)
+        if dx or dy:
+            # Offset existing tiles to keep them in place when the group origin moves.
+            for other in group_tiles(section):
+                if other is not item and "x" in other and "y" in other:
+                    other["x"] += dx
+                    other["y"] += dy
+        x, y = max(0, x + dx), max(0, y + dy)
+        columns = min(self.grid_count - left, max(width, x + SIZES[item["size"]][0]))
+        item.update(x=x, y=y)
+        layout_group(section, columns * CELL - 4, item)
+
+    def preview_tile(self, board, group, item):
+        boxes = group_layout(board["groups"], self.grid_count)
+        x, y, width, _ = boxes[group]
+        w, h = SIZES[item["size"]]
+        rect = self.grid_preview.box(x + item["x"], y + 1 + item["y"], min(w, width), h)
+        self.grid_preview.display(rect.adjusted(0, 0, -4, -4), boxes=boxes)
 
     def name_dialog(self, title, value=""):
         dialog = QDialog(self)
@@ -791,9 +1091,60 @@ class Desktop(QWidget):
         if isinstance(target, Tile) and target.slot:
             return target.slot
         for rect, group in self.group_rects:
-            if rect.contains(local):
+            if rect.adjusted(0, -CELL, 4, 4).contains(local):
                 return group, None
-        return 0, None
+        def distance(entry):
+            rect, _ = entry
+            dx = max(rect.left() - local.x(), local.x() - rect.right(), 0)
+            dy = max(rect.top() - CELL - local.y(), local.y() - rect.bottom(), 0)
+            return dx * dx + dy * dy
+        return min(self.group_rects, key=distance)[1], None
+
+    def drop_position(self, point, group, offset):
+        local = self.scroll.widget().mapFrom(self, point) - offset
+        rect = self.group_rects[group][0]
+        unit = CELL
+        return (round((local.x() - rect.x()) / unit),
+                round((local.y() - rect.y()) / unit))
+
+    def subject_style(self, subject):
+        style = (self.subject_styles or {}).get(subject)
+        if not isinstance(style, dict):
+            style = {}
+        color = QColor(style["color"]) if isinstance(style.get("color"), str) else QColor()
+        return color if color.isValid() else QColor("#D3D3D3"), style.get("translucent") is not False
+
+    def subject_menu(self, subject, point):
+        if self.subject_styles is None:
+            show_windows_notification("无法读取科目磁贴样式，请检查 subject_tiles.json", "桌面")
+            return
+        color, translucent = self.subject_style(subject)
+        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        toggle = menu.addAction("半透明")
+        toggle.setCheckable(True)
+        toggle.setChecked(translucent)
+        choose = menu.addAction("颜色")
+        selected = menu.exec_at(point)
+        menu.deleteLater()
+        if selected == toggle:
+            translucent = not translucent
+        elif selected == choose:
+            color = QColorDialog.getColor(color, self, "选择磁贴颜色")
+            if not color.isValid():
+                return
+        else:
+            return
+        styles = deepcopy(self.subject_styles)
+        if not isinstance(styles.get(subject), dict):
+            styles[subject] = {}
+        styles[subject].update(color=color.name(), translucent=translucent)
+        try:
+            save_board(self.subject_file, styles)
+        except OSError as error:
+            show_windows_notification(f"无法保存科目磁贴样式：{error}", "桌面")
+            return
+        self.subject_styles = styles
+        self.arrange()
 
     def tile_menu(self, point):
         if not self.apps or not self.board:
@@ -805,9 +1156,15 @@ class Desktop(QWidget):
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
         actions = {}
         if index is not None:
-            item = section["tiles"][index]
-            actions[menu.addAction("打开")] = ("open", None)
-            actions[menu.addAction("重命名")] = ("rename", item)
+            item = group_tiles(section)[index]
+            if index != -1:
+                actions[menu.addAction("打开")] = ("open", None)
+                actions[menu.addAction("重命名")] = ("rename", item)
+            transparent = menu.addAction("半透明")
+            transparent.setCheckable(True)
+            transparent.setChecked(item.get("translucent") is True)
+            actions[transparent] = ("translucent", None)
+            actions[menu.addAction("颜色")] = ("color", None)
             sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
             sizes.setTitle("调整大小")
             menu.addMenu(sizes)
@@ -816,16 +1173,21 @@ class Desktop(QWidget):
                 action.setCheckable(True)
                 action.setChecked(size == item["size"])
                 actions[action] = ("size", size)
-            if len(groups) > 1:
+            if index != -1 and len(groups) > 1:
                 move = AnimatedActionMenu.for_dashboard(menu, 1.0)
                 move.setTitle("移动到分组")
                 menu.addMenu(move)
                 for i, other in enumerate(groups):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
-            actions[menu.addAction("取消固定")] = ("remove", None)
+            if index != -1:
+                actions[menu.addAction("取消固定")] = ("remove", None)
+            else:
+                actions[menu.addAction("移除“添加应用”")] = ("remove_add", None)
             menu.addSeparator()
         actions[menu.addAction("添加应用")] = ("add", None)
+        if section.get("add_tile") is False:
+            actions[menu.addAction("恢复“添加应用”")] = ("restore_add", None)
         actions[menu.addAction("新建分组")] = ("new", None)
         actions[menu.addAction("重命名分组")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
@@ -845,8 +1207,23 @@ class Desktop(QWidget):
             return self.rename_group(group)
         if command == "size":
             item["size"] = value
+            layout_group(section, self.group_rects[group][0].width(), item)
+        elif command == "translucent":
+            item["translucent"] = not (item.get("translucent") is True)
+        elif command == "color":
+            initial = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
+            if not initial.isValid():
+                initial = QColor(self.accent)
+            color = QColorDialog.getColor(initial, self, "选择磁贴颜色")
+            if not color.isValid():
+                return
+            item["color"] = color.name()
         elif command == "remove":
             section["tiles"].pop(index)
+        elif command == "remove_add":
+            section["add_tile"] = False
+        elif command == "restore_add":
+            section.pop("add_tile")
         elif command == "delete":
             groups.pop(group)
         elif command == "new":
@@ -865,7 +1242,7 @@ class Desktop(QWidget):
         if not self.apps or not self.board:
             return
         source = event.source()
-        if isinstance(source, Tile) and source.desktop is self and source.path:
+        if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
             event.setDropAction(Qt.DropAction.MoveAction)
         elif (event.possibleActions() & Qt.DropAction.CopyAction
               and any(url.isLocalFile() and supported(Path(url.toLocalFile()))
@@ -882,18 +1259,47 @@ class Desktop(QWidget):
         if y < 32 or y > self.height() - 32:
             bar.setValue(bar.value() + (-18 if y < 32 else 18))
         self.dragEnterEvent(event)
+        if not event.isAccepted() or not self.apps or not self.board:
+            return
+        point = event.position().toPoint()
+        group, _ = self.slot_at(point)
+        source = event.source()
+        if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
+            position = self.drop_position(point, group, source.origin)
+            if source.slot[1] == -1 and source.slot[0] != group:
+                self.grid_preview.display(self.group_rects[group][0], False)
+                return
+            self.move_tile(source.slot, (group, None), position, preview=True)
+        else:
+            board = deepcopy(self.board)
+            section = board["groups"][group]
+            position = self.drop_position(point, group, QPoint())
+            item = dict(size=(section.get("add_tile") or {}).get("size", "中"))
+            section["tiles"].append(item)
+            self.place_dropped_tile(section, group, item, position)
+            self.preview_tile(board, group, item)
+
+    def dragLeaveEvent(self, event):
+        self.grid_preview.hide()
+        event.accept()
 
     def dropEvent(self, event):
+        self.grid_preview.hide()
         if not self.apps or not self.board:
             return
-        target = self.slot_at(event.position().toPoint())
+        point = event.position().toPoint()
+        group, _ = self.slot_at(point)
         source = event.source()
-        if isinstance(source, Tile) and source.desktop is self and source.path:
-            self.move_tile(source.slot, target)
+        if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
+            if source.slot[1] == -1 and source.slot[0] != group:
+                event.ignore()
+                return
+            position = self.drop_position(point, group, source.origin)
+            self.move_tile(source.slot, (group, None), position)
             event.setDropAction(Qt.DropAction.MoveAction)
         elif event.possibleActions() & Qt.DropAction.CopyAction:
             paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
-            self.pin(target[0], paths, target[1])
+            self.pin(group, paths, self.drop_position(point, group, QPoint()))
             event.setDropAction(Qt.DropAction.CopyAction)
         else:
             event.ignore()
@@ -902,6 +1308,12 @@ class Desktop(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
+            if self.apps and not self.grid_preview.isHidden():
+                for handle in self.scroll.widget().findChildren(GroupHeader):
+                    if handle.preview is not None:
+                        handle.origin = handle.preview = None
+                        self.grid_preview.hide()
+                        return
             if self.expanded:
                 self.toggle_menu()
             else:
@@ -994,14 +1406,21 @@ class Desktop(QWidget):
         gap = min(70, available // 16)
         columns = max(1, (available + gap) // (380 + gap))
         group_width = min(412, (available - (columns - 1) * gap) // columns)
+        if self.apps:
+            legacy_width = group_width
+            columns = 1
+            self.grid_count = grid_columns(available)
+            group_width = self.grid_count * CELL
+            self.group_boxes = group_layout(self.board["groups"], self.grid_count, legacy_width) if self.board else []
         margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
         canvas = QWidget()
         self.group_rects = []
         self.group_headers = {}
         heights = [0] * columns
-        groups = self.sections
+        groups = [(title, items) for title, items, _ in self.sections]
         if self.apps:
-            groups = [(g["name"], g["tiles"]) for g in self.board["groups"]] if self.board else []
+            self.grid_left = margin
+            groups = [(g["name"], group_tiles(g)) for g in self.board["groups"]] if self.board else []
             canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             canvas.customContextMenuRequested.connect(lambda point: self.tile_menu(canvas.mapTo(self, point)))
         if not groups:
@@ -1015,46 +1434,70 @@ class Desktop(QWidget):
             column = heights.index(min(heights))
             x = margin + column * (group_width + gap)
             y = heights[column]
-            if title:
-                header = GroupHeader(canvas, self, group, title) if self.apps else QLabel(canvas)
+            if self.apps:
+                gx, gy, gw, gh = self.group_boxes[group]
+                x, y = margin + gx * CELL, gy * CELL
+                group_width = gw * CELL - 4
+                group_bottom = y + gh * CELL
+            if title or self.apps:
+                header = GroupHeader(canvas, self, group) if self.apps else QLabel(canvas)
                 if self.apps:
                     self.group_headers[group] = header
                 header.setTextFormat(Qt.TextFormat.PlainText)
                 header.setFont(font(16))
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
-                header.setToolTip(title)
+                header.setToolTip(f"{title}  拖动移动分组，单击重命名" if self.apps else title)
                 header.setStyleSheet(f"color: {self.ink.name()}")
                 header.setGeometry(x, y, group_width, 24)
-                y += 36
+                y += CELL if self.apps else 36
             if self.apps:
-                bottom = y
-                for index, (dx, dy, w, h) in enumerate(pack_tiles([*items, {"size": "中"}], group_width)):
-                    if index == len(items):
+                positions = layout_group(self.board["groups"][group], group_width)
+                for index, (dx, dy, w, h) in enumerate(pack_tiles(items, group_width, positions)):
+                    item = items[index]
+                    if item is self.board["groups"][group].get("add_tile"):
                         tile = Tile(canvas, self, "添加应用", lambda g=group: self.choose(g))
-                        tile.slot = (group, None)
+                        tile.slot = (group, -1)
                     else:
-                        item = items[index]
                         path = Path(item["path"])
                         tile = Tile(canvas, self, item["name"], lambda p=path: self.launch(p))
                         tile.path = path
                         tile.slot = (group, index)
+                    color = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
+                    tile.custom_color = color if color.isValid() else None
+                    tile.translucent = item.get("translucent") is True
                     tile.setGeometry(x + dx, y + dy, w, h)
-                    bottom = max(bottom, y + dy + h)
-                self.group_rects.append((QRect(x, heights[column], group_width, bottom - heights[column]), group))
-                y = bottom
+                    if tile.path:
+                        tile.load_assets()
+                self.group_rects.append((QRect(x, y, group_width, group_bottom - y - 4), group))
+                GroupHeader(canvas, self, group, "width").setGeometry(
+                    x + group_width, y - CELL, 4, gh * CELL - 12)
+                GroupHeader(canvas, self, group, "height").setGeometry(
+                    x, group_bottom - 4, group_width - 8, 4)
+                GroupHeader(canvas, self, group, "both").setGeometry(
+                    x + group_width - 8, group_bottom - 12, 12, 12)
+                y = max(group_bottom, heights[column] - 20)
             else:
                 tile = Tile(canvas, self, title)
+                subject = self.sections[group][2]
+                tile.custom_color, tile.translucent = self.subject_style(subject)
+                tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                tile.customContextMenuRequested.connect(
+                    lambda point, key=subject, widget=tile: self.subject_menu(key, widget.mapToGlobal(point))
+                )
                 tile.prepare_subject(items, group_width)
                 tile.move(x, y)
                 y += tile.height()
             heights[column] = y + 20
         height = max(heights) - 20 if groups else 48
         top = max(36, (self.height() - height) // 2 - (self.height() // 21 if groups else 0))
+        if self.apps and groups:
+            top = 36
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
         for rect, _ in self.group_rects:
             rect.translate(0, top)
-        canvas.resize(width, max(self.height(), height + top + 36))
+        canvas.resize(width, max(self.height(), height + top + (220 if self.apps else 36)))
+        self.grid_preview = GridPreview(canvas, self)
         bar = self.scroll.verticalScrollBar()
         position = bar.value()
         old = self.scroll.takeWidget()
@@ -1098,6 +1541,7 @@ def main():
             listener.start()
         app.exec()
     finally:
+        TILE_ASSET_WORKERS.shutdown(wait=False, cancel_futures=True)
         if listener:
             request_shutdown("desktop")
             listener.join()
