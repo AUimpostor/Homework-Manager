@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import data_directory, load_config, load_storage, save_config, save_storage
+from config import data_directory, load_config, save_config, update_storage
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.components.packages import builtin_packages, builtin_enabled
 from dashboard.builtin_pages import _load_dashboard_entries
@@ -1233,14 +1233,13 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         if geometry.isValid():
             try:
                 storage_file = CONFIG_FILE.parent / "storage.json"
-                storage = load_storage(storage_file)
-                storage["fluent_dashboard_geometry"] = {
+                geometry_data = {
                     "x": geometry.x(),
                     "y": geometry.y(),
                     "width": geometry.width(),
                     "height": geometry.height(),
                 }
-                save_storage(storage_file, storage)
+                update_storage(storage_file, {"fluent_dashboard_geometry": geometry_data})
             except (OSError, TypeError, ValueError) as error:
                 show_windows_notification(
                     "保存窗口位置失败：{}".format(error),

@@ -42,7 +42,7 @@ from config import (
     next_backup_path,
     record_first_launch,
     save_config,
-    save_storage,
+    update_storage,
     save_assignment_data,
     update_stats,
     TRAY_MENU_ACTIONS,
@@ -177,9 +177,7 @@ def _file_stamp(path):
 
 
 def write_storage_timestamp():
-    storage = load_storage(STORAGE_FILE)
-    storage["last_run_date"] = datetime.now().date().isoformat()
-    save_storage(STORAGE_FILE, storage)
+    update_storage(STORAGE_FILE, {"last_run_date": datetime.now().date().isoformat()})
 
 
 def acquire_mutex(name):
@@ -1247,9 +1245,7 @@ def run_entry_point():
         if action in archive_actions:
             if archive_actions[action] in ("open", "ack"):
                 try:
-                    storage = load_storage(STORAGE_FILE)
-                    storage["settings_archive_notice_shown"] = True
-                    save_storage(STORAGE_FILE, storage)
+                    update_storage(STORAGE_FILE, {"settings_archive_notice_shown": True})
                 except (OSError, TypeError, ValueError):
                     pass
             if archive_actions[action] == "open":

@@ -560,7 +560,41 @@ def save_config(config_file, config):
     temporary.replace(path)
 
 
-def load_storage(storage_file):
+_STORAGE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _storage_lock(storage_file):
+    with _STORAGE_LOCK:
+        if sys.platform != "win32":
+            yield
+            return
+        path = str(Path(storage_file).resolve()).casefold()
+        name = "Local\\HomeworkManagerStorage-" + hashlib.sha256(path.encode("utf-8")).hexdigest()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel32.WaitForSingleObject.restype = ctypes.c_ulong
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateMutexW(None, False, name)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        acquired = False
+        try:
+            result = kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            if result not in (0, 0x80):
+                raise ctypes.WinError(ctypes.get_last_error())
+            acquired = True
+            yield
+        finally:
+            if acquired:
+                kernel32.ReleaseMutex(handle)
+            kernel32.CloseHandle(handle)
+
+
+def _load_storage_unlocked(storage_file):
     try:
         with Path(storage_file).open("r", encoding="utf-8-sig") as source:
             storage = json.load(source)
@@ -569,14 +603,37 @@ def load_storage(storage_file):
         return {}
 
 
-def save_storage(storage_file, storage):
+def load_storage(storage_file):
+    with _storage_lock(storage_file):
+        return _load_storage_unlocked(storage_file)
+
+
+def _save_storage_unlocked(storage_file, storage):
     path = Path(storage_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
-    with temporary.open("w", encoding="utf-8") as target:
-        json.dump(storage, target, ensure_ascii=False, indent=4)
-        target.write("\n")
-    temporary.replace(path)
+    try:
+        with temporary.open("w", encoding="utf-8") as target:
+            json.dump(storage, target, ensure_ascii=False, indent=4)
+            target.write("\n")
+        temporary.replace(path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def save_storage(storage_file, storage):
+    with _storage_lock(storage_file):
+        _save_storage_unlocked(storage_file, storage)
+
+
+def update_storage(storage_file, updates):
+    with _storage_lock(storage_file):
+        storage = _load_storage_unlocked(storage_file)
+        storage.update(updates)
+        _save_storage_unlocked(storage_file, storage)
 
 
 def load_assignment_data(assignment_file):
