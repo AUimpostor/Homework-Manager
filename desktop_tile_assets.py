@@ -18,6 +18,7 @@
 """Resolve optional Windows Start tile artwork for a pinned shortcut."""
 
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -26,13 +27,20 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple
 
-from PySide6.QtCore import QFileInfo
+from PySide6.QtCore import QFileInfo, QIODevice, QSaveFile
 from PySide6.QtGui import QImage
 
 
 class ApplicationIcon(NamedTuple):
     path: Path
     image: QImage
+
+
+class TileArtwork(NamedTuple):
+    path: Path
+    image: QImage
+    background: str
+    foreground: str
 
 
 def _extract_icon(path, index, pixels):
@@ -53,6 +61,61 @@ def _extract_icon(path, index, pixels):
         if handle.value:
             ctypes.windll.user32.DestroyIcon(handle)
     return None
+
+
+def file_stamp(path):
+    try:
+        stat = Path(path).stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+def cached_image(cache_dir, path, stamp):
+    """Validate both the pinned file and the actual icon or artwork source."""
+    if not stamp or not cache_dir:
+        return None
+    image = QImage(str(cache_dir / cache_name(path)))
+    if image.isNull():
+        return None
+    try:
+        meta = json.loads(image.text("hwm"))
+        source = Path(meta["source"])
+        if (meta["pin"] != list(stamp) or not source.is_absolute()
+                or not meta["stamp"] or tuple(meta["stamp"]) != file_stamp(source)):
+            return None
+        if meta["art"]:
+            return TileArtwork(source, image, str(meta["background"]), str(meta["foreground"]))
+        return ApplicationIcon(source, image)
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def cache_name(path):
+    return hashlib.sha256(os.fsencode(os.path.normcase(str(path)))).hexdigest() + ".png"
+
+
+def save_image(cache_dir, path, stamp, asset):
+    if not cache_dir or not stamp or not isinstance(asset, (ApplicationIcon, TileArtwork)):
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        output = QSaveFile(str(cache_dir / cache_name(path)))
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            return
+        image = QImage(asset.image)
+        image.setText("hwm", json.dumps({
+            "pin": stamp, "source": str(asset.path), "stamp": file_stamp(asset.path),
+            "art": isinstance(asset, TileArtwork),
+            "background": getattr(asset, "background", ""),
+            "foreground": getattr(asset, "foreground", ""),
+        }))
+        if image.save(output, "PNG"):
+            output.commit()
+        else:
+            output.cancelWriting()
+    except OSError:
+        pass
 
 
 def _asset(root, value, pixels):
@@ -109,12 +172,17 @@ def _manifest(path, app_id, pixels):
     return None
 
 
-def _shortcut_details(path):
+def shortcut_batch(paths):
     if os.name != "nt":
         return {}
     script = r'''[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $s = New-Object -ComObject Shell.Application
-$file = Get-Item -LiteralPath $env:HWM_TILE_PATH -Force
+$shell = New-Object -ComObject WScript.Shell
+$packages = $null
+$results = @{}
+foreach ($path in (ConvertFrom-Json -InputObject $env:HWM_TILE_PATHS)) {
+try {
+$file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
 $p = $s.Namespace($file.DirectoryName).ParseName($file.Name)
 $target = [string]$p.ExtendedProperty('System.Link.TargetParsingPath')
 $details = @{}
@@ -124,15 +192,22 @@ if ($target -match '^(?:shell:AppsFolder\\)?([^\\/:!]+![^\\/:!]+)$') {
 }
 if ($id -and $id.Contains('!')) {
   $parts = $id.Split('!', 2)
-  $pkg = Get-AppxPackage | Where-Object { $_.PackageFamilyName -eq $parts[0] } | Select-Object -First 1
+  if ($null -eq $packages) {
+    $packages = @{}
+    Get-AppxPackage | ForEach-Object { $packages[$_.PackageFamilyName] = $_ }
+  }
+  $pkg = $packages[$parts[0]]
   if ($pkg) { $details.path = $pkg.InstallLocation; $details.id = $parts[1] }
 } else {
   $details.target = $target
-  $details.icon = (New-Object -ComObject WScript.Shell).CreateShortcut($file.FullName).IconLocation
+  $details.icon = $shell.CreateShortcut($file.FullName).IconLocation
 }
-$details | ConvertTo-Json -Compress'''
+$results[$path] = $details
+} catch { continue }
+}
+$results | ConvertTo-Json -Depth 3 -Compress'''
     env = os.environ.copy()
-    env["HWM_TILE_PATH"] = str(path)
+    env["HWM_TILE_PATHS"] = json.dumps([str(path) for path in paths], ensure_ascii=False)
     try:
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                                 env=env, capture_output=True, timeout=3, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -144,13 +219,18 @@ $details | ConvertTo-Json -Compress'''
     return {}
 
 
-def resolve_tile_assets(path, pixels):
+def _shortcut_details(path):
+    return shortcut_batch([path]).get(str(path), {})
+
+
+def resolve_tile_assets(path, pixels, details=None):
     """Prefer tile artwork, then a centered application icon, then Shell fallback."""
     path = Path(path)
     source = None
     index = 0
     if path.suffix.lower() == ".lnk":
-        details = _shortcut_details(path)
+        if details is None:
+            details = _shortcut_details(path)
         if details.get("path") and details.get("id"):
             result = _manifest(Path(details["path"]) / "AppxManifest.xml", details["id"], pixels)
             if result:

@@ -110,9 +110,9 @@ def ensure_backup_layout(application_dir):
 
 
 DESKTOP_EXIT_ACTIONS = {
-    "close": f"关闭 {APP_NAME} 桌面",
-    "exit": f"退出 {APP_NAME}",
-    "restart": f"重启 {APP_NAME}",
+    "close": "关闭桌面",
+    "exit": "退出程序",
+    "restart": "重启程序",
     "shutdown": "关机",
     "reboot": "重启计算机",
 }
