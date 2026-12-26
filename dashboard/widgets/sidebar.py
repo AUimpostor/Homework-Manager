@@ -466,8 +466,6 @@ class AnimatedSidebar(QWidget):
         highlight.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(0, 0, rect.width(), highlight_height, highlight)
 
-        painter.setPen(QPen(QColor(255, 255, 255, 88), 1))
-        painter.drawLine(rect.width() - 1, 0, rect.width() - 1, rect.height())
         painter.end()
 
 
