@@ -67,7 +67,7 @@ from dashboard.page_layout import (
     populate_dashboard_action_menu,
     standard_dashboard_page_chrome_style,
 )
-from dashboard.popup import AnimatedActionMenu, DashboardPopupLayer
+from dashboard.popup import AnimatedActionMenu, PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.scaling import _target_screen, compute_ui_scale
@@ -100,6 +100,7 @@ from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
     ComponentDirectoryWatch,
     close_shutdown_event,
+    component_running,
     notify_config_saved,
     request_main_action,
     request_shutdown,
@@ -117,7 +118,7 @@ class PageRequestBridge(QObject):
     requested = Signal(str)
 
 
-class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
+class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWindow):
     def __init__(self, initial_page=None, *, page_registrations=()):
         super().__init__()
         self._page_registry = {}
@@ -979,24 +980,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         if current is not None and current in pages:
             self._title_bar.set_settings_mode(True, current.sidebar.width())
 
-    def show_top_level_popup(
-        self, title, entries=None, description="", custom_content=None
-    ):
-        """Build a popup from standard entries or embed a custom body widget."""
-        if self._popup_layer is not None and self._popup_layer.isVisible():
-            self._popup_layer.push_page(
-                title, entries, description, custom_content
-            )
-            self._popup_layer.raise_()
-            return self._popup_layer
-        popup = DashboardPopupLayer(
-            self, title, entries, description, custom_content
-        )
-        popup.closed.connect(self._popup_closed)
-        self._popup_layer = popup
-        popup.start()
-        return popup
-
     def _new_action_menu(self):
         return AnimatedActionMenu.for_dashboard(self, self._scale)
 
@@ -1042,10 +1025,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         self._trim_component_pages()
         self._global_search.restore_home_focus()
 
-    def close_popup_page(self):
-        if self._popup_layer is not None:
-            self._popup_layer.go_back()
-
     def show_color_picker(self, initial_color, on_selected):
         self.show_top_level_popup(
             "选择颜色", custom_content=ColorPicker(self, initial_color, on_selected)
@@ -1066,6 +1045,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self.open_page(page_id)
             return
         try:
+            desktop_running = component == "desktop" and component_running("desktop")
             names = {
                 "assignment_preview": "preview.py",
                 "desktop": "desktop.py",
@@ -1082,7 +1062,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
                 cwd=str(DASHBOARD_ROOT),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            if component == "desktop":
+            if component == "desktop" and not desktop_running:
                 self.showMinimized()
         except (OSError, KeyError) as error:
             self.show_message_popup("启动失败", str(error))
@@ -1174,6 +1154,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self._start_close_animation()
             return
         self._closing = True
+        if self._popup_layer is not None:
+            self._popup_layer.hide()
         self._component_runtime.shutdown()
         self._package_watch.close()
         self._tray_request_timer.stop()

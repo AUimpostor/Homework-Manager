@@ -26,7 +26,7 @@ from config import _save_json
 from dashboard.constants import ACCENT
 from dashboard.resources import CONFIG_FILE
 from dashboard.page_layout import build_standard_popup_footer
-from dashboard.popup import AnimatedActionMenu
+from dashboard.popup import AnimatedActionMenu, DashboardPopupLayer
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.text import MarkdownLabel
@@ -319,11 +319,18 @@ class ColorPicker(QWidget):
         self.sampling = True
         self.grabMouse(QCursor(Qt.CursorShape.CrossCursor))
         self.grabKeyboard()
+        # 保留鼠标捕获，同时让屏幕取色读到遮罩下的原始像素
+        window = self.window()
+        if isinstance(window, DashboardPopupLayer):
+            window.setWindowOpacity(0)
 
     def _stop_sampling(self):
         self.sampling = False
         self.releaseMouse()
         self.releaseKeyboard()
+        window = self.window()
+        if isinstance(window, DashboardPopupLayer):
+            window.setWindowOpacity(1)
         self._set_color(self.color)
 
     def hideEvent(self, event):
@@ -340,15 +347,17 @@ class ColorPicker(QWidget):
     def mousePressEvent(self, event):
         if not self.sampling:
             return super().mousePressEvent(event)
-        self._stop_sampling()
         if event.button() != Qt.MouseButton.LeftButton:
+            self._stop_sampling()
             return
         pos = event.globalPosition().toPoint()
         screen = QGuiApplication.screenAt(pos)
+        pixel = None
         if screen:
             local = pos - screen.geometry().topLeft()
             pixel = screen.grabWindow(0, local.x(), local.y(), 1, 1)
-            if not pixel.isNull():
-                self._set_color(pixel.toImage().pixelColor(0, 0))
-                return
+        self._stop_sampling()
+        if pixel is not None and not pixel.isNull():
+            self._set_color(pixel.toImage().pixelColor(0, 0))
+            return
         QToolTip.showText(QCursor.pos(), "无法读取屏幕颜色，请重试", self)

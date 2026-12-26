@@ -215,15 +215,57 @@ class AnimatedActionMenu(MarkdownMenu):
         super().hideEvent(event)
 
 
+class PopupHost:
+    _popup_layer = None
+
+    def show_top_level_popup(
+        self, title, entries=None, description="", custom_content=None,
+        *, fullscreen=False, width=None, height=None,
+    ):
+        """Nested pages share the original surface and inherit omitted dimensions."""
+        popup = self._popup_layer
+        if popup is not None and popup.isVisible():
+            popup.push_page(title, entries, description, custom_content,
+                            width=width, height=height)
+            popup.raise_()
+            return popup
+        popup = DashboardPopupLayer(
+            self, title, entries, description, custom_content,
+            fullscreen=fullscreen, width=width, height=height,
+        )
+        popup.closed.connect(self._popup_closed)
+        self._popup_layer = popup
+        popup.start()
+        return popup
+
+    def _popup_closed(self):
+        self._popup_layer = None
+
+    def close_popup_page(self):
+        if self._popup_layer is not None:
+            self._popup_layer.go_back()
+
+
 class DashboardPopupLayer(QWidget):
-    """In-window modal host for a primary popup and centered detail pages."""
+    """Modal page stack covering its owner or the owner's screen."""
 
     closed = Signal()
 
     def __init__(
-        self, dashboard, title, entries=None, description="", custom_content=None
+        self, dashboard, title, entries=None, description="", custom_content=None,
+        *, fullscreen=False, width=None, height=None,
     ):
-        super().__init__(dashboard)
+        flags = Qt.WindowType.Widget
+        if fullscreen:
+            flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                     | Qt.WindowType.WindowStaysOnTopHint)
+        super().__init__(dashboard, flags)
+        self._screen = dashboard.screen() if fullscreen else None
+        if fullscreen:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.setWindowModality(Qt.WindowModality.ApplicationModal)
+            self.setScreen(self._screen)
+            self._screen.geometryChanged.connect(self._position_contents)
         self.dashboard = dashboard
         self._pages = []
         self._shade_opacity = 0.0
@@ -303,6 +345,9 @@ class DashboardPopupLayer(QWidget):
             QGroupBox {{
                 color: #242328;
             }}
+            ColorPicker QLabel {{
+                color: #242328;
+            }}
             QLabel#dashboardPopupPageTitle {{
                 color: #201d24;
                 font-size: {max(20, round(28 * scale))}px;
@@ -335,7 +380,7 @@ class DashboardPopupLayer(QWidget):
             }}
             """
         ))
-        self._push_page(title, entries, description, custom_content)
+        self._push_page(title, entries, description, custom_content, width, height)
         self._page_transition = None
         self._page_transition_animation = None
         self._back_arrow_animation = QPropertyAnimation(
@@ -375,6 +420,8 @@ class DashboardPopupLayer(QWidget):
         self.dashboard._input_guard.acquire("popup_open")
         self.show()
         self.raise_()
+        if self._screen:
+            self.activateWindow()
         self.panel.raise_()
         self.dashboard._input_guard.raise_()
         self.setFocus(Qt.FocusReason.PopupFocusReason)
@@ -442,6 +489,8 @@ class DashboardPopupLayer(QWidget):
             build_page_content(content_layout, body_entries, self)
         content_layout.addStretch(1)
         scroll.setWidget(content)
+        # setWidget 会开启系统背景填充，桌面进程的系统调色板可能与浮窗主题不同
+        content.setAutoFillBackground(False)
         enable_auto_hide_scrollbars(scroll)
         enable_touch_scrolling(scroll)
         layout.addWidget(scroll, 1)
@@ -454,7 +503,7 @@ class DashboardPopupLayer(QWidget):
             layout.addWidget(footer)
         return wrapper
 
-    def _push_page(self, title, entries=None, description="", custom_content=None):
+    def _push_page(self, title, entries, description, custom_content, width, height):
         if entries is not None and custom_content is not None:
             raise ValueError("声明式 entries 与 custom_content 不能同时提供")
         if entries is None:
@@ -468,15 +517,19 @@ class DashboardPopupLayer(QWidget):
         )
         self.stack.addWidget(stack_page)
         self.stack.setCurrentWidget(stack_page)
-        self._pages.append((title, stack_page))
+        previous = self._pages[-1][2] if self._pages else (None, None)
+        size = (previous[0] if width is None else width,
+                previous[1] if height is None else height)
+        self._pages.append((title, stack_page, size))
         self._position_contents()
 
     def push_page(
-        self, title, entries=None, description="", custom_content=None
+        self, title, entries=None, description="", custom_content=None, *,
+        width=None, height=None,
     ):
         self.dashboard._input_guard.acquire("popup_page")
         outgoing = self.stack.currentWidget().grab()
-        self._push_page(title, entries, description, custom_content)
+        self._push_page(title, entries, description, custom_content, width, height)
         incoming_page = self.stack.currentWidget()
         self._fit_page_editors(incoming_page)
         self._animate_page_transition(outgoing, incoming_page.grab(), "next")
@@ -501,23 +554,23 @@ class DashboardPopupLayer(QWidget):
             raise RuntimeError("顶层浮窗没有可替换的当前页面")
         if not isinstance(entries, (list, tuple)):
             raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
-        _old_title, old_page = self._pages[-1]
+        _old_title, old_page, size = self._pages[-1]
         page = self._build_standard_page(title, entries, description, None)
         self.stack.addWidget(page)
         self.stack.setCurrentWidget(page)
         self.stack.removeWidget(old_page)
         old_page.deleteLater()
-        self._pages[-1] = (title, page)
+        self._pages[-1] = (title, page, size)
         self._position_contents()
 
     def go_back(self):
         if len(self._pages) > 1:
             self.dashboard._input_guard.acquire("popup_page")
             outgoing = self.stack.currentWidget().grab()
-            _title, page = self._pages.pop()
+            _title, page, _size = self._pages.pop()
             self.stack.removeWidget(page)
             page.deleteLater()
-            _previous_title, previous_page = self._pages[-1]
+            _previous_title, previous_page, _size = self._pages[-1]
             self.stack.setCurrentWidget(previous_page)
             self._position_contents()
             self._animate_back_arrow()
@@ -618,6 +671,12 @@ class DashboardPopupLayer(QWidget):
         event.ignore()
         self.close_popup()
 
+    def keyPressEvent(self, event):
+        if self._screen and event.key() == Qt.Key.Key_Escape:
+            self.go_back()
+            return
+        super().keyPressEvent(event)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._position_contents()
@@ -625,11 +684,12 @@ class DashboardPopupLayer(QWidget):
     def _position_contents(self):
         if not hasattr(self, "panel"):
             return
-        self.setGeometry(self.dashboard.rect())
+        self.setGeometry(self._screen.geometry() if self._screen else self.dashboard.rect())
         if self._closing_popup:
             return
-        width = min(max(360, round(self.width() * 0.86)), max(360, self.width() - 48))
-        height = min(max(280, round(self.height() * 0.84)), max(280, self.height() - 48))
+        width, height = self._pages[-1][2] if self._pages else (None, None)
+        width = min(max(360, width or round(self.width() * 0.86)), max(1, self.width() - 48))
+        height = min(max(280, height or round(self.height() * 0.84)), max(1, self.height() - 48))
         self.panel.setGeometry(
             (self.width() - width) // 2,
             (self.height() - height) // 2,

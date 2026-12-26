@@ -37,8 +37,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QDialog, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
-    QHBoxLayout, QLabel, QMenu, QScrollArea, QScroller, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
+    QLabel, QMenu, QScrollArea, QScroller, QWidget,
 )
 
 from appInfo import APP_NAME
@@ -54,10 +54,12 @@ from dashboard.archives import _read_json_archive
 from dashboard.builtin_pages import registered_page_card_details
 from dashboard.components.packages import builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
-from dashboard.popup import AnimatedActionMenu
+from dashboard.popup import AnimatedActionMenu, PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
-from dashboard.theme import dashboard_colors, theme_stylesheet
-from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
+from dashboard.theme import dashboard_colors
+from dashboard.widgets.color_picker import ColorPicker
+from dashboard.widgets.inputs import SettingsLineEdit
+from dashboard.window_effects import InputGuard
 from dashboard.widgets.painting import _font_glyph_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
@@ -891,7 +893,7 @@ class DesktopLayer:
             self.position(sidebar, after, 0, 0, 0, 0, flags)
 
 
-class Desktop(QWidget):
+class Desktop(PopupHost, QWidget):
     shutdown = Signal()
     config_changed = Signal()
 
@@ -904,6 +906,8 @@ class Desktop(QWidget):
         self.config = config
         self.dark, color = dashboard_colors(config)
         self.accent = QColor(color)
+        self._scale = 1.0
+        self._input_guard = InputGuard(self)
         self.ink = QColor("#ffffff" if self.dark else "#151515")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAcceptDrops(True)
@@ -1421,27 +1425,33 @@ class Desktop(QWidget):
         rect = self.grid_preview.box(x + item["x"], y + 1 + item["y"], min(w, width), h)
         self.grid_preview.display(rect.adjusted(0, 0, -4, -4), boxes=boxes)
 
-    def name_dialog(self, title, value=""):
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
-        dialog.setStyleSheet(theme_stylesheet("QDialog {background: #f5f5f5}"))
-        layout = QVBoxLayout(dialog)
-        field = SettingsLineEdit(value, dialog)
-        field.setMinimumWidth(280)
+    def name_dialog(self, title, on_selected, value=""):
+        field = SettingsLineEdit(value)
+
+        def accept():
+            name = field.text().strip()
+            if name:
+                on_selected(name)
+                self.close_popup_page()
+
+        confirm = {"label": "确定", "color": self.accent, "callback": accept,
+                   "enabled": bool(value.strip())}
+        self.show_top_level_popup(title, fullscreen=True, width=480, height=300, entries=[
+            {"type": "item", "label": "名称", "control": field, "full_width": True},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "取消", "callback": self.close_popup_page}, confirm,
+            ]},
+        ])
+        field.textChanged.connect(lambda text: confirm["button"].setEnabled(bool(text.strip())))
+        field.returnPressed.connect(accept)
+        field.setFocus()
         field.selectAll()
-        layout.addWidget(field)
-        row = QHBoxLayout()
-        for text, callback in (("取消", dialog.reject), ("确定", dialog.accept)):
-            button = DashboardColorButton(text, self.accent if text == "确定" else "#888888",
-                                          dialog, customizable_color=False)
-            button.setAutoDefault(False)
-            button.clicked.connect(callback)
-            row.addWidget(button)
-        layout.addLayout(row)
-        field.returnPressed.connect(dialog.accept)
-        result = field.text().strip() if dialog.exec() else ""
-        dialog.deleteLater()
-        return result
+
+    def choose_tile_color(self, initial, on_selected):
+        self.show_top_level_popup(
+            "选择磁贴颜色", fullscreen=True, width=680, height=640,
+            custom_content=ColorPicker(self, initial, on_selected),
+        )
 
     def rename_group(self, group):
         header = self.group_headers.get(group)
@@ -1524,13 +1534,17 @@ class Desktop(QWidget):
         if selected in opacity_actions:
             opacity = opacity_actions[selected]
         elif selected == choose:
-            color = QColorDialog.getColor(color or _default_tile_color(self.dark, opacity, self.ink), self, "选择磁贴颜色")
-            if not color.isValid():
-                return
+            return self.choose_tile_color(
+                color or _default_tile_color(self.dark, opacity, self.ink),
+                lambda chosen: self._save_subject_style(subject, chosen, opacity),
+            )
         elif clear is not None and selected == clear:
             color = None
         else:
             return
+        self._save_subject_style(subject, color, opacity)
+
+    def _save_subject_style(self, subject, color, opacity):
         styles = deepcopy(self.subject_styles)
         if not isinstance(styles.get(subject), dict):
             styles[subject] = {}
@@ -1694,10 +1708,11 @@ class Desktop(QWidget):
                 tile = canvas.childAt(canvas.mapFrom(self, point))
                 initial = (QColor(tile.tile_background) if isinstance(tile, Tile) and tile.tile_background is not None
                            else _default_tile_color(self.dark, _tile_opacity(item), self.ink))
-            color = QColorDialog.getColor(initial, self, "选择磁贴颜色")
-            if not color.isValid():
-                return
-            item["color"] = color.name()
+            def set_color(color):
+                item["color"] = color.name()
+                self.commit(board)
+
+            return self.choose_tile_color(initial, set_color)
         elif command == "clear_color":
             item.pop("color", None)
         elif command == "remove":
@@ -1709,15 +1724,17 @@ class Desktop(QWidget):
         elif command == "delete":
             groups.pop(group)
         elif command == "new":
-            name = self.name_dialog("新建分组")
-            if not name:
-                return
-            groups.append({"name": name, "tiles": []})
+            def add_group(name):
+                groups.append({"name": name, "tiles": []})
+                self.commit(board)
+
+            return self.name_dialog("新建分组", add_group)
         elif command == "rename":
-            name = self.name_dialog("重命名", value["name"])
-            if not name:
-                return
-            value["name"] = name
+            def rename_tile(name):
+                value["name"] = name
+                self.commit(board)
+
+            return self.name_dialog("重命名磁贴", rename_tile, value["name"])
         self.commit(board)
 
     def dragEnterEvent(self, event):
@@ -1839,7 +1856,9 @@ class Desktop(QWidget):
         self.closing = True
         if self.desktop_layer:
             self.desktop_layer.stop()
-        for popup in self.findChildren(QDialog):
+        if self._popup_layer is not None:
+            self._popup_layer.hide()
+        for popup in self.findChildren(QFileDialog):
             popup.reject()
         for menu in self.findChildren(QMenu):
             menu.close()
