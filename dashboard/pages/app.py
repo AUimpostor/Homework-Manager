@@ -41,7 +41,9 @@ from dashboard.releases import (
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
-from dashboard.components.packages import ITEM_GROUPS
+from dashboard.components.packages import ITEM_GROUPS, builtin_enabled
+from config import load_config
+from dashboard.resources import CONFIG_FILE
 from runtime import request_main_action
 from dashboard.widgets.lists import DashboardSchemaList
 
@@ -195,8 +197,9 @@ class DashboardAppPage(DashboardPage):
         packages = dashboard._builtin_packages
         ordered = [packages[key] for key in builtin_order if key in packages]
         ordered.extend(package for key, package in packages.items() if key not in builtin_order)
-        self._append_component_list(entries, ordered,
-                                    dashboard._active_component_ids, "")
+        config = load_config(CONFIG_FILE)
+        selected = {key for key in packages if builtin_enabled(config, key)}
+        self._append_component_list(entries, ordered, selected, "")
         if builtin_only and self._components_list is not None:
             self._components_list[0].set_data(entries[-1]["data"])
             return
@@ -305,7 +308,9 @@ class DashboardAppPage(DashboardPage):
             fields = [("组件来源", package.filename), ("加载错误", package.error)]
         else:
             if package.builtin:
-                enabled, error = dashboard._active_component_ids, ""
+                config = load_config(CONFIG_FILE)
+                enabled = {key for key in dashboard._builtin_packages if builtin_enabled(config, key)}
+                error = ""
             else:
                 _, enabled, error = dashboard.scan_component_packages()
             active = package.id in dashboard._active_component_ids
@@ -473,8 +478,6 @@ class DashboardAppPage(DashboardPage):
     def _request_component_enabled(self, package, enabled, finished):
         def apply():
             if self._set_component_enabled(package.id, enabled):
-                if not enabled:
-                    self.dashboard._component_runtime.stop_component(package.id)
                 finished()
 
         pending = {(group, item["id"]): item for group in ITEM_GROUPS for item in getattr(package, group)

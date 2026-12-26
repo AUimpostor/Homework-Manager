@@ -101,9 +101,7 @@ from runtime import (
     ComponentDirectoryWatch,
     close_shutdown_event,
     component_running,
-    notify_config_saved,
     request_main_action,
-    request_shutdown,
     show_windows_notification,
     wait_for_dashboard_page,
     wait_for_shutdown,
@@ -130,10 +128,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         self._builtin_packages = builtin_packages()
         config = load_config(CONFIG_FILE)
         self._active_component_ids = {key for key in self._builtin_packages if active_builtin_enabled(config, key)}
-        self._builtin_cards = [card for package in self._builtin_packages.values() for card in package.home_cards]
         self._register_builtin_pages()
-        self._builtin_page_registrations = dict(self._page_registry)
-        self._filter_builtin_pages()
         self._component_directory = APPLICATION_DIR / "components"
         self._package_watch = ComponentDirectoryWatch(self._component_directory)
         self._package_cache = None
@@ -236,9 +231,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         states = config.get("builtin_components")
         config["builtin_components"] = {**(states if isinstance(states, dict) else {}), key: enabled}
         save_config(CONFIG_FILE, config)
-        notify_config_saved()
 
-    def _refresh_home_features(self):
+    def _init_home_features(self):
         features = self._build_home_features()
         self._home_features = features
         self._feature_search_entries = [
@@ -259,44 +253,25 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                 "target": ("home",),
             },
         )
-        if hasattr(self, "_global_search"):
-            self._global_search.refresh()
 
     def _populate_home_cards(self):
-        # 启停内置组件只增删对应的卡片，保留其余控件和绑定
-        for feature in self._cards.keys() - set(self._home_features):
-            card = self._cards.pop(feature)
-            self._flow.removeWidget(card)
-            card.hide()
-            card.deleteLater()
-        for index, feature in enumerate(self._home_features):
-            if feature in self._cards:
-                continue
+        for feature in self._home_features:
             title, description, glyph, component = feature
             card = FeatureCard(title, description, glyph)
             card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
-            if self._home_initialized and self._scale != 1.0:
-                card.apply_scale(self._scale)
             self._cards[feature] = card
-            self._flow.insertWidget(index, card)
-        self._flow.invalidate()
+            self._flow.addWidget(card)
 
-    def _filter_builtin_pages(self):
-        for page_id, registration in self._builtin_page_registrations.items():
-            if f"hwm_{page_id}" in self._active_component_ids:
-                self._page_registry[page_id] = registration
-            else:
-                self._page_registry.pop(page_id, None)
+    def _register_builtin_pages(self):
         self._home_card_specs = [
             card for key, package in self._builtin_packages.items()
             if key in self._active_component_ids
             for card in package.home_cards
         ]
 
-    def _register_builtin_pages(self):
         cards = {
             BUILTIN_PAGE_ROUTES[spec["page"][4:]][0]: (index, spec)
-            for index, spec in enumerate(self._builtin_cards)
+            for index, spec in enumerate(self._home_card_specs)
             if "page" in spec
         }
         factories = {
@@ -307,6 +282,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             "app": "app.DashboardAppPage",
         }
         for page_id in factories:
+            if page_id not in cards:
+                continue
             factory = factories[page_id]
             index, card = cards[page_id]
             self.register_page(DashboardPageRegistration(
@@ -408,7 +385,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         shell.raise_border()
         self._content = central
 
-        self._refresh_home_features()
+        self._init_home_features()
 
         if self._initial_page is None:
             self._build_home_page()

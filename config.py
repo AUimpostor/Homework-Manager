@@ -258,6 +258,14 @@ def desktop_info_items(value=None):
     return items
 
 
+DESKTOP_RESTART_KEYS = (
+    "dashboard_color", "dashboard_accent", "dashboard_custom_accent",
+    "desktop_info_enabled", "desktop_info_position", "desktop_info_items",
+    "desktop_info_order", "desktop_lower_start_sidebar", "desktop_sidebar_items",
+    "desktop_power_confirm", "desktop_hibernate_confirm",
+)
+
+
 DEFAULT_CONFIG = {
     "assignment_overview": True,
     "assignment_subjects": {},

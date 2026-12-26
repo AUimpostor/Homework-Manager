@@ -18,6 +18,7 @@
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QScrollArea, QScroller
+from config import DESKTOP_RESTART_KEYS
 from dashboard.theme import DARK_MODE, theme_color
 
 
@@ -279,9 +280,7 @@ class _ContentWidthScrollArea(QScrollArea):
 
 
 RESTART_REQUIRED_CONFIG_KEYS = (
-    "dashboard_color",
-    "dashboard_accent",
-    "dashboard_custom_accent",
+    *DESKTOP_RESTART_KEYS,
     "open_action",
     "tray_click_action",
     "tray_menu_action_order",

@@ -33,6 +33,7 @@ from dashboard.components.data import ComponentDataStore
 from dashboard.components.packages import (
     discover_components,
     read_enabled_components,
+    active_external_components,
     write_enabled_components,
     component_fingerprint,
     component_tray_decision,
@@ -46,7 +47,8 @@ class DashboardComponentHost:
     def scan_component_packages(self, *, reuse=False, enabled_only=False):
         error_message = ""
         try:
-            enabled = read_enabled_components(self._component_state_path)
+            enabled = (active_external_components(self._component_state_path) if enabled_only
+                       else read_enabled_components(self._component_state_path))
         except (OSError, ValueError) as error:
             enabled = set()
             error_message = f"无法读取组件启用配置：{error}"
@@ -364,11 +366,11 @@ class DashboardComponentHost:
                 if type(timestamp) not in (int, float) or not 0 <= time.time() - timestamp <= 30:
                     continue
                 if scan is None:
-                    scan = self.scan_component_packages()
-                packages, enabled, error = scan
+                    scan = self.scan_component_packages(enabled_only=True)
+                packages, active, error = scan
                 if error:
                     raise ValueError(error)
-                package = next((item for item in packages if not item.error and item.id == request.get("package") and item.id in enabled), None)
+                package = next((item for item in packages if not item.error and item.id == request.get("package") and item.id in active), None)
                 if package is None or self._component_tray_decision(package, request.get("item")) is not True:
                     continue
                 item = next((item for item in package.tray_items if item["id"] == request.get("item")), None)

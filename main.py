@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from config import (
+    DESKTOP_RESTART_KEYS,
     backup_directory,
     data_directory,
     default_assignment_data,
@@ -217,7 +218,7 @@ def python_executable():
 
 def launch_component(component, extra_args=()):
     if component in ("assignment_preview", "desktop"):
-        from dashboard.components.packages import builtin_enabled
+        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
         key = "hwm_desktop" if component == "desktop" else "hwm_preview"
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             return None
@@ -450,7 +451,7 @@ def _run_splash_window(spec, image_path, splash_event, process):
 def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
     if page in ("assignment", "hwm:data/backup") or (isinstance(page, str) and page.startswith("hwm:assignment/subject:")):
-        from dashboard.components.packages import builtin_enabled
+        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 
         key = "hwm_data" if page == "hwm:data/backup" else "hwm_assignment"
         if not builtin_enabled(load_config(CONFIG_FILE), key):
@@ -600,7 +601,7 @@ def load_tray_click_action():
     config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "fluent_dashboard")
     if action == "desktop":
-        from dashboard.components.packages import builtin_enabled
+        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
         return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
     return action if action in (
         "fluent_dashboard", "assignment_edit", "menu"
@@ -611,7 +612,7 @@ def load_open_action():
     config = load_config(CONFIG_FILE)
     action = config.get("open_action", "fluent_dashboard")
     if action == "desktop":
-        from dashboard.components.packages import builtin_enabled
+        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
         return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
     return action if action in (
         "fluent_dashboard", "assignment_edit"
@@ -841,7 +842,7 @@ _SCHEDULE_SERVICE_THREADS = []
 
 
 def scheduled_push_enabled():
-    from dashboard.components.packages import builtin_enabled
+    from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 
     try:
         return (
@@ -958,6 +959,20 @@ def main():
             messagebox.showerror("应用注册失败", str(error))
             return
     initialize_data_directory(RESOURCE_DIR)
+    from dashboard.components.packages import builtin_registry, builtin_enabled, read_enabled_components
+    config = load_config(CONFIG_FILE)
+    # 同一轮应用运行中，从托盘或仪表盘重新打开桌面也沿用启动时的设置
+    os.environ["HWM_DESKTOP_SETTINGS"] = json.dumps(
+        {key: config[key] for key in DESKTOP_RESTART_KEYS}, ensure_ascii=False, separators=(",", ":")
+    )
+    os.environ["HWM_ACTIVE_BUILTINS"] = json.dumps(
+        [key for key in builtin_registry() if builtin_enabled(config, key)]
+    )
+    try:
+        active_components = read_enabled_components(DATA_DIR / "components_enabled.json")
+    except (OSError, ValueError):
+        active_components = set()
+    os.environ["HWM_ACTIVE_COMPONENTS"] = json.dumps(sorted(active_components))
     try:
         register_uninstall_entry()
     except OSError:
@@ -1117,7 +1132,7 @@ def main():
             show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
 
     def build_tray_menu(config):
-        from dashboard.components.packages import available_tray_items, builtin_enabled
+        from dashboard.components.packages import available_tray_items, active_builtin_enabled as builtin_enabled
 
         components = available_tray_items(
             APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",

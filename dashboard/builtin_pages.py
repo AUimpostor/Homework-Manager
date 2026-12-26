@@ -25,9 +25,9 @@ def registered_page_card_details(config=None, application_dir=None):
     """Return registered page cards as (page_id, title, glyph) tuples."""
     from config import data_directory, load_config
     from dashboard.components.packages import (
-        builtin_enabled,
+        active_builtin_enabled,
         discover_components,
-        read_enabled_components,
+        active_external_components,
     )
     from dashboard.navigation import BUILTIN_PAGE_ROUTES
     from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
@@ -44,7 +44,7 @@ def registered_page_card_details(config=None, application_dir=None):
                 target = BUILTIN_PAGE_ROUTES.get(route[4:])
                 if target is not None:
                     page_id = target[0]
-                    if builtin_enabled(config, f"hwm_{page_id}"):
+                    if active_builtin_enabled(config, f"hwm_{page_id}"):
                         cards.append((
                             order,
                             page_id,
@@ -53,7 +53,7 @@ def registered_page_card_details(config=None, application_dir=None):
                         ))
             order += 1
     try:
-        enabled = read_enabled_components(
+        enabled = active_external_components(
             data_directory(base) / "components_enabled.json"
         )
     except (OSError, ValueError):

@@ -107,6 +107,18 @@ def builtin_enabled(config, key):
     return policy["required"] or (value if isinstance(value, bool) else policy["default_enabled"])
 
 
+def active_builtin_enabled(config, key):
+    snapshot = os.environ.get("HWM_ACTIVE_BUILTINS")
+    if snapshot is not None:
+        return key in json.loads(snapshot)
+    return builtin_enabled(config, key)
+
+
+def active_external_components(path):
+    snapshot = os.environ.get("HWM_ACTIVE_COMPONENTS")
+    return set(json.loads(snapshot)) if snapshot is not None else read_enabled_components(path)
+
+
 @lru_cache(maxsize=1)
 def builtin_packages():
     return {key: _read_package(_BUILTIN_ROOT / key, builtin=True) for key in builtin_registry()}
@@ -188,7 +200,7 @@ def lifecycle_actions(root, group, report=None):
         grants = _decode(raw)
         if not isinstance(grants, dict):
             return
-        enabled = read_enabled_components(data / "components_enabled.json")
+        enabled = active_external_components(data / "components_enabled.json")
     except FileNotFoundError:
         return
     if not any(isinstance(grants.get(key), dict) and grants[key].get(group) for key in enabled):
@@ -218,7 +230,7 @@ def lifecycle_actions(root, group, report=None):
 
 
 def available_tray_items(directory, state_path, grants_path):
-    enabled = read_enabled_components(state_path)
+    enabled = active_external_components(state_path)
     if not enabled:
         return []
     grants = _read_tray_grants(grants_path)

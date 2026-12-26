@@ -47,12 +47,12 @@ from config import (
     DESKTOP_DATE_TOKENS, DESKTOP_TIME_TOKENS, DESKTOP_INFO_SIZES, desktop_info_order,
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences, desktop_exit_needs_confirmation,
     backup_display_name, backup_modified_time, list_backups,
-    load_assignment_data, load_config, normalize_desktop_sidebar_items,
+    DESKTOP_RESTART_KEYS, load_assignment_data, load_config,
     numbered_assignments,
 )
 from dashboard.archives import _read_json_archive
 from dashboard.builtin_pages import registered_page_card_details
-from dashboard.components.packages import builtin_enabled
+from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu, PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
@@ -981,10 +981,7 @@ class Desktop(PopupHost, QWidget):
                 ("应用", "\ue8fd", lambda: self.change_page(True)),
             )
         ]
-        self._sidebar_items = None
-        self._set_sidebar_items(
-            normalize_desktop_sidebar_items(config.get("desktop_sidebar_items"))
-        )
+        self.buttons.extend(self._sidebar_tile(item) for item in config["desktop_sidebar_items"])
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
         self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
@@ -1032,17 +1029,6 @@ class Desktop(PopupHost, QWidget):
             name = str(path)
             if name not in watched and path.exists():
                 self.file_watcher.addPath(name)
-
-    def _set_sidebar_items(self, items):
-        if items == self._sidebar_items:
-            return
-        for tile in self.buttons[3:]:
-            tile.hide()
-            tile.deleteLater()
-        del self.buttons[3:]
-        self._sidebar_items = [dict(item) for item in items]
-        for item in self._sidebar_items:
-            self.buttons.append(self._sidebar_tile(item))
 
     def _sidebar_tile(self, item):
         kind = item.get("type")
@@ -1202,16 +1188,8 @@ class Desktop(PopupHost, QWidget):
             source = self.archive_path or ASSIGNMENTS
             stamp = (str(source), source.stat().st_mtime_ns) if source.exists() else (str(source), 0)
             changed = stamp != self.stamp or reload_config
-            if reload_config or self.stamp is None:
-                config = load_config(CONFIG_FILE)
-                if not builtin_enabled(config, "hwm_desktop"):
-                    self.stop()
-                    return
-                self.config = config
-                items = normalize_desktop_sidebar_items(
-                    self.config.get("desktop_sidebar_items")
-                )
-                self._set_sidebar_items(items)
+            if reload_config:
+                self.config = _load_desktop_config(self.config)
             if stamp != self.stamp:
                 if self.archive_path:
                     raw = _read_json_archive(source)
@@ -1239,17 +1217,7 @@ class Desktop(PopupHost, QWidget):
         except (ValueError, OSError, TypeError):
             self.archive_time = ""
             sections, error, changed = [], "无法读取作业", True
-        dark, color = dashboard_colors(self.config)
-        theme_changed = (dark, QColor(color)) != (self.dark, self.accent)
-        if theme_changed:
-            self.dark, self.accent = dark, QColor(color)
-            self.ink = QColor("#ffffff" if dark else "#151515")
-            self.update()
-            changed = True
-        if self.sidebar.progress and (
-            theme_changed
-            or acrylic_enabled != bool(self.config.get("dashboard_full_acrylic", True))
-        ):
+        if self.sidebar.progress and acrylic_enabled != bool(self.config.get("dashboard_full_acrylic", True)):
             self.sidebar.apply_acrylic()
             self.sidebar.update()
         previous = self.sections
@@ -2174,9 +2142,17 @@ class Desktop(PopupHost, QWidget):
         return canvas
 
 
+def _load_desktop_config(startup=None):
+    config = load_config(CONFIG_FILE)
+    if startup is None:
+        startup = json.loads(os.environ.get("HWM_DESKTOP_SETTINGS", "{}"))
+    config.update({key: startup[key] for key in DESKTOP_RESTART_KEYS if key in startup})
+    return config
+
+
 def main():
     enable_high_dpi()
-    config = load_config(CONFIG_FILE)
+    config = _load_desktop_config()
     if not builtin_enabled(config, "hwm_desktop"):
         return
     if not acquire_single_instance("desktop"):

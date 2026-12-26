@@ -63,7 +63,6 @@ from dashboard.builtin_pages import (
     registered_page_card_details,
     registered_page_cards,
 )
-from dashboard.components.packages import builtin_enabled
 from dashboard.constants import ACCENT, assignment_subjects
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import (
@@ -175,8 +174,6 @@ class DashboardSettingsPage(DashboardPage):
         self._desktop_sidebar_items = None
         self._saved_desktop_sidebar_items = None
         self._desktop_sidebar_list = None
-        self._desktop_category_page = None
-        self._desktop_notice_host = None
 
     def _build_ui(self):
         super()._build_ui()
@@ -344,7 +341,7 @@ class DashboardSettingsPage(DashboardPage):
 
     def _build_preferences_category(self):
         page, _ = self._new_category()
-        desktop_action = (("desktop", "Homework Manager 桌面"),) if builtin_enabled(self._config, "hwm_desktop") else ()
+        desktop_action = (("desktop", "Homework Manager 桌面"),) if "hwm_desktop" in self.dashboard._active_component_ids else ()
         entries = _load_dashboard_entries("settings/preferences.json", {
             "open_actions": self.OPEN_ACTIONS + desktop_action,
             "tray_actions": self.TRAY_ACTIONS + desktop_action,
@@ -487,8 +484,6 @@ class DashboardSettingsPage(DashboardPage):
 
     def _build_desktop_category(self):
         page, _layout = self._new_category()
-        self._desktop_category_page = page
-        self._refresh_builtin_component_state()
         items = normalize_desktop_sidebar_items(
             self._config.get("desktop_sidebar_items")
         )
@@ -521,8 +516,9 @@ class DashboardSettingsPage(DashboardPage):
             info_switch.toggled.connect(widget.setEnabled)
             widget.setEnabled(info_switch.isChecked())
         notice = components["desktop_notice"]
-        self._desktop_notice_host = notice.parentWidget()
-        self._sync_desktop_category_state()
+        enabled = "hwm_desktop" in self.dashboard._active_component_ids
+        page.setEnabled(enabled)
+        notice.parentWidget().setVisible(not enabled)
         return page
 
     def _info_records(self):
@@ -602,29 +598,6 @@ class DashboardSettingsPage(DashboardPage):
             {"label": "确定", "callback": commit, "color": ACCENT},
         ]})
         self.dashboard.show_top_level_popup(record["title"], entries=entries)
-
-    def _refresh_builtin_component_state(self):
-        live = load_config(CONFIG_FILE)
-        states = live.get("builtin_components")
-        if isinstance(states, dict):
-            self._config["builtin_components"] = dict(states)
-
-    def _sync_desktop_category_state(self, refresh=False):
-        if self._desktop_category_page is None:
-            return
-        if refresh:
-            self._refresh_builtin_component_state()
-        enabled = builtin_enabled(self._config, "hwm_desktop")
-        self._desktop_category_page.setEnabled(enabled)
-        if self._desktop_notice_host is not None:
-            self._desktop_notice_host.setVisible(not enabled)
-        self._queue_category_height_refresh()
-
-    def refresh_category(self, index):
-        super().refresh_category(index)
-        if (0 <= index < len(self.CATEGORY_DEFINITIONS)
-                and self.CATEGORY_DEFINITIONS[index]["id"] == "desktop"):
-            self._sync_desktop_category_state(refresh=True)
 
     def _desktop_sidebar_item(self, identifier):
         for item in self._desktop_sidebar_items or []:
@@ -845,7 +818,7 @@ class DashboardSettingsPage(DashboardPage):
         return True
 
     def _add_desktop_sidebar_item(self, *_args):
-        if not builtin_enabled(self._config, "hwm_desktop"):
+        if "hwm_desktop" not in self.dashboard._active_component_ids:
             return
         existing_types = {
             item.get("type") for item in self._desktop_sidebar_items or []

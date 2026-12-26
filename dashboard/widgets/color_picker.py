@@ -15,8 +15,10 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import ctypes
 import json
 import re
+import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QLinearGradient, QPainter, QPen
@@ -100,6 +102,74 @@ class _Spectrum(QWidget):
                               max(0, min(255, self.v + dy)))
 
 
+class _SamplingOverlay(QWidget):
+    """取色时覆盖所有屏幕的透明遮罩，独占鼠标和键盘输入"""
+
+    def __init__(self, screen, on_pick, on_cancel):
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self._on_pick = on_pick
+        self._on_cancel = on_cancel
+        self._cancel_pending = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setGeometry(screen.geometry())
+        self.setAccessibleName("屏幕取色")
+
+    def paintEvent(self, event):
+        # Windows 会放过完全透明的像素，保留 1 级不透明度以接收鼠标命中
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_pick(event.globalPosition().toPoint())
+        else:
+            self._cancel_pending = True
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if self._cancel_pending:
+            self._cancel_pending = False
+            self._on_cancel()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        event.accept()
+
+    def wheelEvent(self, event):
+        event.accept()
+
+    def contextMenuEvent(self, event):
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self._on_cancel()
+        event.accept()
+
+    def keyReleaseEvent(self, event):
+        event.accept()
+
+
+def _flush_composition():
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.dwmapi.DwmFlush()
+        except (AttributeError, OSError):
+            pass
+
+
 class ColorPicker(QWidget):
     _palette_file = CONFIG_FILE.parent / "hwm" / "saved_color"
     _presets = (
@@ -113,6 +183,8 @@ class ColorPicker(QWidget):
         self._scale = scale
         initial = QColor(initial_color)
         self.sampling = False
+        self._sampling_overlays = []
+        self._sampling_hidden_window = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(round(12 * scale))
@@ -316,48 +388,83 @@ class ColorPicker(QWidget):
         self.save.setEnabled(True)
 
     def _start_sampling(self):
+        if self.sampling:
+            return
         self.sampling = True
-        self.grabMouse(QCursor(Qt.CursorShape.CrossCursor))
-        self.grabKeyboard()
-        # 保留鼠标捕获，同时让屏幕取色读到遮罩下的原始像素
         window = self.window()
         if isinstance(window, DashboardPopupLayer):
+            self._sampling_hidden_window = window
             window.setWindowOpacity(0)
+        overlays = [
+            (screen, _SamplingOverlay(screen, self._pick_sample, self._stop_sampling))
+            for screen in QGuiApplication.screens()
+        ]
+        active_screen = QGuiApplication.screenAt(QCursor.pos()) or overlays[0][0]
+        active = next(
+            overlay for screen, overlay in overlays if screen is active_screen
+        )
+        # 激活的遮罩设为模态，避免被上层浮窗的模态状态拦截输入
+        active.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self._sampling_overlays = [overlay for _screen, overlay in overlays]
+        for overlay in self._sampling_overlays:
+            if overlay is not active:
+                overlay.show()
+                overlay.raise_()
+        active.show()
+        active.raise_()
+        active.activateWindow()
+        active.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        active.grabMouse(QCursor(Qt.CursorShape.CrossCursor))
+        active.grabKeyboard()
+
+    def _pick_sample(self, pos):
+        if not self.sampling:
+            return
+        self._end_sampling()
+        # 遮罩隐藏后等待桌面完成一次合成，再读取遮罩下的原始像素
+        _flush_composition()
+        pixel = self._grab_pixel(pos)
+        self._restore_sampling_window()
+        if pixel is not None:
+            self._set_color(pixel)
+            return
+        self._set_color(self.color)
+        QToolTip.showText(QCursor.pos(), "无法读取屏幕颜色，请重试", self)
+
+    @staticmethod
+    def _grab_pixel(pos):
+        screen = QGuiApplication.screenAt(pos)
+        if screen is None:
+            return None
+        local = pos - screen.geometry().topLeft()
+        pixel = screen.grabWindow(0, local.x(), local.y(), 1, 1)
+        if pixel is None or pixel.isNull():
+            return None
+        return pixel.toImage().pixelColor(0, 0)
 
     def _stop_sampling(self):
-        self.sampling = False
-        self.releaseMouse()
-        self.releaseKeyboard()
-        window = self.window()
-        if isinstance(window, DashboardPopupLayer):
-            window.setWindowOpacity(1)
+        if not self.sampling:
+            return
+        self._end_sampling()
+        self._restore_sampling_window()
         self._set_color(self.color)
+
+    def _end_sampling(self):
+        self.sampling = False
+        for overlay in self._sampling_overlays:
+            overlay.releaseMouse()
+            overlay.releaseKeyboard()
+            overlay.hide()
+            overlay.deleteLater()
+        self._sampling_overlays = []
+
+    def _restore_sampling_window(self):
+        window = self._sampling_hidden_window
+        self._sampling_hidden_window = None
+        if window is not None:
+            window.setWindowOpacity(1)
 
     def hideEvent(self, event):
         if self.sampling:
             self._stop_sampling()
         super().hideEvent(event)
-
-    def keyPressEvent(self, event):
-        if self.sampling and event.key() == Qt.Key.Key_Escape:
-            self._stop_sampling()
-        else:
-            super().keyPressEvent(event)
-
-    def mousePressEvent(self, event):
-        if not self.sampling:
-            return super().mousePressEvent(event)
-        if event.button() != Qt.MouseButton.LeftButton:
-            self._stop_sampling()
-            return
-        pos = event.globalPosition().toPoint()
-        screen = QGuiApplication.screenAt(pos)
-        pixel = None
-        if screen:
-            local = pos - screen.geometry().topLeft()
-            pixel = screen.grabWindow(0, local.x(), local.y(), 1, 1)
-        self._stop_sampling()
-        if pixel is not None and not pixel.isNull():
-            self._set_color(pixel.toImage().pixelColor(0, 0))
-            return
-        QToolTip.showText(QCursor.pos(), "无法读取屏幕颜色，请重试", self)

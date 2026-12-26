@@ -61,18 +61,18 @@ class BuiltinTests(unittest.TestCase):
         dashboard = SimpleNamespace(
             _builtin_packages=components,
             _active_component_ids=active,
-            _builtin_page_registrations={},
-            _page_registry={},
+            register_page=lambda page: None,
+            _refresh_data_page=lambda: None,
         )
-        Dashboard._filter_builtin_pages(dashboard)
+        Dashboard._register_builtin_pages(dashboard)
         self.assertFalse(any(card.get("component") == "assignment_preview"
                              for card in dashboard._home_card_specs))
         active.add("hwm_preview")
-        Dashboard._filter_builtin_pages(dashboard)
+        Dashboard._register_builtin_pages(dashboard)
         self.assertTrue(any(card.get("component") == "assignment_preview"
                             for card in dashboard._home_card_specs))
 
-    def test_disabling_preview_saves_state_and_closes_window(self):
+    def test_disabling_preview_saves_state_until_restart(self):
         from dashboard.window import Dashboard
 
         components = packages.builtin_packages()
@@ -80,23 +80,14 @@ class BuiltinTests(unittest.TestCase):
         dashboard = SimpleNamespace(
             _builtin_packages=components,
             _active_component_ids=active,
-            _current_view=lambda: ("home",),
-            _page_history=[],
-            _home_initialized=False,
-            _scale=1,
-            _filter_builtin_pages=lambda: None,
-            _refresh_home_features=lambda: None,
-            _apply_scale=lambda scale: None,
         )
         config = {"builtin_components": {"hwm_push": False}}
         with patch("dashboard.window.load_config", return_value=config), \
-             patch("dashboard.window.save_config") as save, \
-             patch("dashboard.window.request_shutdown") as shutdown:
+             patch("dashboard.window.save_config") as save:
             Dashboard._set_builtin_enabled(dashboard, "hwm_preview", False)
-        self.assertNotIn("hwm_preview", active)
+        self.assertIn("hwm_preview", active)
         self.assertEqual(config["builtin_components"], {"hwm_push": False, "hwm_preview": False})
         save.assert_called_once()
-        shutdown.assert_called_once_with("assignment_preview")
 
     def test_embedded_packages_match_source(self):
         root = packages._BUILTIN_ROOT
