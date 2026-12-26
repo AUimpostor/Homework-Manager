@@ -421,7 +421,7 @@ class CloseSnapshot(QWidget):
     finished = Signal()
     presented = Signal()
 
-    def __init__(self, pixmap, geometry, *, slide_distance=0):
+    def __init__(self, pixmap, geometry, *, slide_distance=0, restoring=False):
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -456,6 +456,13 @@ class CloseSnapshot(QWidget):
         self._fade.setEasingCurve(
             QEasingCurve.Type.OutQuad if slide_distance else QEasingCurve.Type.InQuad
         )
+
+        if restoring and slide_distance:
+            self._scale.setStartValue(geometry.topLeft() + QPoint(0, slide_distance))
+            self._scale.setEndValue(geometry.topLeft())
+            self._fade.setStartValue(0.0)
+            self._fade.setEndValue(1.0)
+            self.setWindowOpacity(0.0)
 
         self._animation = QParallelAnimationGroup(self)
         self._animation.addAnimation(self._scale)

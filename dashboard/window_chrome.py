@@ -184,10 +184,22 @@ class TitleBar(QWidget):
         self._window.showMinimized()
 
     def animate_restore(self):
-        self._window._begin_acrylic_fallback()
-        self._opacity_animation.setStartValue(0.0)
-        self._opacity_animation.setEndValue(1.0)
-        self._opacity_animation.start()
+        window = self._window
+        window._begin_acrylic_fallback()
+        snapshot = CloseSnapshot(
+            window.grab(), window.geometry(),
+            slide_distance=max(1, round(80 * window._scale)),
+            restoring=True,
+        )
+        self._snapshot = snapshot
+        snapshot.finished.connect(self._finish_restore)
+        snapshot.start()
+
+    def _finish_restore(self):
+        self._snapshot = None
+        if not self._window.isMinimized():
+            self._window.setWindowOpacity(1.0)
+        self._finish_transition()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
