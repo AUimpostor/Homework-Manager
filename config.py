@@ -203,7 +203,7 @@ def normalize_desktop_sidebar_items(items):
     return result
 
 
-DESKTOP_INFO_POSITIONS = ("top_left", "top_right", "top_left", "bottom_right")
+DESKTOP_INFO_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right")
 DESKTOP_INFO_POSITION_LABELS = {
     "top_left": "左上方",
     "top_right": "右上方",
@@ -286,7 +286,7 @@ DEFAULT_CONFIG = {
     "auto_start_desktop": False,
     "desktop_lower_start_sidebar": False,
     "desktop_info_enabled": True,
-    "desktop_info_position": "bottom_left",
+    "desktop_info_position": "top_left",
     "desktop_info_items": desktop_info_items(),
     "desktop_info_order": desktop_info_order(),
     "desktop_power_confirm": True,
@@ -619,7 +619,7 @@ def load_config(config_file):
     config["desktop_info_items"] = desktop_info_items(config.get("desktop_info_items"))
     config["desktop_info_order"] = desktop_info_order(config.get("desktop_info_order"))
     if config.get("desktop_info_position") not in DESKTOP_INFO_POSITIONS:
-        config["desktop_info_position"] = "bottom_left"
+        config["desktop_info_position"] = "top_left"
     config["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
         config.get("desktop_sidebar_items")
     )
