@@ -42,14 +42,16 @@ from appInfo import APP_NAME
 from assignment_schedule import schedule_snapshot
 from config import (
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences,
+    backup_display_name, backup_modified_time, list_backups,
     load_assignment_data, load_config, normalize_desktop_sidebar_items,
     numbered_assignments,
 )
+from dashboard.archives import _read_json_archive
 from dashboard.builtin_pages import registered_page_card_details
 from dashboard.components.packages import builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu
-from dashboard.resources import CONFIG_FILE
+from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.theme import dashboard_colors, theme_stylesheet
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.widgets.painting import _font_glyph_icon
@@ -503,21 +505,27 @@ class Tile(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def prepare_subject(self, entries, width):
+    def prepare_subject(self, entries, width, scale=1., compact=False):
         config = self.desktop.config
+        self.lines.clear()
+        self.subject_scale = scale
+        self.subject_width = math.floor(width / scale)
+        self.padding = 8 if compact else 16
+        inner = self.subject_width - 2 * self.padding
         fonts = (font(22), font(17))
         self.right = config.get("assignment_alignment") == "right"
         self.percent = config["assignment_marker_size_percent"]
-        self.columns = marker_widths(config, fonts, width - 32, len(entries))
-        y = 14
+        self.columns = marker_widths(config, fonts, inner, len(entries))
+        y = 7 if compact else 14
         for number, entry in numbered_assignments(entries):
             face = fonts[bool(entry.get("secondary"))]
             text = assignment_text(entry, config, number)
-            layout = wrapped_assignment_lines(text[1], face, width - 32 - sum(self.columns), self.right)
+            layout = wrapped_assignment_lines(text[1], face, inner - sum(self.columns), self.right)
             self.lines.append((y + QFontMetricsF(face).ascent(), face, text, layout))
             rows, height = layout
-            y += sum(count for _, count in rows) * height + 7
-        self.resize(width, max(88, math.ceil(y + 8)))
+            y += sum(count for _, count in rows) * height + (3 if compact else 7)
+        height = y + 5 if compact else max(88, y + 8)
+        self.resize(width, math.ceil(height * scale))
 
     def paintEvent(self, event):
         desk = self.desktop
@@ -608,13 +616,15 @@ class Tile(QWidget):
             label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
             painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
         elif self.lines:
+            painter.scale(self.subject_scale, self.subject_scale)
+            x = self.subject_width - self.padding if self.right else self.padding
             ink = desk.ink
             if self.custom_color is not None and not self.translucent:
                 ink = QColor("black" if self.custom_color.lightness() > 145 else "white")
             painter.setPen(ink)
             for baseline, face, text, layout in self.lines:
-                draw_assignment_item(painter, self.width() - 16 if self.right else 16,
-                                     baseline, text, face, self.right, self.width() - 32,
+                draw_assignment_item(painter, x, baseline, text, face, self.right,
+                                     self.subject_width - 2 * self.padding,
                                      self.columns, ink, self.percent, layout)
         painter.end()
 
@@ -654,6 +664,8 @@ class Desktop(QWidget):
         self.sections = []
         self.error = ""
         self.stamp = None
+        self.archive_path = None
+        self.archive_time = ""
         self.scroll = QScrollArea(self)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -707,7 +719,9 @@ class Desktop(QWidget):
 
     def _watch_data_files(self):
         watched = set(self.file_watcher.files()) | set(self.file_watcher.directories())
-        for path in (ASSIGNMENTS.parent, ASSIGNMENTS):
+        for path in (ASSIGNMENTS.parent, ASSIGNMENTS, self.archive_path):
+            if path is None:
+                continue
             name = str(path)
             if name not in watched and path.exists():
                 self.file_watcher.addPath(name)
@@ -862,7 +876,8 @@ class Desktop(QWidget):
         self._watch_data_files()
         acrylic_enabled = bool(self.config.get("dashboard_full_acrylic", True))
         try:
-            stamp = ASSIGNMENTS.stat().st_mtime_ns if ASSIGNMENTS.exists() else 0
+            source = self.archive_path or ASSIGNMENTS
+            stamp = (str(source), source.stat().st_mtime_ns) if source.exists() else (str(source), 0)
             changed = stamp != self.stamp or reload_config
             if reload_config or self.stamp is None:
                 config = load_config(CONFIG_FILE)
@@ -875,7 +890,12 @@ class Desktop(QWidget):
                 )
                 self._set_sidebar_items(items)
             if stamp != self.stamp:
-                self.data = load_assignment_data(ASSIGNMENTS) if stamp else []
+                if self.archive_path:
+                    raw = _read_json_archive(source)
+                    self.data = [{subject: items} for subject, items in raw.items()]
+                else:
+                    self.data = load_assignment_data(source) if stamp[1] else []
+                self.archive_time = backup_modified_time(source) if stamp[1] else ""
                 self.stamp = stamp
             now = datetime.now()
             sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
@@ -886,7 +906,8 @@ class Desktop(QWidget):
                 self.timer.start(delay)
             error = ""
         except (ValueError, OSError, TypeError):
-            sections, error, changed = [], "无法读取作业", False
+            self.archive_time = ""
+            sections, error, changed = [], "无法读取作业", True
         dark, color = dashboard_colors(self.config)
         theme_changed = (dark, QColor(color)) != (self.dark, self.accent)
         if theme_changed:
@@ -1147,7 +1168,7 @@ class Desktop(QWidget):
 
     def subject_menu(self, subject, point):
         if self.subject_styles is None:
-            show_windows_notification("无法读取科目磁贴样式，请检查 subject_tiles.json", "桌面")
+            self.assignment_menu(point)
             return
         color, translucent = self.subject_style(subject)
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
@@ -1157,9 +1178,14 @@ class Desktop(QWidget):
         choose = _menu_icon(menu.addAction("颜色"), "\uE790")
         clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C")
         clear.setEnabled(color is not None or not translucent)
+        menu.addSeparator()
+        archives = self._add_archive_menu(menu)
         _space_menu_labels(menu)
         selected = menu.exec_at(point)
         menu.deleteLater()
+        if selected in archives:
+            self._select_archive(archives[selected])
+            return
         if selected == toggle:
             translucent = not translucent
         elif selected == choose:
@@ -1186,6 +1212,41 @@ class Desktop(QWidget):
             return
         self.subject_styles = styles
         self.arrange()
+
+    def _add_archive_menu(self, menu):
+        submenu = AnimatedActionMenu.for_dashboard(menu, 1.0)
+        submenu.setTitle("浏览作业档案")
+        menu.addMenu(submenu)
+        current = submenu.addAction("当前作业")
+        actions = {current: None}
+        if self.archive_path is None:
+            _menu_icon(current, "\uE73E")
+        try:
+            paths = list_backups(APPLICATION_DIR, "assignment")
+            for path in paths:
+                action = submenu.addAction(f"{backup_display_name(path)}  {backup_modified_time(path)}")
+                if path == self.archive_path:
+                    _menu_icon(action, "\uE73E")
+                actions[action] = path
+        except OSError:
+            unavailable = submenu.addAction("无法读取作业档案")
+            unavailable.setEnabled(False)
+        _space_menu_labels(submenu)
+        return actions
+
+    def _select_archive(self, path):
+        self.archive_path = path
+        self.stamp = None
+        self.refresh()
+
+    def assignment_menu(self, point):
+        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        actions = self._add_archive_menu(menu)
+        _space_menu_labels(menu)
+        selected = menu.exec_at(point)
+        menu.deleteLater()
+        if selected in actions:
+            self._select_archive(actions[selected])
 
     def tile_menu(self, point):
         if not self.apps or not self.board:
@@ -1448,6 +1509,73 @@ class Desktop(QWidget):
             button.setGeometry(0, y, width, side)
             button.update()
 
+    def _fit_subjects(self, tiles, available, columns, width, gap):
+        # Measure with the same wrapped lines that the tiles will paint.
+        def layout(count, tile_width, spacing, scale=1., compact=False, *, force=False):
+            header = math.ceil((26 if compact else 36) * scale)
+            gutter = math.ceil((8 if compact else 20) * scale)
+            sizes = []
+            remaining = count * (limit + gutter)
+            for tile, (title, entries, _) in zip(tiles, self.sections):
+                tile.prepare_subject(entries, tile_width, scale, compact)
+                sizes.append(tile.height() + (header if title else 0))
+                remaining -= sizes[-1] + gutter
+                if not force and (sizes[-1] > limit or remaining < 0):
+                    return None
+
+            def pack(order):
+                heights = [0] * count
+                positions = [None] * len(tiles)
+                for index in order:
+                    column = heights.index(min(heights))
+                    positions[index] = (column, heights[column])
+                    heights[column] += sizes[index] + gutter
+                return max(heights) - gutter, positions
+
+            indices = range(len(tiles))
+            height, positions = pack(indices)
+            if height > limit and count > 1:
+                balanced = pack(sorted(indices, key=sizes.__getitem__, reverse=True))
+                if balanced[0] < height:
+                    height, positions = balanced
+            if height <= limit or force:
+                return height, positions, header, scale, count, tile_width, spacing
+            return None
+
+        limit = max(1, self.height() - 44)
+        original = layout(columns, width, gap)
+        if original:
+            return original
+
+        # Keep the largest scale that fits, reflowing long lines as the font shrinks.
+        def try_scale(scale):
+            spacing = math.ceil(16 * scale)
+            maximum = min(len(tiles), max(1, int((available + spacing) / (180 * scale + spacing))))
+            for count in sorted(range(1, maximum + 1), key=lambda n: abs(n - columns)):
+                tile_width = (available + spacing) // count - spacing
+                result = layout(count, tile_width, spacing, scale, True)
+                if result:
+                    return result
+            return None
+
+        result = try_scale(1.)
+        if result:
+            return result
+        low, high = 0., 1.
+        # Below one pixel per row the physical display is the limiting factor.
+        while high - low > 1 / 64 or (not low and high > 1 / 4096):
+            scale = (low + high) / 2
+            candidate = try_scale(scale)
+            if candidate:
+                low = scale
+                result = candidate
+            else:
+                high = scale
+        # A failed trial also changes the prepared lines, so rebuild the winning layout.
+        if result:
+            return layout(*result[4:], low, True)
+        return layout(1, available, 0, high, True, force=True)
+
     def arrange(self):
         self.place_sidebar()
         left = self.buttons[0].height()
@@ -1467,14 +1595,26 @@ class Desktop(QWidget):
         canvas = QWidget()
         self.group_rects = []
         self.group_headers = {}
-        heights = [0] * columns
+        height = 0 if self.apps else 48
         groups = [(title, items) for title, items, _ in self.sections]
         if self.apps:
             self.grid_left = margin
             groups = [(g["name"], group_tiles(g)) for g in self.board["groups"]] if self.board else []
             canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             canvas.customContextMenuRequested.connect(lambda point: self.tile_menu(canvas.mapTo(self, point)))
+        else:
+            canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            canvas.customContextMenuRequested.connect(
+                lambda point: self.assignment_menu(canvas.mapToGlobal(point))
+            )
+            if groups:
+                tiles = [Tile(canvas, self, title) for title, _ in groups]
+                height, positions, header_height, scale, columns, group_width, gap = self._fit_subjects(
+                    tiles, available, columns, group_width, gap
+                )
+                margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
         if not groups:
+            height = 48
             message = "无法读取磁贴布局，请检查 tiles.json" if self.apps else self.error or "当前没有作业"
             empty = QLabel(message, canvas)
             empty.setFont(font(20))
@@ -1482,25 +1622,26 @@ class Desktop(QWidget):
             empty.setAlignment(ALIGN.AlignCenter)
             empty.setGeometry(0, 0, max(1, self.width() - 2 * left), 48)
         for group, (title, items) in enumerate(groups):
-            column = heights.index(min(heights))
-            x = margin + column * (group_width + gap)
-            y = heights[column]
             if self.apps:
                 gx, gy, gw, gh = self.group_boxes[group]
                 x, y = margin + gx * CELL, gy * CELL
                 group_width = gw * CELL - 4
                 group_bottom = y + gh * CELL
+            else:
+                column, y = positions[group]
+                x = margin + column * (group_width + gap)
             if title or self.apps:
                 header = GroupHeader(canvas, self, group) if self.apps else QLabel(canvas)
                 if self.apps:
                     self.group_headers[group] = header
                 header.setTextFormat(Qt.TextFormat.PlainText)
-                header.setFont(font(16))
+                header.setFont(font(16 if self.apps else max(1, round(16 * scale))))
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
                 header.setToolTip(f"{title}  拖动移动分组，单击重命名" if self.apps else title)
                 header.setStyleSheet(f"color: {self.ink.name()}")
-                header.setGeometry(x, y + (CELL - 24 if self.apps else 0), group_width, 24)
-                y += CELL if self.apps else 36
+                header.setGeometry(x, y + (CELL - 24 if self.apps else 0), group_width,
+                                   24 if self.apps else math.ceil(24 * scale))
+                y += CELL if self.apps else header_height
             if self.apps:
                 positions = layout_group(self.board["groups"][group], group_width)
                 for index, (dx, dy, w, h) in enumerate(pack_tiles(items, group_width, positions)):
@@ -1526,28 +1667,32 @@ class Desktop(QWidget):
                     x, group_bottom - 4, group_width - 8, 4)
                 GroupHeader(canvas, self, group, "both").setGeometry(
                     x + group_width - 8, group_bottom - 12, 12, 12)
-                y = max(group_bottom, heights[column] - 20)
+                height = max(group_bottom, height)
             else:
-                tile = Tile(canvas, self, title)
+                tile = tiles[group]
                 subject = self.sections[group][2]
                 tile.custom_color, tile.translucent = self.subject_style(subject)
                 tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 tile.customContextMenuRequested.connect(
                     lambda point, key=subject, widget=tile: self.subject_menu(key, widget.mapToGlobal(point))
                 )
-                tile.prepare_subject(items, group_width)
                 tile.move(x, y)
-                y += tile.height()
-            heights[column] = y + 20
-        height = max(heights) - 20 if groups else 48
         top = max(36, (self.height() - height) // 2 - (self.height() // 21 if groups else 0))
         if self.apps and groups:
             top = 36
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
+        if not self.apps:
+            title = backup_display_name(self.archive_path) if self.archive_path else "当前作业"
+            timestamp = self.archive_time or "时间未知"
+            label = QLabel(f"{title}  {timestamp}", canvas)
+            label.setFont(font(14))
+            label.setStyleSheet(f"color: {self.ink.name()}")
+            label.setGeometry(16, 8, max(1, width - 32), 24)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         for rect, _ in self.group_rects:
             rect.translate(0, top)
-        canvas.resize(width, max(self.height(), height + top + (220 if self.apps else 36)))
+        canvas.resize(width, max(self.height(), height + top + (220 if self.apps else 8)))
         self.grid_preview = GridPreview(canvas, self)
         bar = self.scroll.verticalScrollBar()
         position = bar.value()

@@ -152,10 +152,14 @@ class AnimatedActionMenu(MarkdownMenu):
             }}
             QMenu#settingsCancelMenu::item {{
                 background: transparent;
-                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+                padding: {max(6, round(8 * scale))}px {max(33, round(44 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
             }}
             QMenu#settingsCancelMenu::icon {{
                 left: {max(14, round(20 * scale))}px;
+            }}
+            QMenu#settingsCancelMenu::right-arrow {{
+                image: none;
+                width: 0px;
             }}
             QMenu#settingsCancelMenu::item:selected {{
                 background: #d8d8d8;
@@ -169,6 +173,21 @@ class AnimatedActionMenu(MarkdownMenu):
         super().__init__(parent)
         self._popup_animation = PopupExpansion(self)
         self._anchor_y = None
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        arrow_font = QFont("Segoe MDL2 Assets")
+        arrow_font.setPixelSize(max(9, round(self.font().pixelSize() * 0.85)))
+        painter.setFont(arrow_font)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        for action in self.actions():
+            if action.menu() and action.isVisible():
+                rect = self.actionGeometry(action)
+                painter.drawText(rect.adjusted(0, 0, -self.font().pixelSize(), 0),
+                                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                                 "\uE76C")
+        painter.end()
 
     def popup_above(self, anchor, align_left=False, gap=4):
         self.adjustSize()

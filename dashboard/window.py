@@ -581,9 +581,9 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         populate_dashboard_action_menu(menu, [
             {"label": "\u00a0\u00a0关闭窗口", "icon": "\uE8BB",
              "callback": self.close},
-            {"label": "\u00a0\u00a0退出", "icon": "\uE7E8",
+            {"label": "\u00a0\u00a0退出程序", "icon": "\uE7E8",
              "callback": lambda: request_main_action("exit")},
-            {"label": "\u00a0\u00a0重启", "icon": "\uE777",
+            {"label": "\u00a0\u00a0重启程序", "icon": "\uE777",
              "callback": lambda: request_main_action("restart")},
         ], self._scale)
         self._popup_action_menu(menu, self.home_exit_button)

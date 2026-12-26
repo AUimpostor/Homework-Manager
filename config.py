@@ -114,7 +114,7 @@ DESKTOP_EXIT_ACTIONS = {
     "exit": f"退出 {APP_NAME}",
     "restart": f"重启 {APP_NAME}",
     "shutdown": "关机",
-    "reboot": "重启",
+    "reboot": "重启计算机",
 }
 
 
