@@ -1160,6 +1160,7 @@ class DashboardSettingsPage(DashboardPage):
 
         self._edit_menu_choices(
             "选择哪些选项显示在托盘菜单上",
+            "可启用或禁用选项，并拖动排序",
             action_labels, order, visible, commit,
         )
 
