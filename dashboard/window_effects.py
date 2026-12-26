@@ -185,9 +185,11 @@ def _page_curve(x1, y1, x2, y2):
 
 
 class PageRevealOverlay(QWidget):
-    FADE_IN_MS = 180
-    SLIDE_IN = QEasingCurve(QEasingCurve.Type.OutCubic)
-    FADE_IN = QEasingCurve(QEasingCurve.Type.OutCubic)
+    FADE_IN_MS = 200
+    # 根据 60 FPS 录屏中的侧栏边缘和亮度分别拟合
+    SCALE_IN = _page_curve(0.06, 0.92, 0.34, 0.92)
+    FADE_IN = _page_curve(0.04, 0.90, 0.52, 0.91)
+    SCALE_OUT = QEasingCurve(QEasingCurve.Type.OutCubic)
     FADE_OUT = _page_curve(0.3, 0, 0.7, 1)
 
     def __init__(self, parent=None, *, background=Qt.GlobalColor.white):
@@ -238,7 +240,11 @@ class PageRevealOverlay(QWidget):
         self._snapshot = snapshot
         self._fade_only = fade_only
         self._loading = loading
-        self.animation.setDuration(self.FADE_IN_MS)
+        # 返回时交换两页的缩放端点，仍按原来的缓出曲线播放
+        self._in_start, self._out_end = (0.95, 1.02) if entering else (1.02, 0.95)
+        # 骨架页淡入后立即构建内容，不等待完整的缩放尾段
+        duration = 500 if entering else 450
+        self.animation.setDuration(self.FADE_IN_MS if loading or fade_only else duration)
         self.show()
         self.raise_()
         self.animation.start()
@@ -263,6 +269,12 @@ class PageRevealOverlay(QWidget):
         self._backdrop = QPixmap()
         self._snapshot = QPixmap()
 
+    def _scale_about_center(self, painter, scale):
+        center = QRectF(self.rect()).center()
+        painter.translate(center)
+        painter.scale(scale, scale)
+        painter.translate(-center)
+
     def paintEvent(self, event):
         if self._snapshot.isNull():
             return
@@ -276,13 +288,15 @@ class PageRevealOverlay(QWidget):
             painter.drawPixmap(0, 0, self._backdrop)
         elif elapsed < 80:
             painter.save()
+            progress = self.SCALE_OUT.valueForProgress(elapsed / 100)
+            self._scale_about_center(painter, 1 + (self._out_end - 1) * progress)
             painter.setOpacity(1 - self.FADE_OUT.valueForProgress(elapsed / 80))
             painter.drawPixmap(0, 0, self._backdrop)
             self._draw_press_layers(painter, elapsed)
             painter.restore()
         if not self._fade_only:
-            progress = self.SLIDE_IN.valueForProgress(elapsed / self.animation.duration())
-            painter.translate(0, self.height() * 0.04 * (1 - progress))
+            progress = self.SCALE_IN.valueForProgress(elapsed / self.animation.duration())
+            self._scale_about_center(painter, 1 + (self._in_start - 1) * (1 - progress))
         painter.setOpacity(self.FADE_IN.valueForProgress(min(1, elapsed / self.FADE_IN_MS)))
         painter.drawPixmap(0, 0, self._snapshot)
         painter.end()

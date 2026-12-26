@@ -1064,11 +1064,12 @@ class Desktop(QWidget):
                 self.board = None
         self.arrange()
         self.scroll.verticalScrollBar().setValue(0)
-        tween(self, "_page", 0, 1, 150, self.page_frame)
+        tween(self, "_page", 0, 1, 180, self.page_frame,
+              easing=QEasingCurve.Type.OutCubic)
 
     def page_frame(self, value):
         self.fade.setOpacity(value)
-        self.scroll.move(self.scroll.x(), round(14 * (1 - value)))
+        self.scroll.move(self.scroll.x(), round(self.scroll.height() * 0.04 * (1 - value)))
 
     def open_dashboard(self):
         if self.expanded:
