@@ -15,7 +15,10 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import runpy
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -91,9 +94,10 @@ class BuiltinTests(unittest.TestCase):
 
     def test_embedded_packages_match_source(self):
         root = packages._BUILTIN_ROOT
-        documents = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8-sig")
-                     for key in packages.builtin_registry() for path in (root / key).rglob("*.json")}
-        documents["registry.json"] = (root / "registry.json").read_text(encoding="utf-8-sig")
+        from build import embed_builtin_components
+        with tempfile.TemporaryDirectory() as directory:
+            embed_builtin_components(Path(directory))
+            documents = runpy.run_path(str(Path(directory) / "_hwm_builtin_components.py"))["DOCUMENTS"]
         source = packages.builtin_packages()
         with patch.object(packages.sys, "frozen", True, create=True), patch.dict(
             "sys.modules", {"_hwm_builtin_components": SimpleNamespace(DOCUMENTS=documents)}

@@ -103,10 +103,6 @@ class DashboardPackagePageMixin:
             entry["data"] = copy.deepcopy(records)
             self._component_lists.append(entry)
         schema["draggable"] = bool(schema.pop("reorder", False))
-        icon = schema.get("icon")
-        if isinstance(icon, dict) and "glyph_field" in icon:
-            field = icon["glyph_field"]
-            schema["icon"] = lambda record: str(record.get(field, ""))[:32]
         select_action = schema.pop("on_select", None)
         reorder_action = schema.pop("on_reorder", None)
         if select_action is not None:

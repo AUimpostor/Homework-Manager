@@ -18,9 +18,9 @@
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QFont, QIcon, QIconEngine, QImage, QPainter, QPainterPath, QPalette, QPixmap,
+    QColor, QFont, QIcon, QIconEngine, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPixmap,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QLabel, QStyleOption
@@ -84,9 +84,12 @@ def _icon_source(spec):
         spec = str(spec)
     if not isinstance(spec, str) or not spec:
         return None
-    if spec.lstrip().startswith("<svg"):
+    if spec.lstrip().startswith("<") and "<svg" in spec.lower():
         return "svg", spec
     suffix = Path(spec).suffix.lower()
+    if suffix in (".svg", ".ico") and spec.find(":") > 1:
+        from dashboard.components.packages import builtin_icon
+        return _icon_source(builtin_icon(spec))
     if suffix == ".svg":
         return "svg", spec
     if suffix == ".ico":
@@ -96,7 +99,7 @@ def _icon_source(spec):
 
 @lru_cache(maxsize=256)
 def _svg_pixmap(source, stamp, pixels, color):
-    if source.lstrip().startswith("<svg"):
+    if source.lstrip().startswith("<"):
         data = source.encode("utf-8")
     else:
         try:
@@ -134,26 +137,29 @@ def _paint_svg(painter, rect, source, color):
     if ratio <= 0:
         ratio = 1.0
     pixels = max(1, round(side * ratio))
-    stamp = None if source.lstrip().startswith("<svg") else file_stamp(source)
+    stamp = None if source.lstrip().startswith("<") else file_stamp(source)
     color_name = None if color is None else QColor(color).name(QColor.NameFormat.HexArgb)
     pixmap = _svg_pixmap(source, stamp, pixels, color_name)
     if pixmap is None:
         return
-    pixmap.setDevicePixelRatio(ratio)
-    size = pixmap.deviceIndependentSize()
-    painter.drawPixmap(
-        QPointF(rect.center().x() - size.width() / 2, rect.center().y() - size.height() / 2),
-        pixmap,
-    )
+    painter.drawPixmap(rect, pixmap, QRectF(pixmap.rect()))
 
 
 @lru_cache(maxsize=64)
 def _ico_icon(source, stamp):
     if isinstance(source, bytes):
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(source, "ICO"):
-            return QIcon()
-        return QIcon(pixmap)
+        buffer = QBuffer()
+        buffer.setData(source)
+        buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        reader = QImageReader(buffer, b"ico")
+        icon = QIcon()
+        for index in range(max(1, reader.imageCount())):
+            if index and not reader.jumpToImage(index):
+                continue
+            image = reader.read()
+            if not image.isNull():
+                icon.addPixmap(QPixmap.fromImage(image))
+        return icon
     return QIcon(source)
 
 
@@ -162,12 +168,17 @@ def _paint_ico(painter, rect, source):
     icon = _ico_icon(source, stamp)
     if icon.isNull():
         return
-    rect = QRectF(rect)
-    side = min(rect.width(), rect.height())
-    if side <= 0:
+    pixels = max(1, round(rect.width() * painter.device().devicePixelRatioF()))
+    pixmap = icon.pixmap(QSize(pixels, pixels))
+    if pixmap.isNull():
         return
-    target = QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side)
-    icon.paint(painter, target.toRect(), Qt.AlignmentFlag.AlignCenter)
+    scale = rect.width() / max(pixmap.width(), pixmap.height())
+    target = QRectF(0, 0, pixmap.width() * scale, pixmap.height() * scale)
+    target.moveCenter(rect.center())
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+    painter.restore()
 
 
 def paint_icon(painter, rect, spec, color, glyph_pixels=None):
@@ -178,10 +189,18 @@ def paint_icon(painter, rect, spec, color, glyph_pixels=None):
     kind, value = resolved
     if kind == "glyph":
         _paint_glyph(painter, rect, value, color, 16 if glyph_pixels is None else glyph_pixels)
-    elif kind == "svg":
-        _paint_svg(painter, rect, value, color)
+        return
+    side = min(rect.width(), rect.height())
+    if glyph_pixels is not None:
+        side = min(side, glyph_pixels)
+    if side <= 0:
+        return
+    target = QRectF(0, 0, side, side)
+    target.moveCenter(QRectF(rect).center())
+    if kind == "svg":
+        _paint_svg(painter, target, value, color)
     else:
-        _paint_ico(painter, rect, value)
+        _paint_ico(painter, target, value)
 
 
 class IconLabel(QLabel):

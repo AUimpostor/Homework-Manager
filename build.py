@@ -67,8 +67,13 @@ def embed_builtin_components(module_directory: Path) -> None:
     for key in json.loads(paths[0].read_text(encoding="utf-8-sig")):
         package = root / key
         paths.extend([package / "pack.json", *sorted((package / "components").rglob("*.json"))])
+        paths.extend(path for path in sorted((package / "assets/icon").glob("*"))
+                     if path.is_file() and path.suffix.lower() in (".svg", ".ico"))
     documents = {}
     for path in paths:
+        if path.suffix.lower() in (".svg", ".ico"):
+            documents[path.relative_to(root).as_posix()] = path.read_bytes()
+            continue
         source = path.read_text(encoding="utf-8-sig")
         json.loads(source)
         documents[path.relative_to(root).as_posix()] = source
@@ -240,7 +245,6 @@ def build_project(options: argparse.Namespace) -> None:
         "--icon", str(PROJECT_DIR / "icon.ico"),
         "--add-data", f"{PROJECT_DIR / 'icon.ico'}{separator}.",
         "--add-data", f"{PROJECT_DIR / 'icon.svg'}{separator}.",
-        "--add-data", f"{PROJECT_DIR / 'icon-line.svg'}{separator}.",
         "--add-data", f"{tk_runtime_dir / '_tcl_data'}{separator}_tcl_data",
         "--add-data", f"{tk_runtime_dir / '_tk_data'}{separator}_tk_data",
         "--add-data", f"{license_dir}{separator}distribution-licenses",

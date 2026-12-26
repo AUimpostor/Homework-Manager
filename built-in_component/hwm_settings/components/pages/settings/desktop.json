@@ -53,8 +53,8 @@
         },
         "icon": {
           "field": "enabled",
-          "enabled": "\uE73E",
-          "disabled": "\uE711"
+          "enabled": "E73E",
+          "disabled": "E711"
         },
         "reorder_callback": {
           "$binding": "reorder_info_items"
@@ -97,7 +97,7 @@
             "empty_text": "暂无操作或项目",
             "add_entry": true,
             "add_title": "添加操作或项目",
-            "add_icon": "\uE710",
+            "add_icon": "E710",
             "add_callback": {
               "$binding": "add_sidebar_item"
             },

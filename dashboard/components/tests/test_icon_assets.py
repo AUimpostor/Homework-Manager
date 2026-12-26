@@ -32,13 +32,13 @@ def package_files():
     manifest = {
         "id": "demo",
         "name": "Demo",
-        "icon": {"file": "assets/icon.svg"},
+        "icon": "icon.svg",
         "permissions": ["worker"],
     }
     return {
         "pack.json": json.dumps(manifest),
-        "assets/icon.svg": SVG,
-        "assets/icon.ico": ICO,
+        "assets/icon/icon.svg": SVG,
+        "assets/icon/icon.ico": ICO,
         "components/data.json": json.dumps({"cards": [{"id": "a", "name": "A"}]}),
         "components/pages/main.json": json.dumps({
             "title": "Main",
@@ -48,8 +48,8 @@ def package_files():
                 "schema": {
                     "key": "id",
                     "item": {"title": "name"},
-                    "icon": {"file": "assets/icon.ico"},
-                    "add_icon": {"file": "assets/icon.svg"},
+                    "icon": "icon.ico",
+                    "add_icon": "icon.svg",
                 },
             }],
         }),
@@ -111,12 +111,34 @@ class IconAssetTests(unittest.TestCase):
         self.write_zip(package_files())
         self.assert_resolved(self.discover())
 
+    def test_shared_icons_and_dynamic_records(self):
+        files = package_files()
+        files["pack.json"] = json.dumps({"id": "demo", "name": "Demo", "icon": "shared:other.ico"})
+        page = json.loads(files["components/pages/main.json"])
+        schema = page["entries"][0]["schema"]
+        schema.update(icon={"glyph_field": "icon"}, add_icon="hwm:icon-line.svg")
+        files["components/pages/main.json"] = json.dumps(page)
+        self.write_folder(files)
+        self.write_zip({"pack.json": json.dumps({"id": "shared", "name": "Shared"}),
+                        "assets/icon/other.ico": ICO}, name="zipped")
+        demo, shared = discover_components(self.directory)
+        self.assertFalse(demo.error or shared.error, (demo.error, shared.error))
+        self.assertEqual(demo.icon, {"ico": ICO})
+        schema = demo.pages[0]["entries"][0]["schema"]
+        self.assertIn("svg", schema["add_icon"])
+        icon = schema["icon"]
+        self.assertEqual(icon({"icon": "e713"}), "\uE713")
+        self.assertEqual(icon({"icon": "icon.svg"}), {"svg": SVG})
+        self.assertEqual(icon({"icon": "shared:other.ico"}), demo.icon)
+        for value in ("missing:icon.svg", "absent.ico", "../icon.svg", "\uE713"):
+            self.assertEqual(icon({"icon": value}), "\uE9CE")
+
     def test_rejects_unsafe_icon_assets(self):
         cases = [
-            {"assets/icon.svg": SVG.replace("<rect", "<script>x</script><rect")},
-            {"assets/icon.svg": SVG.replace("<rect", '<rect onclick="x"')},
-            {"assets/icon.ico": b"not an icon"},
-            {"assets/icon.svg": "<svg>" + "a" * (256 * 1024 + 1) + "</svg>"},
+            {"assets/icon/icon.svg": SVG.replace("<rect", "<script>x</script><rect")},
+            {"assets/icon/icon.svg": SVG.replace("<rect", '<rect onclick="x"')},
+            {"assets/icon/icon.ico": b"not an icon"},
+            {"assets/icon/icon.svg": "<svg>" + "a" * (256 * 1024 + 1) + "</svg>"},
         ]
         for index, override in enumerate(cases):
             self.fresh_directory(f"unsafe{index}")
@@ -127,13 +149,13 @@ class IconAssetTests(unittest.TestCase):
             self.assertTrue(package.error, f"case {index} should fail")
 
     def test_rejects_invalid_icon_paths(self):
-        paths = ["../icon.svg", "components/icon.svg", "assets/missing.svg", "assets/icon.png"]
+        paths = ["\uE713", {"glyph": "E713"}, {"file": "assets/icon/icon.svg"}, "hwm:../icon.svg", "icon.png", "../icon.svg", "components/icon.svg", "assets/missing.svg", "assets/icon/icon.png"]
         for index, icon_path in enumerate(paths):
             self.fresh_directory(f"paths{index}")
             files = package_files()
-            files["assets/icon.png"] = "png"
+            files["assets/icon/icon.png"] = "png"
             manifest = json.loads(files["pack.json"])
-            manifest["icon"] = {"file": icon_path}
+            manifest["icon"] = icon_path
             files["pack.json"] = json.dumps(manifest)
             self.write_folder(files)
             package = self.discover()

@@ -48,5 +48,6 @@ def file_stamp(path):
 
 def dashboard_icon_spec():
     """返回桌面和设置列表中仪表盘入口的图标来源"""
-    path = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT)) / "icon-line.svg"
-    return str(path) if path.is_file() else "\ue713"
+    from dashboard.components.packages import builtin_icon
+
+    return builtin_icon("hwm:icon-line.svg", "\ue713")

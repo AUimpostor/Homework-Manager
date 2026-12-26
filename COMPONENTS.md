@@ -21,6 +21,7 @@ components/
   home_cards/0.json          仪表盘首页入口
 scripts/worker.py            脚本
 assets/example.txt           附加资源
+assets/icon/example_icon.svg 组件图标
 ```
 
 - 打包时直接压缩包根目录中的内容，避免多套一层文件夹。同一 ID 只保留一份，ZIP 和开发文件夹并存会使两者都报重复错误
@@ -30,7 +31,19 @@ assets/example.txt           附加资源
 
 `pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
 
-`pack.json` 的 `icon` 和卡片列表的 `schema.icon`、`schema.add_icon` 等图标字段可填一个图标字符，也可填 `{"glyph":"字符"}`，或填 `{"file":"assets/icon.svg"}`、`{"file":"assets/icon.ico"}` 引用组件包内 `assets/` 目录下的图标文件。图标文件只支持静态 SVG 与 ICO，SVG 不超过 256 KiB，ICO 不超过 1 MiB。SVG 图标须为 UTF-8 文本，不能包含脚本、事件属性、外部链接、`url(`、`<style>`、`<use>`、`<image>`、`<foreignObject>`、`<iframe>`、`<object>`、`<embed>` 等标签，在界面中按当前主题颜色统一着色；ICO 图标保留原始颜色。
+组件清单的 `icon`、卡片列表的 `schema.icon` 和 `schema.add_icon` 使用以下三种字符串：
+
+| 写法 | 含义 |
+| --- | --- |
+| `"E713"` | Segoe MDL2 Assets 的四位十六进制编码，接受 E000 至 F8FF，大小写均可 |
+| `"example_icon.svg"` | 当前组件的 `assets/icon/example_icon.svg` |
+| `"hwm:icon-line.svg"` | ID 为 `hwm` 的组件的 `assets/icon/icon-line.svg` |
+
+SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录或目录穿越。ZIP 包和文件夹组件均按清单 ID 查找，组件无需启用即可提供图标。目标组件或文件缺失时显示占位图标。迁移时把文件移入 `assets/icon/`，将 `{"file":"assets/example_icon.svg"}` 改为 `"example_icon.svg"`，将原始字形字符、`"\uE713"` 或 `{"glyph":"\uE713"}` 改为 `"E713"`。旧写法会导致组件校验失败。
+
+图标文件只支持静态 SVG 与 ICO，SVG 不超过 256 KiB，ICO 不超过 1 MiB。SVG 图标须为 UTF-8 文本，不能包含脚本、事件属性、外部链接、`url(`、`<style>`、`<use>`、`<image>`、`<foreignObject>`、`<iframe>`、`<object>`、`<embed>` 等标签，在界面中按当前主题颜色统一着色；ICO 图标保留原始颜色。
+
+图标按控件尺寸居中并保持宽高比。SVG 的画布空白也占用图标区域，绘制内容周围留白过多会使图标看起来偏小。ICO 可以包含多个分辨率，界面会选择适合显示尺寸的图像。
 
 ## 页面、浮窗和首页卡片
 
@@ -38,7 +51,7 @@ assets/example.txt           附加资源
 
 - `open_page` 可打开本组件页面、其他已启用组件的页面或内置页面，例如 `hwm:app/about`
 - `open_popup` 只能打开本组件浮窗，例如 `components_example:example/help` 对应 [popups/example/help.json](components/components_example/components/popups/example/help.json)。使用 `action: "close_popup"` 返回上一级或关闭浮窗
-- [首页卡片](components/components_example/components/home_cards/0.json)的 `page` 必须指向本组件页面，同一页面只能绑定一张首页卡片。省略 `title` 或 `description` 时沿用页面对应字段
+- [首页卡片](components/components_example/components/home_cards/0.json)的 `page` 必须指向本组件页面，同一页面只能绑定一张首页卡片。省略 `title` 或 `description` 时沿用页面对应字段。首页卡片使用组件清单中的 `icon`
 
 每个 `entries` 或 `children` 数组最多 64 项。外部组件可使用以下条目
 
@@ -157,13 +170,13 @@ assets/example.txt           附加资源
 
 ## 卡片列表
 
-卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 可设为图标字符或上述图标对象，也可设为 `{"field":"enabled","enabled":"启用图标","disabled":"禁用图标"}`，字段值为 `false` 时使用禁用图标，`enabled` 和 `disabled` 同样支持图标对象。`schema.add_icon` 设置添加入口的图标，支持相同格式。
+卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 和 `schema.add_icon` 也可按条件选择图标，例如 `{"field":"enabled","enabled":"example_icon.svg","disabled":"E711"}`，字段值为 `false` 时使用 `disabled`，两个分支均使用上述字符串语法。
 
 绑定数据键后，可用 `schema.reorder: true` 启用拖动排序并自动保存。`schema.expandable.actions` 提供卡片展开后的按钮，支持普通按钮的 `open_page`、`open_popup`、`run`、`save_data` 和 `close_popup`，也支持 `{"label":"切换状态","action":"toggle_field","field":"enabled"}` 和 `{"label":"删除","action":"delete_record"}`，这两个数据动作会立即保存。`toggle_field` 操作的字段必须是布尔值。`schema.add_entry: true` 显示添加入口，`add_title` 设置标题，`add_action` 指定普通按钮动作，例如打开组件浮窗。外部运行动作仍需声明对应权限。完整示例见 `components/components_example/components/pages/cards.json`。
 
 浮窗按钮可以使用 `action: "add_record"` 在 `data_key` 指定的列表首位插入记录。`record` 将卡片字段映射到 `{"data":"数据键"}`（优先读取当前浮窗控件值）、`{"value":"固定值"}` 或 `{"uuid":true}`（生成唯一标识）。添加时会校验列表和字段，保存成功后刷新列表并关闭浮窗，列表最多 64 条。完整示例见 `components/components_example/components/popups/add_card.json`。
 
-卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取。`selection: "first"` 默认选择第一条记录。
+卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取，记录值使用相同的三种图标字符串，缺失或无效时显示占位图标。`selection: "first"` 默认选择第一条记录。
 
 `schema.on_select` 和 `schema.on_reorder` 可声明与普通按钮相同的动作，分别在选择变化和排序保存成功后调用；排序回调须同时启用 `reorder`。卡片按钮和这些回调的 `run.args` 除普通参数外，支持 `{"record":"字段名"}`、`{"event":"index"}` 和 `{"event":"order"}`，分别传入当前记录字段、索引和排序后的原索引数组（JSON 文本）。排序事件没有当前记录，选择和卡片按钮没有排序数组。参数作为独立参数传递，运行动作继续执行原有权限检查。worker 使用 `save_data` 写入后，已打开的组件列表会刷新，正在编辑的输入框保持当前内容。动态按钮示例见 `components/components_example/components/pages/cards.json`。
 

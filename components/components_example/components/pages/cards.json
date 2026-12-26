@@ -15,7 +15,7 @@
           "title": "name",
           "subtitle": "description"
         },
-        "icon": {"field": "enabled", "enabled": {"file": "assets/example_icon.svg"}, "disabled": "\uE711"},
+        "icon": {"field": "enabled", "enabled": "example_icon.svg", "disabled": "E711"},
         "empty_text": "暂无示例卡片",
         "add_entry": true,
         "add_title": "添加卡片",

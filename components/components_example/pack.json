@@ -6,7 +6,7 @@
   "version": "2.1.0",
   "website": "https://github.com/AUimpostor/Homework-Manager",
   "author": "AUimpostor",
-  "icon": "\uE74C",
+  "icon": "E74C",
   "tray_items": [
     {
       "id": "open_project",

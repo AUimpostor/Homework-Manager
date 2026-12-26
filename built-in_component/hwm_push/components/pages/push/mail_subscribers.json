@@ -17,14 +17,14 @@
         "key": "email",
         "add_entry": true,
         "add_title": "添加账户",
-        "add_icon": "\ue710",
+        "add_icon": "E710",
         "add_callback": {
           "$binding": "add_subscriber"
         },
         "icon": {
           "field": "enabled",
-          "enabled": "\ue715",
-          "disabled": "\uea39"
+          "enabled": "E715",
+          "disabled": "EA39"
         },
         "reorder_callback": {
           "$binding": "reorder_subscribers"

@@ -686,11 +686,9 @@ class Tile(QWidget):
                 if not active:
                     painter.setOpacity(.4)
             box = QRect(0, 0, self.height(), self.height())
-            resolved = _icon_source(self.glyph)
-            if resolved and resolved[0] != "glyph":
-                side = min(self.height(), 20)
-                box = QRect((self.height() - side) // 2, (self.height() - side) // 2, side, side)
-            paint_icon(painter, box, self.glyph, painter.pen().color(), 16)
+            icon_source = _icon_source(self.glyph)
+            icon_size = 20 if icon_source and icon_source[0] in ("svg", "ico") else 16
+            paint_icon(painter, box, self.glyph, painter.pen().color(), icon_size)
             face = font(15)
             face.setBold(self is desk.buttons[0])
             painter.setFont(face)

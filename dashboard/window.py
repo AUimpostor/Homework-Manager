@@ -185,7 +185,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         self._closing = False
         self._close_overlay = None
         self._popup_layer = None
-        self._cards = {}
+        self._cards = []
         self._page_history = []
         self._lazy_build_pending = False
         self._home_initialized = False
@@ -255,11 +255,10 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         )
 
     def _populate_home_cards(self):
-        for feature in self._home_features:
-            title, description, glyph, component = feature
+        for title, description, glyph, component in self._home_features:
             card = FeatureCard(title, description, glyph)
             card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
-            self._cards[feature] = card
+            self._cards.append(card)
             self._flow.addWidget(card)
 
     def _register_builtin_pages(self):
@@ -610,7 +609,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
         self._flow.setSpacing(max(4, round(14 * scale)))
         self._flow.invalidate()
-        for card in self._cards.values():
+        for card in self._cards:
             card.apply_scale(scale)
 
         exit_icon_size = max(16, round(18 * scale))

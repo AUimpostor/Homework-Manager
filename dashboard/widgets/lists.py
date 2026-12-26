@@ -809,7 +809,7 @@ class DashboardSchemaList(QWidget):
             base.setObjectName("dashboardSchemaListIcon")
             base.icon_pixels = size * 0.55
             base.setGeometry(0, 0, size, size)
-            overlay_label = IconLabel(str(overlay), icon_host)
+            overlay_label = IconLabel(overlay, icon_host)
             overlay_label.setObjectName("dashboardSchemaListIconOverlay")
             overlay_label.icon_pixels = size * 0.32
             overlay_offset = size // 2
