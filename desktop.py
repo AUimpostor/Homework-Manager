@@ -55,12 +55,12 @@ from dashboard.builtin_pages import registered_page_card_details
 from dashboard.components.packages import builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu, PopupHost
-from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
 from dashboard.widgets.inputs import SettingsLineEdit
 from dashboard.window_effects import InputGuard
-from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     CELL, SIZES, TILES_FILE, grid_columns, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
@@ -148,8 +148,8 @@ def _opacity_menu(menu, current):
     return actions
 
 
-def _menu_icon(action, glyph):
-    action.setIcon(_font_glyph_icon(glyph, "#25252a", 16))
+def _menu_icon(action, icon):
+    action.setIcon(make_icon(icon, "#25252a", 16))
     return action
 
 
@@ -685,8 +685,12 @@ class Tile(QWidget):
             if self.selected:
                 if not active:
                     painter.setOpacity(.4)
-            painter.setFont(font(16, "Segoe MDL2 Assets"))
-            painter.drawText(QRect(0, 0, self.height(), self.height()), ALIGN.AlignCenter, self.glyph)
+            box = QRect(0, 0, self.height(), self.height())
+            resolved = _icon_source(self.glyph)
+            if resolved and resolved[0] != "glyph":
+                side = min(self.height(), 20)
+                box = QRect((self.height() - side) // 2, (self.height() - side) // 2, side, side)
+            paint_icon(painter, box, self.glyph, painter.pen().color(), 16)
             face = font(15)
             face.setBold(self is desk.buttons[0])
             painter.setFont(face)
@@ -761,8 +765,16 @@ class Tile(QWidget):
         painter.end()
 
 
+class _WindowPos(ct.Structure):
+    _fields_ = [
+        ("hwnd", wt.HWND), ("after", wt.HWND),
+        ("x", ct.c_int), ("y", ct.c_int), ("cx", ct.c_int), ("cy", ct.c_int),
+        ("flags", wt.UINT),
+    ]
+
+
 class DesktopLayer:
-    """Keep both top-level surfaces immediately above Explorer when it covers them."""
+    """Keep the board immediately above Explorer and the sidebar above the board."""
 
     FOREGROUND = 0x0003
     MINIMIZE_START = 0x0016
@@ -773,6 +785,7 @@ class DesktopLayer:
         self.desk = desk
         user = ct.WinDLL("user32")
         self.shell = ct.WINFUNCTYPE(wt.HWND)(("GetShellWindow", user))
+        self.foreground = ct.WINFUNCTYPE(wt.HWND)(("GetForegroundWindow", user))
         self.find = ct.WINFUNCTYPE(wt.HWND, wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR)(
             ("FindWindowExW", user))
         self.neighbor = ct.WINFUNCTYPE(wt.HWND, wt.HWND, wt.UINT)(("GetWindow", user))
@@ -868,29 +881,37 @@ class DesktopLayer:
             if current == hwnd:
                 break
             current = self.neighbor(current, 2)
-        if hwnd not in below and sidebar not in below:
-            return
-        # If only the rail fell behind, reinsert it above its owner.
-        anchor = host if hwnd in below else hwnd
-        after = self.neighbor(anchor, 3)  # GW_HWNDPREV
-        if after and self.style(after, -20) & 0x0008:  # WS_EX_TOPMOST
-            after = None  # HWND_TOP, never inherit topmost status
         # Qt enforces WindowStaysOnBottomHint in WM_WINDOWPOSCHANGING, pushing
         # the board back under Explorer while the sidebar stays visible.
         # Skip that message only for this repair, keeping normal activation intact.
         SWP_NOSENDCHANGING = 0x0400
         # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
         flags = 0x0013 | 0x0200 | SWP_NOSENDCHANGING
-        if hwnd in below:
+        # Undo Show Desktop can restore application windows between the board
+        # and Explorer. Anchor to Explorer's predecessor in either direction.
+        after = self.neighbor(host, 3)  # GW_HWNDPREV
+        if after == sidebar:
+            after = self.neighbor(sidebar, 3)
+        if hwnd in below and self.foreground() not in (hwnd, sidebar):
             # tween applies its initial value synchronously, before Explorer
             # exposes the board. Never restart a fade or interrupt startup/exit.
             animation = getattr(desk, "_window", None)
             if animation is None or animation.state() == QVariantAnimation.State.Stopped:
                 update = desk.set_desktop_opacity if sidebar in below else desk.setWindowOpacity
                 tween(desk, "_window", 0, 1, 400, update, easing=QEasingCurve.Type.OutCubic)
+        if after != hwnd:
+            if after and self.style(after, -20) & 0x0008:  # WS_EX_TOPMOST
+                after = None  # HWND_TOP, never inherit topmost status
             self.position(hwnd, after, 0, 0, 0, 0, flags)
-        if sidebar in below:
-            self.position(sidebar, after, 0, 0, 0, 0, flags)
+        # The separately shown sidebar can be above another application even
+        # when the board is already above Explorer. Keep it directly above the
+        # board so both surfaces remain behind the same foreground windows.
+        if not desk.sidebar.isHidden():
+            after = self.neighbor(hwnd, 3)  # GW_HWNDPREV
+            if after != sidebar:
+                if after and self.style(after, -20) & 0x0008:
+                    after = None
+                self.position(sidebar, after, 0, 0, 0, 0, flags)
 
 
 class Desktop(PopupHost, QWidget):
@@ -1030,7 +1051,7 @@ class Desktop(PopupHost, QWidget):
             label, glyph = "退出", "\ue7e8"
             action = lambda: self._desktop_exit(tile, item)
         elif kind == "dashboard":
-            label, glyph, action = "仪表盘", "\ue713", self.open_dashboard
+            label, glyph, action = "仪表盘", dashboard_icon_spec(), self.open_dashboard
         elif kind == "dashboard_page":
             route = item.get("page", "")
             label, glyph = self._registered_page_card(route)
@@ -1828,6 +1849,15 @@ class Desktop(PopupHost, QWidget):
                 return True, 0  # WM_SYSCOMMAND / SC_MINIMIZE
             if msg.message == 0x0046:  # WM_WINDOWPOSCHANGING
                 layer.schedule()
+                # Clicking the restored board activates it. Keep its existing
+                # slot instead of letting Qt push it behind Explorer first.
+                pos = _WindowPos.from_address(msg.lParam)
+                if (pos.flags & 0x000F) == 0x0003 and self.isVisible() and not self.closing:
+                    # NOMOVE | NOSIZE, with activation and reordering requested.
+                    host = layer.desktop_host()
+                    if host and layer.neighbor(host, 3) == pos.hwnd:
+                        pos.flags |= 0x0004  # SWP_NOZORDER
+                        return True, 0
         return super().nativeEvent(event_type, message)
 
     def showEvent(self, event):
@@ -2163,6 +2193,7 @@ def main():
     listener = None
     try:
         window = Desktop(config)
+        app.aboutToQuit.connect(window.wallpaper.stop)
         if not reload_event or not event:
             window.file_watcher.directoryChanged.connect(window.reload_config)
         screen = app.screenAt(QCursor.pos()) or app.primaryScreen()

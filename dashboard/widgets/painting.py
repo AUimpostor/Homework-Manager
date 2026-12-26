@@ -16,9 +16,13 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from functools import lru_cache
+from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QIconEngine, QPainter, QPainterPath, QPalette, QPixmap
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import (
+    QColor, QFont, QIcon, QIconEngine, QImage, QPainter, QPainterPath, QPalette, QPixmap,
+)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QLabel, QStyleOption
 from dashboard.theme import ACCENT, DARK_MODE, theme_color
 
@@ -58,33 +62,170 @@ def _paint_glyph(painter, rect, glyph, color, pixels):
     painter.restore()
 
 
-class GlyphLabel(QLabel):
-    def __init__(self, glyph, parent=None):
-        super().__init__(glyph, parent)
-        self.glyph_pixels = 16
+def _icon_source(spec):
+    """归一化图标来源为 (kind, value)，支持字形字符、SVG 与 ICO"""
+    if spec is None:
+        return None
+    if isinstance(spec, tuple) and len(spec) == 2 and spec[0] in ("glyph", "svg", "ico"):
+        return spec
+    if isinstance(spec, dict):
+        for key in ("svg", "ico", "glyph"):
+            value = spec.get(key)
+            if not value:
+                continue
+            if key == "glyph":
+                return _icon_source(value)
+            if key == "ico" and isinstance(value, bytes):
+                return "ico", value
+            return key, str(value)
+        return None
+    if isinstance(spec, Path):
+        spec = str(spec)
+    if not isinstance(spec, str) or not spec:
+        return None
+    if spec.lstrip().startswith("<svg"):
+        return "svg", spec
+    suffix = Path(spec).suffix.lower()
+    if suffix == ".svg":
+        return "svg", spec
+    if suffix == ".ico":
+        return "ico", spec
+    return "glyph", spec
+
+
+def _file_stamp(path):
+    try:
+        stat = Path(path).stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=256)
+def _svg_pixmap(source, stamp, pixels, color):
+    if source.lstrip().startswith("<svg"):
+        data = source.encode("utf-8")
+    else:
+        try:
+            data = Path(source).read_bytes()
+        except OSError:
+            return None
+    renderer = QSvgRenderer(QByteArray(data))
+    if not renderer.isValid():
+        return None
+    image = QImage(pixels, pixels, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        view = renderer.viewBoxF()
+        if view.width() > 0 and view.height() > 0:
+            scale = min(pixels / view.width(), pixels / view.height())
+            width, height = view.width() * scale, view.height() * scale
+            target = QRectF((pixels - width) / 2, (pixels - height) / 2, width, height)
+        else:
+            target = QRectF(0, 0, pixels, pixels)
+        renderer.render(painter, target)
+        if color is not None:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            painter.fillRect(image.rect(), QColor(color))
+    return QPixmap.fromImage(image)
+
+
+def _paint_svg(painter, rect, source, color):
+    rect = QRectF(rect)
+    side = min(rect.width(), rect.height())
+    if side <= 0:
+        return
+    device = painter.device()
+    ratio = device.devicePixelRatioF() if device is not None else 1.0
+    if ratio <= 0:
+        ratio = 1.0
+    pixels = max(1, round(side * ratio))
+    stamp = None if source.lstrip().startswith("<svg") else _file_stamp(source)
+    color_name = None if color is None else QColor(color).name(QColor.NameFormat.HexArgb)
+    pixmap = _svg_pixmap(source, stamp, pixels, color_name)
+    if pixmap is None:
+        return
+    pixmap.setDevicePixelRatio(ratio)
+    size = pixmap.deviceIndependentSize()
+    painter.drawPixmap(
+        QPointF(rect.center().x() - size.width() / 2, rect.center().y() - size.height() / 2),
+        pixmap,
+    )
+
+
+@lru_cache(maxsize=64)
+def _ico_icon(source, stamp):
+    if isinstance(source, bytes):
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(source, "ICO"):
+            return QIcon()
+        return QIcon(pixmap)
+    return QIcon(source)
+
+
+def _paint_ico(painter, rect, source):
+    stamp = None if isinstance(source, bytes) else _file_stamp(source)
+    icon = _ico_icon(source, stamp)
+    if icon.isNull():
+        return
+    rect = QRectF(rect)
+    side = min(rect.width(), rect.height())
+    if side <= 0:
+        return
+    target = QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side)
+    icon.paint(painter, target.toRect(), Qt.AlignmentFlag.AlignCenter)
+
+
+def paint_icon(painter, rect, spec, color, glyph_pixels=None):
+    """按图标来源绘制字形、SVG 或 ICO，SVG 使用 color 统一着色"""
+    resolved = _icon_source(spec)
+    if resolved is None:
+        return
+    kind, value = resolved
+    if kind == "glyph":
+        _paint_glyph(painter, rect, value, color, 16 if glyph_pixels is None else glyph_pixels)
+    elif kind == "svg":
+        _paint_svg(painter, rect, value, color)
+    else:
+        _paint_ico(painter, rect, value)
+
+
+class IconLabel(QLabel):
+    def __init__(self, spec, parent=None):
+        super().__init__(parent)
+        self.icon_pixels = 16
+        self._icon_spec = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_icon(spec)
+
+    def set_icon(self, spec):
+        self._icon_spec = _icon_source(spec)
+        glyph = self._icon_spec[1] if self._icon_spec and self._icon_spec[0] == "glyph" else ""
+        self.setText(glyph)
+        self.update()
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
-            _paint_glyph(painter, self.rect(), self.text(), self.palette().windowText(),
-                         self.glyph_pixels)
+            paint_icon(painter, self.rect(), self._icon_spec,
+                       self.palette().windowText().color(), self.icon_pixels)
 
 
-class _GlyphIconEngine(QIconEngine):
-    def __init__(self, glyph, color, size):
+class _IconEngine(QIconEngine):
+    def __init__(self, spec, color, size):
         super().__init__()
-        self.glyph = glyph
+        self.spec = spec
         self.color = color
         self.size = size
 
     def clone(self):
-        return _GlyphIconEngine(self.glyph, self.color, self.size)
+        return _IconEngine(self.spec, self.color, self.size)
 
     def availableSizes(self, mode, state):
         return [QSize(self.size, self.size)]
 
     def paint(self, painter, rect, mode, state):
-        _paint_glyph(painter, rect, self.glyph, self.color, min(rect.width(), rect.height()) * 0.85)
+        paint_icon(painter, rect, self.spec, self.color, min(rect.width(), rect.height()) * 0.85)
 
     def pixmap(self, size, mode, state):
         pixmap = QPixmap(size)
@@ -101,9 +242,9 @@ class _GlyphIconEngine(QIconEngine):
         return pixmap
 
 
-def _font_glyph_icon(glyph, color, size):
+def make_icon(spec, color, size):
     color = color if str(color).lower() == ACCENT.lower() else theme_color(color)
-    return QIcon(_GlyphIconEngine(glyph, QColor(color), max(1, round(size))))
+    return QIcon(_IconEngine(_icon_source(spec), QColor(color), max(1, round(size))))
 
 
 def _paint_pixel_border(

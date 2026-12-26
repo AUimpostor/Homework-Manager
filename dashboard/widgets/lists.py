@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
-from dashboard.widgets.painting import GlyphLabel
+from dashboard.widgets.painting import IconLabel, _icon_source
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.constants import ACCENT
@@ -787,37 +787,38 @@ class DashboardSchemaList(QWidget):
     def _make_icon(self, icon_spec, record, size):
         if callable(icon_spec):
             icon_spec = icon_spec(record)
-        if isinstance(icon_spec, dict):
+        if isinstance(icon_spec, dict) and not any(key in icon_spec for key in ("svg", "ico", "glyph")):
             field = icon_spec.get("field", "enabled")
             icon_spec = icon_spec.get("enabled" if (record or {}).get(field, True) is not False else "disabled", "")
         if not icon_spec:
             return None
-        # Icons are glyphs from Segoe MDL2 Assets, not ordinary text symbols.
+        overlay = None
         if isinstance(icon_spec, dict):
-            glyph = icon_spec.get("glyph", "")
+            overlay = icon_spec.get("overlay")
+            base_spec = icon_spec.get("glyph") or icon_spec
         else:
-            glyph = str(icon_spec)
-        if not glyph:
+            base_spec = icon_spec
+        if _icon_source(base_spec) is None:
             return None
         size = max(1, round(size))
         icon_host = QWidget()
         icon_host.setObjectName("dashboardSchemaListIconHost")
         icon_host.setFixedSize(size, size)
-        if isinstance(icon_spec, dict) and icon_spec.get("overlay"):
-            base = GlyphLabel(glyph, icon_host)
+        if overlay:
+            base = IconLabel(base_spec, icon_host)
             base.setObjectName("dashboardSchemaListIcon")
-            base.glyph_pixels = size * 0.55
+            base.icon_pixels = size * 0.55
             base.setGeometry(0, 0, size, size)
-            overlay = GlyphLabel(str(icon_spec["overlay"]), icon_host)
-            overlay.setObjectName("dashboardSchemaListIconOverlay")
-            overlay.glyph_pixels = size * 0.32
+            overlay_label = IconLabel(str(overlay), icon_host)
+            overlay_label.setObjectName("dashboardSchemaListIconOverlay")
+            overlay_label.icon_pixels = size * 0.32
             overlay_offset = size // 2
             overlay_size = size - overlay_offset
-            overlay.setGeometry(overlay_offset, overlay_offset, overlay_size, overlay_size)
+            overlay_label.setGeometry(overlay_offset, overlay_offset, overlay_size, overlay_size)
         else:
-            label = GlyphLabel(glyph, icon_host)
+            label = IconLabel(base_spec, icon_host)
             label.setObjectName("dashboardSchemaListIcon")
-            label.glyph_pixels = size * 0.55
+            label.icon_pixels = size * 0.55
             label.setGeometry(0, 0, size, size)
         return icon_host
 

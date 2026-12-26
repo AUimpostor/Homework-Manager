@@ -32,7 +32,7 @@ from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.lists import DashboardSchemaList
-from dashboard.widgets.painting import _font_glyph_icon, _standard_button_color
+from dashboard.widgets.painting import _standard_button_color, make_icon
 from dashboard.widgets.scrolling import (
     _ContentWidthScrollArea,
     enable_auto_hide_scrollbars,
@@ -110,7 +110,7 @@ def build_standard_dashboard_page(page, categories):
         button = SidebarButton(mouse_navigation_only=True)
         button.setObjectName("settingsNav")
         button.setText("\u00a0\u00a0" + display_name)
-        button.setIcon(_font_glyph_icon(glyph, "#25252a", 22))
+        button.setIcon(make_icon(glyph, "#25252a", 22))
         button.setIconSize(QSize(22, 22))
         button.setAccessibleName(display_name)
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -291,7 +291,7 @@ def populate_dashboard_action_menu(menu, choices, scale):
     for choice in choices:
         action = menu.addAction(str(choice["label"]))
         if choice.get("icon"):
-            action.setIcon(_font_glyph_icon(
+            action.setIcon(make_icon(
                 choice["icon"], "#25252a", max(15, round(16 * scale))
             ))
         callback = choice["callback"]

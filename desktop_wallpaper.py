@@ -28,6 +28,8 @@ from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
+from runtime import set_desktop_icons_hidden
+
 
 def compose(image, color, position, screen, virtual):
     """Render a full monitor before cropping the taskbar area."""
@@ -145,113 +147,70 @@ def _providers(screen):
                     kernel.CloseHandle(wt.HANDLE(process))
 
 
-def _capture(source, screen, flags=2):
-    # Never sample the screen DC: it would include desktop icons or HWM itself.
-    child, bounds, expected = source
-    user, gdi = ct.windll.user32, ct.windll.gdi32
-    hwnd = wt.HWND(child)
-    pid = wt.DWORD()
-    user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
-    if pid.value != expected or not user.IsWindowVisible(hwnd):
-        return QImage()
-    create_dc = ct.WINFUNCTYPE(wt.HDC, wt.HDC)(("CreateCompatibleDC", gdi))
-    select = ct.WINFUNCTYPE(wt.HANDLE, wt.HDC, wt.HANDLE)(("SelectObject", gdi))
-    dc = wt.HDC(create_dc(None))
-    if not dc:
-        return QImage()
-    bitmap = None
-    try:
-        blank = QImage(screen.size(), QImage.Format.Format_RGB32)
-        blank.fill(Qt.GlobalColor.black)
-        bitmap = blank.toHBITMAP()
-        old = select(dc, bitmap)
-        if not old:
-            return QImage()
-        try:
-            offset = bounds.topLeft() - screen.topLeft()
-            gdi.SetViewportOrgEx(dc, offset.x(), offset.y(), None)
-            if not user.PrintWindow(hwnd, dc, flags):
-                return QImage()
-        finally:
-            select(dc, old)
-        frame = QImage.fromHBITMAP(bitmap)
-        frame.reinterpretAsFormat(QImage.Format.Format_RGB32)
-        if not frame.isNull() and any(frame.pixel(x, y) & 0xffffff
-                                      for x in range(0, frame.width(), 64)
-                                      for y in range(0, frame.height(), 64)):
-            return frame
-        return QImage()
-    finally:
-        if bitmap:
-            gdi.DeleteObject(wt.HANDLE(bitmap))
-        gdi.DeleteDC(dc)
-
-
 class Wallpaper(QObject):
-    ready = Signal(object, QImage)
+    ready = Signal(object, QImage, bool)
 
     def __init__(self, window):
         super().__init__(window)
         self.window = window
         self.image = QImage()
+        self.live = False
         self.ready.connect(self._update, Qt.ConnectionType.QueuedConnection)
         self.stop_event = None
 
     def start(self):
         if QApplication.platformName() != "windows" or not self.window.isVisible():
             return
-        self.stop()
+        if self.stop_event:
+            self.stop_event.set()
         screen = self.window.screen()
         geometry = screen.geometry()
         self.scale = screen.devicePixelRatio()
         self.screen = QRect(geometry.topLeft(), geometry.size() * self.scale)
         self.stop_event = threading.Event()
-        self.pending = False
+        self.need_static = False
         threading.Thread(target=self._run, args=(self.stop_event, self.screen), daemon=True).start()
 
     def stop(self):
         if self.stop_event:
             self.stop_event.set()
+            self.stop_event = None
+        if self.live:
+            self.live = False
+            set_desktop_icons_hidden(False)
 
-    @Slot(object, QImage)
-    def _update(self, stop, image):
-        if not stop.is_set():
+    @Slot(object, QImage, bool)
+    def _update(self, stop, image, live):
+        if stop.is_set():
+            return
+        self.need_static = live and not set_desktop_icons_hidden(True)
+        if self.need_static or (self.live and not live):
+            set_desktop_icons_hidden(False)
+        live = live and not self.need_static
+        if image.isNull():
+            image = self.image
+        if live != self.live or (not live and self.image.cacheKey() != image.cacheKey()):
+            self.live = live
             self.image = image
-            self.pending = False
             self.window.update()
 
     def _run(self, stop, screen):
-        # PrintWindow can block in another process. Keep one frame at most.
         ole = ct.windll.ole32
         initialized = ole.CoInitializeEx(None, 2) >= 0
         key = None
         static = QImage()
-        live = False
-        flags = 2  # PW_RENDERFULLCONTENT
+        misses = 2
         try:
             while not stop.is_set():
-                source = next(_providers(screen), None)
-                if source:
-                    for index in range(45):
-                        # Capture the first frame immediately, before loading any still image.
-                        if (index or live) and stop.wait(.066):
-                            return
-                        if self.pending:
-                            continue
-                        frame = _capture(source, screen, flags)
-                        if frame.isNull() and not stop.is_set():
-                            # Some GDI players only support regular WM_PRINT.
-                            flags = 0 if flags else 2
-                            frame = _capture(source, screen, flags)
-                        if stop.is_set():
-                            return
-                        if frame.isNull():
-                            break
-                        self.pending = True
-                        self.ready.emit(stop, frame)
-                        live = True
-                    else:
-                        continue
+                # Tolerate a brief player window replacement during scene changes.
+                misses = misses + 1 if next(_providers(screen), None) is None else 0
+                live = misses < 2
+                if live and not self.need_static:
+                    # Recheck the icon list after Explorer restarts, without
+                    # requesting a repaint or copying any wallpaper pixels.
+                    self.ready.emit(stop, QImage(), True)
+                    stop.wait(1)
+                    continue
 
                 try:
                     path, color, mode, virtual = _settings(screen)
@@ -268,17 +227,18 @@ class Wallpaper(QObject):
                 if changed:
                     static = compose(QImage(path) if path else QImage(), color, mode, screen, virtual)
                     key = current
-                if changed or live:
+                if changed or live or self.live or misses == 2:
                     if stop.is_set():
                         return
-                    self.ready.emit(stop, static)
-                    live = False
-                stop.wait(3)
+                    self.ready.emit(stop, static, live)
+                stop.wait(1 if live else 3)
         finally:
             if initialized:
                 ole.CoUninitialize()
 
     def paint(self, painter):
+        if self.live:
+            return
         painter.fillRect(self.window.rect(), QColor("black"))
         if not self.image.isNull():
             offset = self.window.pos() - self.screen.topLeft()

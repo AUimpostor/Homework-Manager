@@ -208,9 +208,18 @@ def main() -> None:
 
 def build_project(options: argparse.Namespace) -> None:
     from appInfo import APP_NAME, APP_VERSION
+    from app_icon import generate_ico
 
     app_dir_name = APP_NAME
     release_dir_name = f"homework_manager_{APP_VERSION}_win64"
+
+    svg_icon = PROJECT_DIR / "icon.svg"
+    ico_icon = PROJECT_DIR / "icon.ico"
+    if svg_icon.is_file() and (
+        not ico_icon.is_file() or ico_icon.stat().st_mtime_ns < svg_icon.stat().st_mtime_ns
+    ):
+        print("Generating icon.ico from icon.svg...")
+        generate_ico(svg_icon, ico_icon)
 
     output_dir = (PROJECT_DIR / options.output_directory).resolve()
     build_dir = PROJECT_DIR / "build"
@@ -231,6 +240,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--icon", str(PROJECT_DIR / "icon.ico"),
         "--add-data", f"{PROJECT_DIR / 'icon.ico'}{separator}.",
         "--add-data", f"{PROJECT_DIR / 'icon.svg'}{separator}.",
+        "--add-data", f"{PROJECT_DIR / 'icon-line.svg'}{separator}.",
         "--add-data", f"{tk_runtime_dir / '_tcl_data'}{separator}_tcl_data",
         "--add-data", f"{tk_runtime_dir / '_tk_data'}{separator}_tk_data",
         "--add-data", f"{license_dir}{separator}distribution-licenses",
@@ -252,6 +262,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "pypdf",
         "--hidden-import", "appIdentity",
         "--hidden-import", "appInfo",
+        "--hidden-import", "app_icon",
         "--hidden-import", "preview",
         "--hidden-import", "desktop",
         "--hidden-import", "desktop_tiles",

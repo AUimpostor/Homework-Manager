@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.search import SearchLineEdit
 from dashboard.theme import ACCENT, DARK_MODE
-from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.painting import make_icon
 from dashboard.window_effects import PressScaleController
 from inline_markdown import draw_inline_text, inline_html
 
@@ -515,7 +515,7 @@ def build_shared_dashboard_sidebar(dashboard):
 
     sidebar.sidebar_toggle = SidebarButton()
     sidebar.sidebar_toggle.setObjectName("settingsNav")
-    sidebar.sidebar_toggle.setIcon(_font_glyph_icon("\uE700", "#25252a", 22))
+    sidebar.sidebar_toggle.setIcon(make_icon("\uE700", "#25252a", 22))
     sidebar.sidebar_toggle.setIconSize(QSize(22, 22))
     sidebar.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
     sidebar.sidebar_toggle.setToolTip("折叠侧边栏")
@@ -532,7 +532,7 @@ def build_shared_dashboard_sidebar(dashboard):
     sidebar.home_button = SidebarButton(mouse_navigation_only=True)
     sidebar.home_button.setObjectName("settingsNav")
     sidebar.home_button.setText("\u00a0\u00a0主页")
-    sidebar.home_button.setIcon(_font_glyph_icon("\uE80F", "#25252a", 22))
+    sidebar.home_button.setIcon(make_icon("\uE80F", "#25252a", 22))
     sidebar.home_button.setIconSize(QSize(22, 22))
     sidebar.home_button.setAccessibleName("主页")
     sidebar.home_button.setToolButtonStyle(

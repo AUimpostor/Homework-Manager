@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
-from dashboard.widgets.painting import _font_glyph_icon, _paint_pixel_border
+from dashboard.widgets.painting import _paint_pixel_border, make_icon
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
 from inline_markdown import inline_tooltip
 
@@ -78,7 +78,7 @@ class SearchLineEdit(MarkdownLineEdit):
         margin = max(4.0, height * 0.19)
         rect = QRect(round(self.width() - border - margin - size),
                      round((height - size) / 2), size, size)
-        icon = _font_glyph_icon("\uE721", "#b5c2c9" if DARK_MODE else "#6e6a72", size)
+        icon = make_icon("\uE721", "#b5c2c9" if DARK_MODE else "#6e6a72", size)
         painter.save()
         if not self.hasFocus():
             painter.setOpacity(150 / 255)
@@ -194,9 +194,10 @@ class GlobalSearchPopup(QListWidget):
                 self.setItemWidget(separator, line_host)
                 continue
             glyph = entry["glyph"]
-            if glyph not in icons:
-                icons[glyph] = _font_glyph_icon(glyph, theme_color("#25252a"), self._icon_size)
-            item = QListWidgetItem(icons[glyph], entry["title"])
+            key = glyph if isinstance(glyph, (str, tuple)) else repr(glyph)
+            if key not in icons:
+                icons[key] = make_icon(glyph, theme_color("#25252a"), self._icon_size)
+            item = QListWidgetItem(icons[key], entry["title"])
             item.setData(Qt.ItemDataRole.UserRole, entry)
             item.setToolTip(inline_tooltip(entry["description"]))
             item.setSizeHint(QSize(source.width(), self._row_height))

@@ -42,6 +42,12 @@ _ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ROUTE = re.compile(r"[a-z][a-z0-9_]{0,31}:[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)*")
 _JSON_LIMIT = 256 * 1024
 _ARCHIVE_LIMIT = 8 * 1024 * 1024
+_SVG_ICON_LIMIT = 256 * 1024
+_ICO_ICON_LIMIT = 1024 * 1024
+_SVG_ICON_FORBIDDEN = re.compile(
+    r"(?is)<\s*(script|foreignObject|iframe|object|embed|image|style|use)\b"
+    r"|\bon[a-z]+\s*=|javascript:|url\s*\(|<!entity|<!doctype|\bhref\s*="
+)
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,7 @@ class ComponentPackage:
     version: str = ""
     author: str = ""
     website: str = ""
-    icon: str = ""
+    icon: object = ""
     pages: tuple = ()
     popups: tuple = ()
     home_cards: tuple = ()
@@ -336,7 +342,107 @@ def _fields(value, allowed):
         raise ValueError(f"包含当前版本不支持的字段：{', '.join(unsupported)}")
 
 
-def parse_component_manifest(manifest, *, allow_builtin=False):
+def _validate_icon(value, field, resources=None, glyph_limit=32):
+    """校验图标声明：字形字符，或 {"glyph": 字符} / {"file": "assets/..."} 对象"""
+    if isinstance(value, str):
+        _string(value, field, glyph_limit)
+        return value
+    if not isinstance(value, dict):
+        raise ValueError(f"无效的 {field}")
+    keys = set(value)
+    if keys == {"glyph"}:
+        glyph = value["glyph"]
+        if not isinstance(glyph, str) or not glyph or len(glyph) > glyph_limit:
+            raise ValueError(f"无效的 {field}")
+        _string(glyph, field, glyph_limit)
+        return value
+    if keys == {"file"}:
+        path = value["file"]
+        if not isinstance(path, str) or len(path) > 500:
+            raise ValueError(f"无效的 {field}")
+        member = PurePosixPath(path)
+        if ("\\" in path or ":" in path or member.is_absolute() or ".." in member.parts
+                or member.parts[:1] != ("assets",) or len(member.parts) < 2):
+            raise ValueError(f"{field}文件必须位于组件包内的 assets/ 目录")
+        if member.suffix.lower() not in (".svg", ".ico"):
+            raise ValueError(f"{field}文件只支持 SVG 或 ICO")
+        if resources is not None and member.as_posix() not in resources:
+            raise ValueError(f"{field}文件不存在：{path}")
+        return value
+    raise ValueError(f"无效的 {field}")
+
+
+def _validate_schema_icon(icon, resources):
+    if isinstance(icon, dict) and "glyph_field" in icon:
+        _fields(icon, {"field", "enabled", "disabled", "glyph_field"})
+        if len(icon) != 1:
+            raise ValueError("动态图标只能指定 glyph_field")
+        _identifier(icon["glyph_field"], "图标字段")
+        return
+    if isinstance(icon, dict) and {"field", "enabled", "disabled"} & set(icon):
+        _fields(icon, {"field", "enabled", "disabled", "glyph_field"})
+        _identifier(icon.get("field"), "图标字段")
+        for name in ("enabled", "disabled"):
+            _validate_icon(icon.get(name), "卡片图标", resources)
+        return
+    _validate_icon(icon, "卡片图标", resources)
+
+
+def _load_icon_asset(archive, spec, cache):
+    """读取组件包内的图标文件并转为统一图标层可用的内联来源"""
+    if not isinstance(spec, dict) or "file" not in spec:
+        return spec
+    path = spec["file"]
+    if path in cache:
+        return cache[path]
+    suffix = PurePosixPath(path).suffix.lower()
+    limit = _SVG_ICON_LIMIT if suffix == ".svg" else _ICO_ICON_LIMIT
+    info = archive.getinfo(path)
+    if info.is_dir() or info.file_size > limit:
+        raise ValueError(f"图标文件无效或过大：{path}")
+    with archive.open(info) as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"图标文件过大：{path}")
+    if suffix == ".svg":
+        try:
+            markup = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"SVG 图标不是有效的 UTF-8 文本：{path}") from error
+        if "<svg" not in markup.lower() or _SVG_ICON_FORBIDDEN.search(markup):
+            raise ValueError(f"SVG 图标包含不支持的内容：{path}")
+        resolved = {"svg": markup}
+    else:
+        if len(raw) < 6 or raw[:4] != b"\x00\x00\x01\x00":
+            raise ValueError(f"ICO 图标格式无效：{path}")
+        resolved = {"ico": raw}
+    cache[path] = resolved
+    return resolved
+
+
+def _resolve_entry_icons(entries, archive, cache):
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "title":
+            _resolve_entry_icons(entry.get("children", []), archive, cache)
+        elif entry.get("type") == "list":
+            schema = entry.get("schema")
+            if not isinstance(schema, dict):
+                continue
+            for key in ("icon", "add_icon"):
+                icon = schema.get(key)
+                if not isinstance(icon, dict) or "glyph_field" in icon:
+                    continue
+                if "file" in icon or "glyph" in icon:
+                    schema[key] = _load_icon_asset(archive, icon, cache)
+                else:
+                    for name in ("enabled", "disabled"):
+                        if isinstance(icon.get(name), dict):
+                            icon[name] = _load_icon_asset(archive, icon[name], cache)
+
+
+def parse_component_manifest(manifest, *, allow_builtin=False, resources=None):
     """Parse the shared display metadata from a component pack manifest."""
     _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
                        "icon", "permissions", *ITEM_GROUPS})
@@ -358,7 +464,7 @@ def parse_component_manifest(manifest, *, allow_builtin=False):
         "version": _string(manifest["version"], "组件版本", 40) if "version" in manifest else "",
         "author": _string(manifest["author"], "作者") if "author" in manifest else "",
         "website": _string(manifest["website"], "网站", 500) if "website" in manifest else "",
-        "icon": _string(manifest["icon"], "卡片图标", 1) if "icon" in manifest else "",
+        "icon": _validate_icon(manifest["icon"], "卡片图标", resources, glyph_limit=1) if "icon" in manifest else "",
         "permissions": tuple(permissions),
         **{group: manifest.get(group, []) for group in ITEM_GROUPS},
     }
@@ -569,7 +675,7 @@ def _entries(
             schema = entry.get("schema")
             if not isinstance(schema, dict):
                 raise ValueError("卡片列表必须提供 schema 对象")
-            _fields(schema, {"item", "icon", "empty_text", "key", "reorder", "expandable", "add_entry", "add_title", "add_action", "selection", "on_select", "on_reorder"})
+            _fields(schema, {"item", "icon", "add_icon", "empty_text", "key", "reorder", "expandable", "add_entry", "add_title", "add_action", "selection", "on_select", "on_reorder"})
             item = schema.get("item")
             if not isinstance(item, dict) or not item:
                 raise ValueError("卡片列表必须声明卡片字段")
@@ -581,20 +687,9 @@ def _entries(
                 fields.add(_identifier(field_name, "卡片字段名"))
             if "key" in schema:
                 _identifier(schema["key"], "卡片标识字段")
-            if "icon" in schema:
-                icon = schema["icon"]
-                if isinstance(icon, dict):
-                    _fields(icon, {"field", "enabled", "disabled", "glyph_field"})
-                    if "glyph_field" in icon:
-                        if len(icon) != 1:
-                            raise ValueError("动态图标只能指定 glyph_field")
-                        _identifier(icon["glyph_field"], "图标字段")
-                    else:
-                        _identifier(icon.get("field"), "图标字段")
-                        for name in ("enabled", "disabled"):
-                            _string(icon.get(name), "卡片图标", 32)
-                else:
-                    _string(icon, "卡片图标", 32)
+            for key_name in ("icon", "add_icon"):
+                if key_name in schema:
+                    _validate_schema_icon(schema[key_name], resource_names)
             if "empty_text" in schema:
                 _string(schema["empty_text"], "卡片列表空状态")
             key = entry.get("data_key")
@@ -861,7 +956,7 @@ def _read_package(path, *, builtin=False):
             raise ValueError("组件包解压后过大")
         _validate_package_resources(names)
         manifest = _read_member(archive, "pack.json")
-        metadata = parse_component_manifest(manifest, allow_builtin=builtin)
+        metadata = parse_component_manifest(manifest, allow_builtin=builtin, resources=set(names))
         package_id = metadata["id"]
         name = metadata["name"]
         description = metadata["description"]
@@ -885,7 +980,8 @@ def _read_package(path, *, builtin=False):
         version = metadata["version"]
         author = metadata["author"]
         website = metadata["website"]
-        icon = metadata["icon"]
+        icon_cache = {}
+        icon = _load_icon_asset(archive, metadata["icon"], icon_cache)
         pages = sorted(name for name in names if name.startswith("components/pages/") and name.endswith(".json"))
         popup_files = sorted(name for name in names if name.startswith("components/popups/") and name.endswith(".json"))
         ignored_definitions = sorted(
@@ -949,7 +1045,8 @@ def _read_package(path, *, builtin=False):
                 _fields(card, {"page", "component", "title", "description", "glyph"})
                 _string(card.get("title"), "卡片标题")
                 _string(card.get("description"), "卡片说明")
-                _string(card.get("glyph"), "卡片图标", 1)
+                _validate_icon(card.get("glyph"), "卡片图标", set(names), glyph_limit=1)
+                card["glyph"] = _load_icon_asset(archive, card["glyph"], icon_cache)
                 target = {"hwm_preview": "assignment_preview", "hwm_desktop": "desktop"}.get(package_id)
                 if target:
                     if card.get("component") != target or "page" in card:
@@ -975,6 +1072,7 @@ def _read_package(path, *, builtin=False):
                     permissions=permissions, resource_names=archive_files,
                     runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
                 )
+                _resolve_entry_icons(document["entries"], archive, icon_cache)
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"页面定义 {file}：{error}") from error
             definitions.append({
@@ -993,6 +1091,7 @@ def _read_package(path, *, builtin=False):
                          permissions=permissions, resource_names=archive_files,
                          runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
                          popup=True)
+                _resolve_entry_icons(document["entries"], archive, icon_cache)
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"浮窗定义 {file}：{error}") from error
             popups.append({

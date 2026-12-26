@@ -76,7 +76,7 @@ from dashboard.widgets.cards import FeatureCard
 from dashboard.widgets.color_picker import ColorPicker
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import FlowLayout
-from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.painting import make_icon
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -570,11 +570,11 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             button.setMaximumHeight(16777215)
         icon_size = max(14, round(22 * scale))
         sidebar.sidebar_toggle.setIcon(
-            _font_glyph_icon("\uE700", "#25252a", icon_size)
+            make_icon("\uE700", "#25252a", icon_size)
         )
         sidebar.sidebar_toggle.setIconSize(QSize(icon_size, icon_size))
         sidebar.home_button.setIcon(
-            _font_glyph_icon("\uE80F", "#25252a", icon_size)
+            make_icon("\uE80F", "#25252a", icon_size)
         )
         sidebar.home_button.setIconSize(QSize(icon_size, icon_size))
         sidebar.layout().invalidate()
@@ -659,7 +659,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         exit_button_size = max(32, round(40 * scale))
         self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
         self.home_exit_button.setIcon(
-            _font_glyph_icon("\uE7E8", "#25252a", exit_icon_size)
+            make_icon("\uE7E8", "#25252a", exit_icon_size)
         )
         self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
         exit_font = QFont(self.font())
@@ -1001,7 +1001,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         action = menu.addAction(label)
         if icon:
             action.setIcon(
-                _font_glyph_icon(
+                make_icon(
                     icon, "#25252a", max(15, round(16 * self._scale))
                 )
             )

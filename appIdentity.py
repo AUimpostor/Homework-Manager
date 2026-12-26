@@ -23,6 +23,7 @@ import winreg
 from pathlib import Path
 
 from appInfo import APP_ID, APP_NAME, APP_PUBLISHER, APP_URL, APP_VERSION
+from app_icon import application_icon_path
 
 REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
 UNINSTALL_REGISTRY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + APP_ID
@@ -183,7 +184,7 @@ def register_uninstall_entry():
     if not getattr(sys, "frozen", False):
         return
     directory = application_dir()
-    icon = Path(getattr(sys, "_MEIPASS", directory)) / "icon.ico"
+    icon = application_icon_path(directory)
     uninstaller = directory / "Uninstall.exe"
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_PATH) as key:
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
@@ -199,8 +200,7 @@ def register_uninstall_entry():
 
 def register_app():
     directory = application_dir()
-    resources = Path(getattr(sys, "_MEIPASS", directory))
-    icon = resources / "icon.ico"
+    icon = application_icon_path(directory)
     start_menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
     shortcut = start_menu / (APP_NAME + ".lnk")
     target, args = _notification_target()

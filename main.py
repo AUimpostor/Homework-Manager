@@ -53,6 +53,7 @@ from runtime import (
     ScheduleWakeup,
     activate_window,
     allow_foreground_window,
+    set_desktop_icons_hidden,
     close_main_control_events,
     close_config_reload_event,
     create_config_reload_event,
@@ -88,6 +89,7 @@ from appIdentity import (
     registered_uninstall_command,
 )
 from appInfo import APP_NAME, APP_VERSION
+from app_icon import application_icon_path
 
 
 APPLICATION_DIR = (
@@ -98,11 +100,7 @@ APPLICATION_DIR = (
 RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
-TRAY_ICON_FILE = (
-    Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "icon.ico"
-    if getattr(sys, "frozen", False)
-    else APPLICATION_DIR / "icon.ico"
-)
+TRAY_ICON_FILE = application_icon_path(RESOURCE_DIR)
 DISPLAY_MUTEX_NAME = "Local\\displaySingleInstance"
 MAIN_MUTEX_NAME = "Local\\HomeworkManagerMainInstance"
 STORAGE_FILE = DATA_DIR / "storage.json"
@@ -586,6 +584,7 @@ def sync_desktop_display(watching):
         if is_display_running():
             request_shutdown("display")
         return True
+    set_desktop_icons_hidden(False)
     if is_display_running():
         # A quick desktop close can precede the display releasing its mutex.
         return watching
@@ -964,6 +963,7 @@ def main():
     write_storage_timestamp()
     desktop_active = component_running("desktop")
     if not desktop_active:
+        set_desktop_icons_hidden(False)
         ensure_display_running()
         if load_config(CONFIG_FILE).get("auto_start_desktop", False):
             try:

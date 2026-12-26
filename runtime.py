@@ -29,6 +29,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from appInfo import APP_NAME
+from app_icon import application_icon_path
 
 
 class ComponentDirectoryWatch:
@@ -184,6 +185,45 @@ def component_running(component):
         return False
     kernel32.CloseHandle(handle)
     return True
+
+
+def desktop_icon_lists():
+    """Explorer can move its desktop view between Progman and WorkerW."""
+    if sys.platform != "win32":
+        return
+    user = ctypes.windll.user32
+    find = ctypes.WINFUNCTYPE(
+        wintypes.HWND, wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR
+    )(("FindWindowExW", user))
+    for name in ("Progman", "WorkerW"):
+        host = None
+        while host := find(None, host, name, None):
+            view = find(host, None, "SHELLDLL_DefView", None)
+            if view and (icons := find(view, None, "SysListView32", None)):
+                yield wintypes.HWND(icons)
+
+
+def set_desktop_icons_hidden(hidden):
+    # A window property survives a board crash but disappears with Explorer's
+    # list view. Never change Explorer's persistent Show desktop icons setting.
+    marker = "HomeworkManager.HiddenDesktopIcons"
+    found = False
+    for icons in desktop_icon_lists():
+        user = ctypes.windll.user32
+        marked = user.GetPropW(icons, marker)
+        if hidden:
+            found = True
+            # Check the list's own visibility even if its parent is hidden.
+            if user.GetWindowLongW(icons, -16) & 0x10000000:  # WS_VISIBLE
+                if not marked and not user.SetPropW(icons, marker, 1):
+                    return False
+                if not user.ShowWindowAsync(icons, 0):  # SW_HIDE
+                    return False
+        elif marked and user.ShowWindowAsync(icons, 8):  # SW_SHOWNA
+            user.RemovePropW(icons, marker)
+    return found
+
+
 MAIN_CONTROL_EVENTS = {
     "dashboard": "Local\\HomeworkManagerOpenDashboard",
     "dashboard_page": "Local\\HomeworkManagerOpenDashboardPage",
@@ -399,9 +439,10 @@ def place_window_bottom_right(window, margin_x=20, margin_y=20):
 
 def set_window_icon(window, module_file, default_only=True):
     if getattr(sys, "frozen", False):
-        icon_path = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)) / "icon.ico"
+        directory = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
     else:
-        icon_path = Path(module_file).resolve().parent / "icon.ico"
+        directory = Path(module_file).resolve().parent
+    icon_path = application_icon_path(directory)
     try:
         if icon_path.is_file():
             if default_only:

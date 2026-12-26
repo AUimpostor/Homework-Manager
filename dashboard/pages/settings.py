@@ -71,7 +71,7 @@ from dashboard.page_layout import (
     populate_dashboard_action_menu,
 )
 from dashboard.popup import AnimatedActionMenu
-from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.widgets.inputs import (
     NumberSlider,
@@ -82,7 +82,7 @@ from dashboard.widgets.inputs import (
     SettingsSwitch,
 )
 from dashboard.widgets.lists import DashboardSchemaList
-from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.painting import make_icon
 from dashboard.widgets.scrolling import (
     ANIMATION_PARAMETER_UI,
     RESTART_REQUIRED_CONFIG_KEYS,
@@ -235,7 +235,7 @@ class DashboardSettingsPage(DashboardPage):
         self.cancel_menu.setMinimumWidth(self.cancel_button.width())
         cancel_icon_size = max(15, round(16 * scale))
         self.cancel_confirm_action.setIcon(
-            _font_glyph_icon("\uE73E", "#25252a", cancel_icon_size)
+            make_icon("\uE73E", "#25252a", cancel_icon_size)
         )
 
     def _build_display_category(self):
@@ -670,7 +670,7 @@ class DashboardSettingsPage(DashboardPage):
             return self._dashboard_page_glyph(item.get("page", "")) or "\uE8A5"
         return {
             "exit": "\uE7E8",
-            "dashboard": "\uE713",
+            "dashboard": dashboard_icon_spec(),
             "explorer": "\uEC50",
             "file": "\uE7C3",
             "directory": "\uE8B7",

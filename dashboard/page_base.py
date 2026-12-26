@@ -57,7 +57,7 @@ from dashboard.widgets.inputs import (
     SettingsTimeEdit,
 )
 from dashboard.widgets.lists import DashboardSchemaList
-from dashboard.widgets.painting import _font_glyph_icon
+from dashboard.widgets.painting import make_icon
 from dashboard.widgets.sidebar import expanded_sidebar_width
 from dashboard.page_renderer import DashboardComponents
 
@@ -625,7 +625,7 @@ class DashboardPage(QWidget):
         search_pad_left = max(6, round(12 * scale))
         search_pad_right = max(10, round(24 * scale))
         for button, glyph in self._nav_icons:
-            button.setIcon(_font_glyph_icon(glyph, "#25252a", icon_size))
+            button.setIcon(make_icon(glyph, "#25252a", icon_size))
             button.setIconSize(QSize(icon_size, icon_size))
         for text_layout in self._row_text_layouts:
             text_layout.setSpacing(max(3, round(6 * scale)))

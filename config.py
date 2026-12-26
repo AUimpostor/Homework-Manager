@@ -203,7 +203,7 @@ def normalize_desktop_sidebar_items(items):
     return result
 
 
-DESKTOP_INFO_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right")
+DESKTOP_INFO_POSITIONS = ("top_left", "top_right", "top_left", "bottom_right")
 DESKTOP_INFO_POSITION_LABELS = {
     "top_left": "左上方",
     "top_right": "右上方",

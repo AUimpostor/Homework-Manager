@@ -63,6 +63,38 @@ def _extract_icon(path, index, pixels):
     return None
 
 
+def _render_svg_icon(path, pixels):
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        from PySide6.QtCore import QByteArray, QRectF, Qt
+        from PySide6.QtGui import QPainter
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(QByteArray(path.read_bytes()))
+        if not renderer.isValid():
+            return None
+        side = max(16, min(256, pixels))
+        image = QImage(side, side, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            view = renderer.viewBoxF()
+            if view.width() > 0 and view.height() > 0:
+                scale = min(side / view.width(), side / view.height())
+                width, height = view.width() * scale, view.height() * scale
+                target = QRectF((side - width) / 2, (side - height) / 2, width, height)
+            else:
+                target = QRectF(0, 0, side, side)
+            renderer.render(painter, target)
+        if image.isNull():
+            return None
+        return ApplicationIcon(path, image)
+    except (OSError, ValueError):
+        return None
+
+
 def file_stamp(path):
     try:
         stat = Path(path).stat()
@@ -226,6 +258,10 @@ def _shortcut_details(path):
 def resolve_tile_assets(path, pixels, details=None):
     """Prefer tile artwork, then a centered application icon, then Shell fallback."""
     path = Path(path)
+    if path.suffix.lower() == ".svg":
+        icon = _render_svg_icon(path, pixels)
+        if icon:
+            return icon
     source = None
     index = 0
     if path.suffix.lower() == ".lnk":
@@ -235,21 +271,29 @@ def resolve_tile_assets(path, pixels, details=None):
             result = _manifest(Path(details["path"]) / "AppxManifest.xml", details["id"], pixels)
             if result:
                 return result
-        location, _, number = (details.get("icon") or "").rpartition(",")
+        icon_value = details.get("icon") or ""
+        location, separator, number = icon_value.rpartition(",")
+        if not separator:
+            location, number = icon_value, ""
         candidate = Path(os.path.expandvars(location.strip('"')))
-        if candidate.is_absolute() and candidate.suffix.lower() in (".ico", ".exe", ".dll"):
+        if candidate.is_absolute() and candidate.suffix.lower() in (".ico", ".exe", ".dll", ".svg"):
             source = candidate
-            if candidate.suffix.lower() != ".ico" and re.fullmatch(r"-?\d{1,10}", number.strip()):
+            if candidate.suffix.lower() not in (".ico", ".svg") and re.fullmatch(r"-?\d{1,10}", number.strip()):
                 index = int(number)
         target = QFileInfo(str(path)).symLinkTarget() or details.get("target")
         if target and Path(target).suffix.lower() == ".exe":
             path = Path(target)
+        elif target and not source and Path(target).suffix.lower() == ".svg":
+            source = Path(target)
     if path.suffix.lower() == ".exe":
         artwork = _manifest(path.with_name(path.stem + ".VisualElementsManifest.xml"), None, pixels)
         if artwork:
             return artwork
     if source:
-        icon = _extract_icon(source, index, pixels)
+        if source.suffix.lower() == ".svg":
+            icon = _render_svg_icon(source, pixels)
+        else:
+            icon = _extract_icon(source, index, pixels)
         if icon:
             return icon
     if path.suffix.lower() == ".exe" and path.is_file():

@@ -30,6 +30,8 @@ assets/example.txt           附加资源
 
 `pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
 
+`pack.json` 的 `icon` 和卡片列表的 `schema.icon`、`schema.add_icon` 等图标字段可填一个图标字符，也可填 `{"glyph":"字符"}`，或填 `{"file":"assets/icon.svg"}`、`{"file":"assets/icon.ico"}` 引用组件包内 `assets/` 目录下的图标文件。图标文件只支持静态 SVG 与 ICO，SVG 不超过 256 KiB，ICO 不超过 1 MiB。SVG 图标须为 UTF-8 文本，不能包含脚本、事件属性、外部链接、`url(`、`<style>`、`<use>`、`<image>`、`<foreignObject>`、`<iframe>`、`<object>`、`<embed>` 等标签，在界面中按当前主题颜色统一着色；ICO 图标保留原始颜色。
+
 ## 页面、浮窗和首页卡片
 
 页面和浮窗都包含 `title`、可选的 `description` 和 `entries`，版本号只写在清单中。地址由组件 ID、冒号和去掉扩展名的相对路径组成
@@ -155,7 +157,7 @@ assets/example.txt           附加资源
 
 ## 卡片列表
 
-卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 可设为图标字符，也可设为 `{"field":"enabled","enabled":"启用图标","disabled":"禁用图标"}`，字段值为 `false` 时使用禁用图标。
+卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 可设为图标字符或上述图标对象，也可设为 `{"field":"enabled","enabled":"启用图标","disabled":"禁用图标"}`，字段值为 `false` 时使用禁用图标，`enabled` 和 `disabled` 同样支持图标对象。`schema.add_icon` 设置添加入口的图标，支持相同格式。
 
 绑定数据键后，可用 `schema.reorder: true` 启用拖动排序并自动保存。`schema.expandable.actions` 提供卡片展开后的按钮，支持普通按钮的 `open_page`、`open_popup`、`run`、`save_data` 和 `close_popup`，也支持 `{"label":"切换状态","action":"toggle_field","field":"enabled"}` 和 `{"label":"删除","action":"delete_record"}`，这两个数据动作会立即保存。`toggle_field` 操作的字段必须是布尔值。`schema.add_entry: true` 显示添加入口，`add_title` 设置标题，`add_action` 指定普通按钮动作，例如打开组件浮窗。外部运行动作仍需声明对应权限。完整示例见 `components/components_example/components/pages/cards.json`。
 

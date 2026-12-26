@@ -36,3 +36,9 @@ LICENSE_BUNDLE_DIR = (
     if getattr(sys, "frozen", False)
     else APPLICATION_DIR
 )
+
+
+def dashboard_icon_spec():
+    """返回桌面和设置列表中仪表盘入口的图标来源"""
+    path = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT)) / "icon-line.svg"
+    return str(path) if path.is_file() else "\ue713"
