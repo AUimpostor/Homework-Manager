@@ -23,7 +23,7 @@ from PySide6.QtGui import (
     QColor, QFont, QIcon, QIconEngine, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPixmap,
 )
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QLabel, QStyleOption
+from PySide6.QtWidgets import QApplication, QLabel
 from dashboard.resources import file_stamp
 from dashboard.theme import ACCENT, DARK_MODE, theme_color
 
@@ -237,15 +237,17 @@ class _IconEngine(QIconEngine):
         return [QSize(self.size, self.size)]
 
     def paint(self, painter, rect, mode, state):
+        painter.save()
+        if mode == QIcon.Mode.Disabled:
+            painter.setOpacity(painter.opacity() * 0.4)
         paint_icon(painter, rect, self.spec, self.color, min(rect.width(), rect.height()) * 0.85)
+        painter.restore()
 
     def pixmap(self, size, mode, state):
         pixmap = QPixmap(size)
         pixmap.fill(Qt.GlobalColor.transparent)
         with QPainter(pixmap) as painter:
             self.paint(painter, pixmap.rect(), mode, state)
-        if mode == QIcon.Mode.Disabled:
-            return QApplication.style().generatedIconPixmap(mode, pixmap, QStyleOption())
         return pixmap
 
     def scaledPixmap(self, size, mode, state, scale):

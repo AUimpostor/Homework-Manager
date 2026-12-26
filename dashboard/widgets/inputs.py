@@ -1030,6 +1030,10 @@ class DashboardColorButton(_HoverEvents, QPushButton):
                 background = _interpolate_color(self._color, QColor("#ffffff"), 0.48)
             elif self._disabled_color is not None:
                 background = QColor(self._disabled_color)
+            else:
+                background = _interpolate_color(
+                    self._color, QColor(theme_color("#ffffff")), 0.48
+                )
         border_color = _interpolate_color(
             self._color.darker(115),
             self._color.darker(130),

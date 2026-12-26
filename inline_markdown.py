@@ -32,11 +32,12 @@ _TOKEN = re.compile(
 )
 
 
-def inline_parts(text):
-    """Return (text, styles) spans, pairing delimiters only on the same line."""
+def _source_parts(text):
+    """保留原始转义和源码位置，供显示和选区编辑共用"""
+    base = 0
     for row, line in enumerate(text.split("\n")):
         if row:
-            yield "\n", frozenset()
+            yield base - 1, "\n", frozenset()
         tokens = list(_TOKEN.finditer(line))
         stack = []
         pairs = {}
@@ -59,7 +60,7 @@ def inline_parts(text):
         offset = 0
         for index, token in enumerate(tokens):
             if token.start() > offset:
-                yield line[offset:token.start()], frozenset(styles)
+                yield base + offset, line[offset:token.start()], frozenset(styles)
             marker = token.group()
             if index in pairs:
                 tag, change = pairs[index]
@@ -67,11 +68,78 @@ def inline_parts(text):
                     styles[style] += change
                     if not styles[style]:
                         del styles[style]
+                offset = token.end()
+                continue
             else:
-                yield marker[1:] if marker.startswith("\\") else marker, frozenset(styles)
+                if marker.startswith("\\"):
+                    yield base + token.start() + 1, marker[1:], frozenset(styles)
+                else:
+                    yield base + token.start(), marker, frozenset(styles)
             offset = token.end()
         if offset < len(line):
-            yield line[offset:], frozenset(styles)
+            yield base + offset, line[offset:], frozenset(styles)
+        base += len(line) + 1
+
+
+def inline_parts(text):
+    """Return (text, styles) spans, pairing delimiters only on the same line."""
+    for _, part, styles in _source_parts(text):
+        yield part[1:] if part.startswith("\\") and _TOKEN.fullmatch(part) else part, styles
+
+
+def toggle_inline_style(text, start, end, marker):
+    """按可见字符切换格式，返回更新后的源码及选区边界"""
+    tag = _TAGS[marker]
+    chars = [
+        (pos + i, char, styles)
+        for pos, part, styles in _source_parts(text)
+        for i, char in enumerate(part)
+    ]
+    selected = [styles for pos, char, styles in chars
+                if start <= pos < end and not char.isspace()]
+    if not selected:
+        return text, start, end
+    remove = all(tag in styles for styles in selected)
+    runs = []
+    for pos, char, styles in chars:
+        if start <= pos < end and char != "\n":
+            styles = styles - {tag} if remove else styles | {tag}
+        runs.append(styles)
+    # 行内标记的内侧不能紧邻空白
+    for indices, step in ((range(len(chars)), -1), (reversed(range(len(chars))), 1)):
+        for i in indices:
+            if chars[i][1].isspace():
+                neighbor = i + step
+                runs[i] &= runs[neighbor] if 0 <= neighbor < len(chars) else frozenset()
+
+    markers = {style: token for token, style in _TAGS.items()}
+    output = []
+    active = []
+    length = 0
+    first = last = None
+    for i, (pos, char, _) in enumerate(chars):
+        styles = runs[i]
+        while active and not styles.issuperset(active):
+            token = markers[active.pop()]
+            output.append(token)
+            length += len(token)
+        for style in sorted(styles.difference(active)):
+            active.append(style)
+            output.append(markers[style])
+            length += len(markers[style])
+        if start <= pos < end:
+            if first is None:
+                first = length
+            last = length + 1
+        output.append(char)
+        length += 1
+    output.extend(markers[style] for style in reversed(active))
+    result = "".join(output)
+    # 相邻星号可能合并为另一种标记，避免把无法表达的格式写回正文
+    actual = [(char, styles) for _, part, styles in _source_parts(result) for char in part]
+    if actual != [(char, runs[i]) for i, (_, char, _) in enumerate(chars)]:
+        return text, start, end
+    return result, first, last
 
 
 def _plain_text(text):

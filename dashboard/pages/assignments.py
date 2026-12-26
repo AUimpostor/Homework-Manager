@@ -43,6 +43,7 @@ from config import (
     save_assignment_data,
     save_config,
 )
+from inline_markdown import toggle_inline_style
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import (
@@ -474,6 +475,7 @@ class DashboardAssignmentPage(DashboardPage):
         format_row = QHBoxLayout()
         format_row.setContentsMargins(0, 0, 0, 0)
         format_row.setSpacing(max(4, round(6 * self._scale)))
+        format_buttons = []
         for label, glyph, marker in (
             ("粗体", "\uE8DD", "**"),
             ("斜体", "\uE8DB", "*"),
@@ -490,33 +492,53 @@ class DashboardAssignmentPage(DashboardPage):
             button.setFixedSize(button_size, button_size)
             button.setIcon(make_icon(glyph, "#25252a", icon_size))
             button.setIconSize(QSize(icon_size, icon_size))
+            format_buttons.append(button)
 
             def apply_format(marker=marker):
                 cursor = text_editor.textCursor()
-                selected = cursor.selectedText().replace("\u2029", "\n")
-                cursor.beginEditBlock()
-                if selected:
-                    start = cursor.selectionStart()
-                    cursor.insertText(marker + selected + marker)
-                    cursor.setPosition(start + len(marker))
-                    cursor.setPosition(
-                        start + len(marker) + len(selected),
-                        QTextCursor.MoveMode.KeepAnchor,
-                    )
-                else:
-                    cursor.insertText(marker + marker)
-                    cursor.movePosition(
-                        QTextCursor.MoveOperation.Left,
-                        QTextCursor.MoveMode.MoveAnchor,
-                        len(marker),
-                    )
-                cursor.endEditBlock()
+                if not cursor.hasSelection():
+                    return
+                # Qt 光标以 UTF-16 计数，只重写选区涉及的完整行
+                start, end = cursor.selectionStart(), cursor.selectionEnd()
+                cursor.setPosition(start)
+                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+                base = cursor.position()
+                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+                )
+                source = cursor.selectedText().replace("\u2029", "\n")
+                encoded = source.encode("utf-16-le")
+                result, left, right = toggle_inline_style(
+                    source,
+                    len(encoded[:2 * (start - base)].decode("utf-16-le")),
+                    len(encoded[:2 * (end - base)].decode("utf-16-le")),
+                    marker,
+                )
+                if result == source:
+                    return
+                cursor.insertText(result)
+                cursor.setPosition(base + len(result[:left].encode("utf-16-le")) // 2)
+                cursor.setPosition(
+                    base + len(result[:right].encode("utf-16-le")) // 2,
+                    QTextCursor.MoveMode.KeepAnchor,
+                )
                 text_editor.setTextCursor(cursor)
 
             button.clicked.connect(
                 lambda _checked=False, apply=apply_format: apply()
             )
             format_row.addWidget(button)
+
+        def update_format_buttons():
+            enabled = text_editor.textCursor().hasSelection()
+            for button in format_buttons:
+                button.setEnabled(enabled)
+
+        text_editor.cursorPositionChanged.connect(update_format_buttons)
+        text_editor.selectionChanged.connect(update_format_buttons)
+        text_editor.textChanged.connect(update_format_buttons)
+        update_format_buttons()
         format_row.addStretch(1)
         form.addLayout(format_row)
         form.addWidget(text_editor)
