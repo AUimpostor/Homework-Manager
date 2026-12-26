@@ -145,9 +145,9 @@ class FlowLayout(QLayout):
 class _ActionFlowHost(QWidget):
     """动作按钮容器：宽度不足时换行，并在宽度变化时通知刷新卡片高度"""
 
-    def __init__(self, parent=None, spacing=8):
+    def __init__(self, parent=None, spacing=8, *, alignment=Qt.AlignmentFlag.AlignRight):
         super().__init__(parent)
-        self.flow = FlowLayout(self, spacing, alignment=Qt.AlignmentFlag.AlignRight)
+        self.flow = FlowLayout(self, spacing, alignment=alignment)
         self._height_refresh = None
         self._last_width = -1
 

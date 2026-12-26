@@ -33,6 +33,41 @@ from PySide6.QtGui import QImage
 from dashboard.resources import file_stamp
 
 
+def registered_applications():
+    script = r'''[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$ErrorActionPreference = 'Stop'
+$folder = (New-Object -ComObject Shell.Application).Namespace('shell:AppsFolder')
+$apps = @($folder.Items() | Select-Object Name, Path)
+ConvertTo-Json -InputObject $apps -Compress'''
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                            capture_output=True, check=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+    return {app["Path"]: app["Name"] for app in json.loads(result.stdout.decode("utf-8-sig"))
+            if app.get("Path") and app.get("Name")}
+
+
+class _ShellFileInfo(ctypes.Structure):
+    _fields_ = [("icon", ctypes.c_void_p), ("index", ctypes.c_int), ("attributes", ctypes.c_uint),
+                ("name", ctypes.c_wchar * 260), ("type_name", ctypes.c_wchar * 80)]
+
+
+def application_image(target):
+    # Virtual AppsFolder entries have no filesystem icon source.
+    shell = ctypes.windll.shell32
+    pidl = ctypes.c_void_p()
+    info = _ShellFileInfo()
+    try:
+        if shell.SHParseDisplayName(target, None, ctypes.byref(pidl), 0, None) == 0:
+            # SHGFI_PIDL | SHGFI_ICON
+            shell.SHGetFileInfoW(pidl, 0, ctypes.byref(info), ctypes.sizeof(info), 0x108)
+            if info.icon:
+                return QImage.fromHICON(info.icon)
+        return QImage()
+    finally:
+        if info.icon:
+            ctypes.windll.user32.DestroyIcon(ctypes.c_void_p(info.icon))
+        ctypes.windll.ole32.CoTaskMemFree(pidl)
+
+
 class ApplicationIcon(NamedTuple):
     path: Path
     image: QImage

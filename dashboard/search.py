@@ -15,7 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
+from functools import lru_cache
+
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,7 +25,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
+    QGraphicsOpacityEffect,
     QSizePolicy,
+    QToolButton,
     QWidget,
 )
 
@@ -32,6 +36,21 @@ from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.widgets.painting import _paint_pixel_border, make_icon
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
 from inline_markdown import inline_tooltip
+from pypinyin import Style, lazy_pinyin
+
+
+@lru_cache(maxsize=8192)
+def search_variants(text):
+    text = str(text).casefold()
+    characters = lazy_pinyin(text, style=Style.NORMAL, errors=lambda value: list(value))
+    initials = lazy_pinyin(text, style=Style.FIRST_LETTER, errors=lambda value: list(value))
+    return text, "".join(characters).casefold(), "".join(initials).casefold()
+
+
+def matches_query(query, *texts):
+    terms = str(query).casefold().split()
+    variants = tuple(variant for text in texts for variant in search_variants(text))
+    return all(any(term in variant for variant in variants) for term in terms)
 
 
 class SearchLineEdit(MarkdownLineEdit):
@@ -49,6 +68,36 @@ class SearchLineEdit(MarkdownLineEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._border_width = self.BORDER_WIDTH
+        self._search_icon_opacity = 1.0
+        self._indicator_animation = QVariantAnimation(self)
+        self._indicator_animation.setDuration(150)
+        self._indicator_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._indicator_animation.valueChanged.connect(self._set_indicator_progress)
+        self.textChanged.connect(self._animate_indicators)
+        self._clear_opacity = None
+
+    def setClearButtonEnabled(self, enabled):
+        super().setClearButtonEnabled(enabled)
+        button = self.findChild(QToolButton)
+        if button is None or self._clear_opacity is not None:
+            return
+        effect = QGraphicsOpacityEffect(button)
+        effect.setOpacity(0.0 if not self.text() else 1.0)
+        button.setGraphicsEffect(effect)
+        self._clear_opacity = effect
+        self._animate_indicators(self.text())
+
+    def _animate_indicators(self, text):
+        self._indicator_animation.stop()
+        self._indicator_animation.setStartValue(self._search_icon_opacity)
+        self._indicator_animation.setEndValue(0.0 if text else 1.0)
+        self._indicator_animation.start()
+
+    def _set_indicator_progress(self, value):
+        self._search_icon_opacity = float(value)
+        if self._clear_opacity is not None:
+            self._clear_opacity.setOpacity(1.0 - self._search_icon_opacity)
+        self.update()
 
     def set_border_width(self, width):
         width = max(1, round(width))
@@ -80,8 +129,9 @@ class SearchLineEdit(MarkdownLineEdit):
                      round((height - size) / 2), size, size)
         icon = make_icon("\uE721", "#b5c2c9" if DARK_MODE else "#6e6a72", size)
         painter.save()
+        painter.setOpacity(self._search_icon_opacity)
         if not self.hasFocus():
-            painter.setOpacity(150 / 255)
+            painter.setOpacity(self._search_icon_opacity * 150 / 255)
         icon.paint(painter, rect)
         painter.restore()
 
@@ -196,7 +246,7 @@ class GlobalSearchPopup(QListWidget):
             glyph = entry["glyph"]
             key = glyph if isinstance(glyph, (str, tuple)) else repr(glyph)
             if key not in icons:
-                icons[key] = make_icon(glyph, theme_color("#25252a"), self._icon_size)
+                icons[key] = make_icon(glyph, theme_color(ACCENT), self._icon_size)
             item = QListWidgetItem(icons[key], entry["title"])
             item.setData(Qt.ItemDataRole.UserRole, entry)
             item.setToolTip(inline_tooltip(entry["description"]))
@@ -302,7 +352,7 @@ class GlobalSearchController(QObject):
         if key != getattr(self, "_index_key", None):
             self._index = [
                 (entry, entry["title"].casefold(),
-                 " ".join((entry["title"], entry["description"])).casefold())
+                 search_variants(" ".join((entry["title"], entry["description"]))))
                 for entry in dashboard._global_search_entries()
             ]
             self._index_key = key
@@ -323,10 +373,9 @@ class GlobalSearchController(QObject):
         if not query:
             self.popup.hide()
             return
-        terms = query.split()
         ranked = []
-        for order, (entry, title, haystack) in enumerate(self._search_index()):
-            if not all(term in haystack for term in terms):
+        for order, (entry, title, variants) in enumerate(self._search_index()):
+            if not all(any(term in variant for variant in variants) for term in query.split()):
                 continue
             target = entry["target"]
             if target[0] in ("home", "component"):

@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QLabel, QMenu, QScrollArea, QScroller, QWidget,
 )
 from shiboken6 import isValid
+from pypinyin import Style, lazy_pinyin
 
 from appInfo import APP_NAME
 from assignment_schedule import schedule_snapshot
@@ -56,18 +57,22 @@ from dashboard.builtin_pages import registered_page_card_details
 from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu, PopupHost
+from dashboard.search import matches_query
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
-from dashboard.widgets.inputs import SettingsLineEdit
+from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
+from dashboard.widgets.layouts import _ActionFlowHost
 from dashboard.window_effects import InputGuard
 from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
+    APPS_FOLDER, is_application,
     CELL, SIZES, TILES_FILE, grid_columns, grid_positions, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
     read_board, save_board, supported,
 )
 from desktop_tile_assets import (
+    application_image, registered_applications,
     ApplicationIcon, TileArtwork, cached_image, file_stamp, resolve_tile_assets, save_image, shortcut_batch,
 )
 from desktop_wallpaper import Wallpaper
@@ -840,7 +845,7 @@ class Tile(QWidget):
             if self.height() < 70:
                 painter.end()
                 return
-            painter.setFont(font(12, "Segoe UI"))
+            painter.setFont(font(12))
             if self.custom_color is not None and not self.translucent:
                 painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
             elif self.tile_foreground is not None:
@@ -1122,7 +1127,7 @@ class Desktop(PopupHost, QWidget):
                 self._app_canvas.deleteLater()
             self._app_canvas = self._build_canvas(left, True)
             self._app_layout = layout
-            self._app_tiles = [tile for tile in self._app_canvas.findChildren(Tile) if tile.path]
+            self._app_tiles = [tile for tile in self._app_canvas.findChildren(Tile) if isinstance(tile.path, Path)]
             for tile in self._app_tiles:
                 previous = TILE_ASSET_CACHE.pending.get(tile.path)
                 if previous and previous.done():
@@ -1416,7 +1421,8 @@ class Desktop(PopupHost, QWidget):
         try:
             os.startfile(path)
         except OSError:
-            show_windows_notification(f"无法打开 {path.stem}", "桌面")
+            label = "应用" if isinstance(path, str) else path.stem
+            show_windows_notification(f"无法打开 {label}", "桌面")
 
     def commit(self, board, *, moves=(), removed=None, restored=None, moved_group=None):
         group_layout(board["groups"], self.grid_count)
@@ -1521,16 +1527,21 @@ class Desktop(PopupHost, QWidget):
                 ghost.show()
                 ghost.raise_()
 
-    def pin(self, group, paths, position=None, *, from_add=False):
+    def pin(self, group, paths, position=None, *, from_add=False, application_names=None):
         board = deepcopy(self.board)
         section = board["groups"][group]
         items = section["tiles"]
         template = section.get("add_tile") or {"size": "中"}
         style = {key: template[key] for key in ("size", "color", "opacity") if key in template}
-        existing = {Path(item["path"]) for item in items}
+        existing = {item["path"] if is_application(item["path"]) else Path(item["path"]) for item in items}
         added = []
         for path in paths:
-            if supported(path) and (path.is_file() or path.is_dir()) and path not in existing:
+            if path in existing:
+                continue
+            if application_names and path in application_names and is_application(path):
+                added.append({"path": path, "name": application_names[path], **style})
+                existing.add(path)
+            elif supported(path) and (path.is_file() or path.is_dir()):
                 is_folder = path.is_dir()
                 name = path.stem if path.suffix.lower() in (".exe", ".lnk") and not is_folder else path.name
                 added.append({"path": str(path), "name": name,
@@ -1574,10 +1585,113 @@ class Desktop(PopupHost, QWidget):
         if folder:
             self.pin(group, [Path(folder)], from_add=from_add)
 
+    def application_icon(self, target):
+        image = application_image(target)
+        if image.isNull():
+            return self.icons.icon(QFileIconProvider.IconType.File)
+        return QIcon(QPixmap.fromImage(image))
+
+    def choose_application(self, group, *, from_add=False):
+        try:
+            applications = registered_applications()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            show_windows_notification("无法读取 Windows 应用列表", "桌面")
+            return
+        if not applications:
+            show_windows_notification("没有找到已注册的应用", "桌面")
+            return
+        pinned = {item["path"] for item in self.board["groups"][group]["tiles"]}
+        sections = {key: [] for key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ#"}
+        for identifier, name in sorted(applications.items(), key=lambda pair: pair[1].casefold()):
+            first = name.lstrip()[:1]
+            if first.isascii() and first.isalpha():
+                initial = first.upper()
+            else:
+                phonetic = lazy_pinyin(first, style=Style.FIRST_LETTER, errors=lambda value: list(value))
+                initial = phonetic[0].upper() if phonetic else "#"
+                if len(initial) != 1 or initial not in sections:
+                    initial = "#"
+            sections.get(initial, sections["#"]).append((APPS_FOLDER + identifier, name))
+
+        search = SettingsLineEdit("")
+        search.setPlaceholderText("搜索应用")
+        entries = [{"type": "item", "control": search, "full_width": True}]
+        selected = {}
+        groups = []
+        pending = []
+
+        def accept():
+            if selected:
+                self.pin(group, selected.keys(), from_add=from_add, application_names=selected)
+                self.close_popup_page()
+
+        confirm = {"label": "固定", "color": self.accent, "callback": accept, "enabled": False}
+
+        def toggle(button, target, name):
+            if button.isChecked():
+                selected[target] = name
+            else:
+                selected.pop(target, None)
+            button.setColor(self.accent if button.isChecked() else button.property("originalColor"))
+            confirm["button"].setEnabled(bool(selected))
+
+        for letter, apps in sections.items():
+            if not apps:
+                continue
+            host = _ActionFlowHost(alignment=ALIGN.AlignLeft)
+            entry = {"type": "item", "label": letter, "control": host, "full_width": True}
+            entries.append(entry)
+            buttons = []
+            groups.append((entry, buttons))
+            for target, name in apps:
+                button = DashboardColorButton(name, parent=host)
+                button.setToolTip(name)
+                button.setFixedWidth(248)
+                button.setText(button.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 204))
+                button.setCheckable(True)
+                button.setProperty("originalColor", button.color())
+                if target in pinned:
+                    button.setChecked(True)
+                    button.setEnabled(False)
+                    button.setColor(self.accent)
+                    button.setToolTip(f"{name}（已固定）")
+                button.clicked.connect(lambda checked=False, b=button, t=target, n=name: toggle(b, t, n))
+                host.flow.addWidget(button)
+                buttons.append((name.casefold(), button))
+                pending.append((target, button))
+
+        def filter_apps(text):
+            query = text.strip()
+            for entry, buttons in groups:
+                for name, button in buttons:
+                    button.setVisible(matches_query(query, name))
+                entry["row"].setVisible(any(matches_query(query, name) for name, _ in buttons))
+
+        entries.append({"type": "actions", "footer": True, "buttons": [
+            {"label": "取消", "callback": self.close_popup_page}, confirm,
+        ]})
+        self.show_top_level_popup("选择应用", fullscreen=True, width=1100, height=820, entries=entries)
+        search.textChanged.connect(filter_apps)
+        search.setFocus()
+
+        # Yield to the popup between Shell icon requests.
+        pending.reverse()
+        timer = QTimer(search)
+
+        def load_icon():
+            target, button = pending.pop()
+            button.setIcon(self.application_icon(target))
+            if not pending:
+                timer.stop()
+
+        timer.timeout.connect(load_icon)
+        timer.start(1)
+
     def choose_tile_target(self, group, tile):
         menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
-        files = _menu_icon(menu.addAction("选择文件"), "\uE7C3")
-        folder = _menu_icon(menu.addAction("选择文件夹"), "\uE8B7")
+        files = _menu_icon(menu.addAction("文件"), "\uE7C3")
+        folder = _menu_icon(menu.addAction("文件夹"), "\uE8B7")
+        application = _menu_icon(menu.addAction("应用"), "\uECAA")
         _space_menu_labels(menu)
         selected = menu.exec_at(tile.mapToGlobal(tile.rect().bottomLeft()))
         menu.deleteLater()
@@ -1585,6 +1699,8 @@ class Desktop(PopupHost, QWidget):
             self.choose(group, from_add=True)
         elif selected == folder:
             self.choose_folder(group, from_add=True)
+        elif selected == application:
+            self.choose_application(group, from_add=True)
 
     def move_tile(self, source, target, position=None, *, preview=False):
         if source == target and position is None:
@@ -1867,10 +1983,18 @@ class Desktop(PopupHost, QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
+            if index != -1 and not is_application(item["path"]):
                 more = AnimatedActionMenu.for_dashboard(menu, 1.0)
                 more.setTitle("更多")
                 menu.addMenu(more)
                 actions[_menu_icon(more.addAction("打开所在位置"), "\uE8B7")] = ("location", None)
+                actions[_menu_icon(more.addAction("属性"), "\uE946")] = ("properties", None)
+                try:
+                    path = Path(item["path"])
+                    if path.is_file() and path.suffix.lower() not in {".lnk", ".url", ".exe"}:
+                        actions[_menu_icon(more.addAction("打开方式"), "\uE8E5")] = ("open_with", None)
+                except (OSError, TypeError, ValueError):
+                    pass
                 actions[_menu_icon(more.addAction("以管理员身份运行"), "\uE7EF")] = ("admin", None)
             for action, opacity in _opacity_menu(menu, _tile_opacity(item)).items():
                 actions[action] = ("opacity", opacity)
@@ -1902,6 +2026,7 @@ class Desktop(PopupHost, QWidget):
         menu.addMenu(add)
         actions[_menu_icon(add.addAction("文件"), "\uE7C3")] = ("add", None)
         actions[_menu_icon(add.addAction("文件夹"), "\uE8B7")] = ("add_folder", None)
+        actions[_menu_icon(add.addAction("应用"), "\uECAA")] = ("add_application", None)
         grid_view = menu.addAction("网格和边界视图")
         if self.grid_view_enabled:
             _menu_icon(grid_view, "\uE73E")
@@ -1920,7 +2045,7 @@ class Desktop(PopupHost, QWidget):
             return
         command, value = actions[selected]
         if command == "open":
-            return self.launch(Path(item["path"]))
+            return self.launch(item["path"] if is_application(item["path"]) else Path(item["path"]))
         if command == "grid_view":
             self.grid_view_enabled = not self.grid_view_enabled
             self.grid_view.setVisible(self.grid_view_enabled)
@@ -1934,6 +2059,20 @@ class Desktop(PopupHost, QWidget):
             except OSError:
                 show_windows_notification(f"无法打开 {path.name} 所在位置", "桌面")
             return
+        if command in {"properties", "open_with"}:
+            path = Path(item["path"])
+            try:
+                if not path.exists():
+                    raise FileNotFoundError(path)
+                if command == "properties":
+                    if ct.windll.shell32.ShellExecuteW(None, "properties", str(path.absolute()), None, None, 1) <= 32:
+                        raise OSError
+                else:
+                    subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(path.absolute())])
+            except OSError:
+                label = "属性" if command == "properties" else "打开方式"
+                show_windows_notification(f"无法打开 {path.name} 的{label}", "桌面")
+            return
         if command == "admin":
             path = Path(item["path"])
             if ct.windll.shell32.ShellExecuteW(None, "runas", str(path), None, None, 1) <= 32:
@@ -1943,6 +2082,8 @@ class Desktop(PopupHost, QWidget):
             return self.choose(group)
         if command == "add_folder":
             return self.choose_folder(group)
+        if command == "add_application":
+            return self.choose_application(group)
         if command == "move":
             return self.move_tile((group, index), (value, None))
         if command == "rename_group":
@@ -2361,9 +2502,11 @@ class Desktop(PopupHost, QWidget):
                         tile.action = lambda g=group, t=tile: self.choose_tile_target(g, t)
                         tile.slot = (group, -1)
                     else:
-                        path = Path(item["path"])
+                        path = item["path"] if is_application(item["path"]) else Path(item["path"])
                         tile = Tile(canvas, self, item["name"], lambda p=path: self.launch(p))
                         tile.path = path
+                        if isinstance(path, str):
+                            tile.icon = self.application_icon(path)
                         tile.slot = (group, index)
                     color = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
                     tile.custom_color = color if color.isValid() else None

@@ -29,6 +29,12 @@ from dashboard.resources import APPLICATION_DIR
 TILES_FILE = custom_directory(APPLICATION_DIR) / "desktop" / "tiles.json"
 SIZES = {"小": (1, 1), "中": (2, 2), "宽": (4, 2), "大": (4, 4)}
 CELL = 48
+APPS_FOLDER = "shell:AppsFolder\\"
+
+
+def is_application(target):
+    return (target.startswith(APPS_FOLDER) and len(target) > len(APPS_FOLDER)
+            and "\0" not in target)
 
 
 def supported(path):
@@ -48,8 +54,7 @@ def read_board(path):
         for item in group["tiles"]:
             if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
                     or not isinstance(item.get("path"), str)
-                    or not Path(item["path"]).is_absolute()
-                    or (item.get("type") != "folder" and not supported(Path(item["path"])))
+                    or not (is_application(item["path"]) or supported(Path(item["path"])))
                     or not isinstance(item.get("size"), str) or item["size"] not in SIZES):
                 raise ValueError("无效的磁贴")
     return board
