@@ -24,10 +24,20 @@ from dashboard.theme import DARK_MODE, theme_color
 
 def enable_touch_scrolling(scroll_area):
     """启用 QScrollArea 的触屏拖动及惯性滚动"""
+    viewport = scroll_area.viewport()
     QScroller.grabGesture(
-        scroll_area.viewport(),
+        viewport,
         QScroller.ScrollerGestureType.TouchGesture,
     )
+    scroller = QScroller.scroller(viewport)
+    for scrollbar in (
+        scroll_area.verticalScrollBar(),
+        scroll_area.horizontalScrollBar(),
+    ):
+        scrollbar.sliderPressed.connect(scroller.stop)
+        scrollbar.actionTriggered.connect(
+            lambda _action, active_scroller=scroller: active_scroller.stop()
+        )
 
 
 class _AutoHideScrollBars(QObject):
