@@ -965,6 +965,11 @@ def main():
     desktop_active = component_running("desktop")
     if not desktop_active:
         ensure_display_running()
+        if load_config(CONFIG_FILE).get("auto_start_desktop", False):
+            try:
+                launch_component("desktop")
+            except OSError as error:
+                show_windows_notification(f"无法启动桌面：{error}", "桌面")
     tray_click_action = load_tray_click_action()
 
     housekeeping_stop = threading.Event()

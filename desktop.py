@@ -267,19 +267,26 @@ class Sidebar(QWidget):
         return round(side + (PANE - side) * progress)
 
     def paintEvent(self, event):
-        if not self.progress and not self.isWindow():
+        separator = getattr(self, "separator_y", None)
+        if not self.progress and not self.isWindow() and separator is None:
             return
         painter = QPainter(self)
         if self.native or not self.progress:
             # Fully transparent pixels in a layered window pass mouse clicks through.
             painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
-        else:
+        elif self.progress:
             tint = self.desk.background_color()
             tint.setAlpha(242)
             painter.fillRect(self.rect(), tint)
             accent = QColor(self.desk.accent)
             accent.setAlpha(51 if self.desk.dark else 102)
             painter.fillRect(self.rect(), accent)
+        if separator is not None:
+            color = QColor(self.desk.ink)
+            color.setAlpha(90)
+            painter.setPen(color)
+            margin = min(16, max(2, self.width() // 4))
+            painter.drawLine(margin, separator, self.width() - margin, separator)
         painter.end()
 
 
@@ -618,7 +625,7 @@ class Tile(QWidget):
             painter.restore()
         if self.glyph:
             if self in desk.buttons[1:3]:
-                top = 4 + round(desk.sidebar.selection_position * self.height()) - self.y()
+                top = desk.buttons[0].y() + round(desk.sidebar.selection_position * self.height()) - self.y()
                 painter.fillRect(0, top, 4, self.height(), desk.accent)
             if self.selected:
                 if not active:
@@ -1574,15 +1581,18 @@ class Desktop(QWidget):
 
     def place_sidebar(self):
         total = len(self.buttons)
-        side = max(1, min(RAIL, (self.height() - 4) // max(5, total)))
+        lowered = bool(self.config.get("desktop_lower_start_sidebar", False))
+        gap = min(12, max(0, self.height() - 4 - total)) if lowered else 0
+        side = max(1, min(RAIL, (self.height() - 4 - gap) // max(5, total)))
         width = self.sidebar.visible_width(side, self.sidebar.progress)
         origin = self.mapToGlobal(QPoint()) if self.sidebar.isWindow() else QPoint()
         self.sidebar.setGeometry(origin.x(), origin.y(), width, self.height())
+        self.sidebar.separator_y = self.height() - (total - 3) * side - gap // 2 if lowered else None
         self.sidebar.update()
         for index, button in enumerate(self.buttons):
             if index < 3:
                 button.selected = index == (2 if self.apps else 1)
-                y = 4 + side * index
+                y = (self.height() - total * side - gap if lowered else 4) + side * index
             else:
                 button.selected = False
                 y = self.height() - (total - index) * side

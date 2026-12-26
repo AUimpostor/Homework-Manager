@@ -214,6 +214,8 @@ DEFAULT_CONFIG = {
     "assignment_alignment": "right",
     "title_theme": "basic_color_block",
     "auto_start_display": False,
+    "auto_start_desktop": False,
+    "desktop_lower_start_sidebar": False,
     "tray_click_action": "fluent_dashboard",
     "open_action": "fluent_dashboard",
     "school": "",

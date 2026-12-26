@@ -2,7 +2,29 @@
   "entries": [
     {
       "type": "title",
-      "label": "侧边栏"
+      "label": "启动",
+      "children": [
+        {
+          "type": "item",
+          "key": "auto_start_desktop",
+          "control_type": "switch",
+          "label": "开机启动",
+          "note": "随 Homework Manager 启动 Homework Manager 桌面"
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "侧边栏",
+      "children": [
+        {
+          "type": "item",
+          "key": "desktop_lower_start_sidebar",
+          "control_type": "switch",
+          "label": "下调“开始”侧边栏",
+          "note": "将开始、作业和应用移至操作和项目上方"
+        }
+      ]
     },
     {
       "type": "text",
