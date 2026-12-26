@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "type": "text",
+      "id": "desktop_notice",
+      "text": {
+        "$binding": "desktop_notice"
+      }
+    },
+    {
       "type": "title",
       "label": "启动",
       "children": [
@@ -106,13 +113,6 @@
           "data": {
             "$binding": "sidebar_items"
           }
-    },
-    {
-      "type": "text",
-      "id": "desktop_notice",
-      "text": {
-        "$binding": "desktop_notice"
-      }
     }
   ]
 }
