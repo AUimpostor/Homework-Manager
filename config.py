@@ -203,6 +203,57 @@ def normalize_desktop_sidebar_items(items):
     return result
 
 
+DESKTOP_INFO_POSITIONS = ("左上方", "右上方", "左下方", "右下方")
+DESKTOP_INFO_SIZES = {"小号": 16, "中号": 22, "大号": 30}
+DESKTOP_INFO_ALIGNMENTS = ("左侧", "中间", "右侧")
+DESKTOP_INFO_FIELDS = {
+    "date": ("作业修改日期", "%value% 作业"),
+    "modified": ("作业修改时间", "修改于 %value%"),
+    "clock": ("当前时间", "%value%"),
+    "custom": ("自定义信息", "%value%"),
+}
+
+
+DESKTOP_INFO_VALUE_FORMATS = {
+    "date": "%YY%-%MM%-%DD%",
+    "modified": "%hh%:%mm%:%ss%",
+    "clock": "%hh%:%mm%",
+}
+DESKTOP_DATE_TOKENS = ("%YY%", "%MM%", "%DD%")
+DESKTOP_TIME_TOKENS = ("%hh%", "%mm%", "%ss%")
+
+
+def desktop_info_order(value=None):
+    order = []
+    if isinstance(value, list):
+        for key in value:
+            if isinstance(key, str) and key in DESKTOP_INFO_FIELDS and key not in order:
+                order.append(key)
+    return order + [key for key in DESKTOP_INFO_FIELDS if key not in order]
+
+
+def desktop_info_items(value=None):
+    items = dict(value) if isinstance(value, dict) else {}
+    for key in DESKTOP_INFO_FIELDS:
+        item = dict(items[key]) if isinstance(items.get(key), dict) else {}
+        if key in DESKTOP_INFO_VALUE_FORMATS:
+            pattern = item.get("value_format")
+            if not isinstance(pattern, str) or not pattern.strip():
+                item["value_format"] = DESKTOP_INFO_VALUE_FORMATS[key]
+        if not isinstance(item.get("format"), str) or not item["format"].strip():
+            item["format"] = DESKTOP_INFO_FIELDS[key][1]
+        if not isinstance(item.get("enabled"), bool):
+            item["enabled"] = key == "date"
+        if item.get("alignment") not in DESKTOP_INFO_ALIGNMENTS:
+            item["alignment"] = "左侧"
+        if item.get("size") not in tuple(DESKTOP_INFO_SIZES):
+            item["size"] = "大号" if key == "date" else "中号"
+        if key == "custom" and not isinstance(item.get("text"), str):
+            item["text"] = ""
+        items[key] = item
+    return items
+
+
 DEFAULT_CONFIG = {
     "assignment_overview": True,
     "assignment_subjects": {},
@@ -228,6 +279,10 @@ DEFAULT_CONFIG = {
     "auto_start_display": False,
     "auto_start_desktop": False,
     "desktop_lower_start_sidebar": False,
+    "desktop_info_enabled": True,
+    "desktop_info_position": "右下方",
+    "desktop_info_items": desktop_info_items(),
+    "desktop_info_order": desktop_info_order(),
     "desktop_power_confirm": True,
     "desktop_hibernate_confirm": False,
     "tray_click_action": "fluent_dashboard",
@@ -555,6 +610,10 @@ def load_config(config_file):
         config["assignment_marker_side"] = DEFAULT_CONFIG["assignment_marker_side"]
     if not isinstance(config.get("assignment_marker_color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["assignment_marker_color"]):
         config["assignment_marker_color"] = DEFAULT_CONFIG["assignment_marker_color"]
+    config["desktop_info_items"] = desktop_info_items(config.get("desktop_info_items"))
+    config["desktop_info_order"] = desktop_info_order(config.get("desktop_info_order"))
+    if config.get("desktop_info_position") not in DESKTOP_INFO_POSITIONS:
+        config["desktop_info_position"] = "左上方"
     config["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
         config.get("desktop_sidebar_items")
     )

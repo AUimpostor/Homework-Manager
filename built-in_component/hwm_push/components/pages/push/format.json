@@ -3,11 +3,8 @@
     {
       "type": "title",
       "label": "邮件格式",
+      "note":"可用的变量：%date% 日期、%time% 时间、%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容",
       "children": [
-        {
-          "type": "text",
-          "text": "可用的变量：%date% 日期、%time% 时间、%t% 称呼、%s% 学校、%c% 班级、%asg% 作业内容"
-        },
         {
           "type": "item",
           "label": "标题",
@@ -43,11 +40,8 @@
     {
       "type": "title",
       "label": "钉钉格式",
+      "note":"可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容",
       "children": [
-        {
-          "type": "text",
-          "text": "可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容"
-        },
         {
           "type": "item",
           "label": "消息（Markdown）",

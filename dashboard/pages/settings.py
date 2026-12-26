@@ -29,6 +29,15 @@ from config import (
     desktop_exit_preferences, desktop_exit_needs_confirmation,
     DISPLAY_ANIMATION_REGISTRY,
     TITLE_THEME_REGISTRY,
+    DESKTOP_INFO_FIELDS,
+    DESKTOP_INFO_VALUE_FORMATS,
+    DESKTOP_DATE_TOKENS,
+    DESKTOP_TIME_TOKENS,
+    DESKTOP_INFO_POSITIONS,
+    DESKTOP_INFO_SIZES,
+    DESKTOP_INFO_ALIGNMENTS,
+    desktop_info_items,
+    desktop_info_order,
     TRAY_MENU_ACTIONS,
     backup_directory,
     create_custom_backup,
@@ -483,21 +492,114 @@ class DashboardSettingsPage(DashboardPage):
         )
         self._desktop_sidebar_items = [dict(item) for item in items]
         self._saved_desktop_sidebar_items = [dict(item) for item in items]
+        self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
+        self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
         entries = _load_dashboard_entries("settings/desktop.json", {
+            "info_positions": [(p, p) for p in DESKTOP_INFO_POSITIONS],
+            "info_items": self._info_records(),
+            "info_actions": self._info_actions,
+            "reorder_info_items": self._reorder_info_items,
             "sidebar_items": self._desktop_sidebar_records(),
             "sidebar_icon": self._desktop_sidebar_icon,
             "sidebar_actions": self._desktop_sidebar_actions,
             "add_sidebar_item": self._add_desktop_sidebar_item,
             "reorder_sidebar_items": self._reorder_desktop_sidebar_items,
-            "desktop_notice": "启用内置组件“桌面”后即可调整侧边栏",
+            "desktop_notice": "启用内置组件“桌面”后即可调整桌面设置",
         })
         self._render_schema(page, entries)
         components = self._category_components[page]
         self._desktop_sidebar_list = components["desktop_sidebar_items"]
+        self._info_list = components["desktop_info_items"]
+        info_switch = self._controls["desktop_info_enabled"]
+        position_row = next(
+            item["row"] for entry in entries for item in entry.get("children", ())
+            if item.get("key") == "desktop_info_position"
+        )
+        for widget in (position_row, self._info_list):
+            info_switch.toggled.connect(widget.setEnabled)
+            widget.setEnabled(info_switch.isChecked())
         notice = components["desktop_notice"]
         self._desktop_notice_host = notice.parentWidget()
         self._sync_desktop_category_state()
         return page
+
+    def _info_records(self):
+        records = []
+        for key in self._info_order:
+            title, _ = DESKTOP_INFO_FIELDS[key]
+            item = self._info_items[key]
+            value = item["text"].strip() if key == "custom" else "……"
+            preview = item["format"].replace("%value%", value or "未填写")
+            records.append({"id": key, "title": title, "enabled": item["enabled"],
+                            "subtitle": f"{item['size']}  {item['alignment']}"})
+        return records
+
+    def _reorder_info_items(self, records, _order):
+        self._info_order = desktop_info_order([record.get("id") for record in records])
+        self._mark_dirty("desktop_info_order")
+
+    def _info_actions(self, record):
+        enabled = self._info_items[record["id"]]["enabled"]
+        return [
+            {"label": "禁用" if enabled else "启用", "callback": self._toggle_info_item},
+            {"label": "更改", "callback": self._edit_info_item},
+        ]
+
+    def _update_info_item(self, key, **changes):
+        self._info_items[key].update(changes)
+        self._info_list.set_data(self._info_records())
+        self._queue_category_height_refresh()
+        self._mark_dirty("desktop_info_items")
+
+    def _toggle_info_item(self, record, _index=None):
+        key = record["id"]
+        self._update_info_item(key, enabled=not self._info_items[key]["enabled"])
+
+    def _edit_info_item(self, record, _index=None):
+        key = record["id"]
+        item = self._info_items[key]
+        size = SettingsComboBox()
+        for label in DESKTOP_INFO_SIZES:
+            size.addItem(label, label)
+        self._set_control_value(size, item["size"])
+        entries = [{"type": "item", "label": "文本大小", "control": size}]
+        alignment = SettingsComboBox()
+        for label in DESKTOP_INFO_ALIGNMENTS:
+            alignment.addItem(label, label)
+        self._set_control_value(alignment, item["alignment"])
+        entries.append({"type": "item", "label": "位置", "control": alignment})
+        if key == "custom":
+            field = SettingsLineEdit(item["text"])
+            entries.append({"type": "item", "label": "文本内容", "control": field})
+        else:
+            tokens = DESKTOP_DATE_TOKENS if key == "date" else DESKTOP_TIME_TOKENS
+            labels = ("年份", "月份", "日") if key == "date" else ("小时", "分钟", "秒")
+            variables = "、".join(f"{token} {label}" for token, label in zip(tokens, labels))
+            field = SettingsLineEdit(item["value_format"])
+            field.set_template_tokens(*tokens)
+            entries.append({"type": "item", "label": "日期格式" if key == "date" else "时间格式",
+                            "note": f"可用的变量：{variables}",
+                            "control": field})
+        template = SettingsLineEdit(item["format"])
+        template.set_template_tokens("%value%")
+        entries.append({"type": "item", "label": "显示格式", "control": template,
+                        "note": f"可用的变量：%value% {record['title']}"})
+
+        def commit():
+            changes = {"size": size.currentData(), "alignment": alignment.currentData(),
+                       "format": template.text().strip() or DESKTOP_INFO_FIELDS[key][1]}
+            if key == "custom":
+                changes["text"] = field.text()
+            else:
+                changes["value_format"] = field.text().strip() or DESKTOP_INFO_VALUE_FORMATS[key]
+            self._update_info_item(key, **changes)
+            self.dashboard.close_popup_page()
+
+        entries.append({"type": "actions", "footer": True, "buttons": [
+            {"label": "取消", "callback": self.dashboard.close_popup_page},
+            {"label": "确定", "callback": commit, "color": ACCENT},
+        ]})
+        self.dashboard.show_top_level_popup(record["title"], entries=entries)
 
     def _refresh_builtin_component_state(self):
         live = load_config(CONFIG_FILE)
@@ -928,6 +1030,9 @@ class DashboardSettingsPage(DashboardPage):
                 dict(item) for item in self._saved_desktop_sidebar_items
             ]
             self._refresh_desktop_sidebar_list()
+            self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
+            self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
+            self._info_list.set_data(self._info_records())
         self._animation_params.clear()
         self._title_theme_params.clear()
         self._tray_menu_prefs = None
@@ -1291,6 +1396,8 @@ class DashboardSettingsPage(DashboardPage):
             updated["tray_menu_action_order"] = list(order)
             updated["tray_menu_visible_actions"] = list(visible)
         if self._desktop_sidebar_items is not None:
+            updated["desktop_info_items"] = desktop_info_items(self._info_items)
+            updated["desktop_info_order"] = desktop_info_order(self._info_order)
             updated["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
                 self._desktop_sidebar_items
             )

@@ -15,7 +15,39 @@
     },
     {
       "type": "title",
-      "label": "侧边栏",
+      "label": "信息磁贴",
+      "children": [
+        {
+          "type": "item",
+          "key": "desktop_info_enabled",
+          "control_type": "switch",
+          "label": "启用信息磁贴",
+          "note": "在作业页的同一个磁贴中显示下方启用的信息"
+        },
+        {
+          "type": "item",
+          "key": "desktop_info_position",
+          "control_type": "combo",
+          "label": "信息磁贴位置",
+          "choices": {"$binding": "info_positions"}
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "id": "desktop_info_items",
+      "schema": {
+        "key": "id",
+        "item": {"title": "title", "subtitle": "subtitle"},
+        "icon": {"field": "enabled", "enabled": "\uE73E", "disabled": "\uE711"},
+        "reorder_callback": {"$binding": "reorder_info_items"},
+        "expandable": {"actions": {"$binding": "info_actions"}}
+      },
+      "data": {"$binding": "info_items"}
+    },
+    {
+      "type": "title",
+      "label": "“开始”侧边栏",
       "children": [
         {
           "type": "item",

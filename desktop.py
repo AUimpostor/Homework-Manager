@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 from appInfo import APP_NAME
 from assignment_schedule import schedule_snapshot
 from config import (
+    DESKTOP_DATE_TOKENS, DESKTOP_TIME_TOKENS, DESKTOP_INFO_SIZES, desktop_info_order,
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences, desktop_exit_needs_confirmation,
     backup_display_name, backup_modified_time, list_backups,
     load_assignment_data, load_config, normalize_desktop_sidebar_items,
@@ -81,11 +82,45 @@ from runtime import (
 
 TITLE = f"{APP_NAME} 桌面"
 ASSIGNMENTS = CONFIG_FILE.with_name("assignment.json")
+INFO_TILE = "\0desktop_info"
 ALIGN = Qt.AlignmentFlag
+INFO_ALIGNMENT = {"左侧": ALIGN.AlignLeft, "中间": ALIGN.AlignHCenter, "右侧": ALIGN.AlignRight}
 RAIL = 48
 PANE = 256
 TILE_ASSET_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-assets")
 TILE_OPACITY = {"清澈": 38, "朦胧": 100, "密实": 180}
+
+
+def info_lines(config, timestamp, now):
+    if not config["desktop_info_enabled"]:
+        return []
+    date, _, modified = timestamp.partition(" ")
+    items = config["desktop_info_items"]
+    values = {
+        "date": date,
+        "modified": modified,
+        "clock": now.strftime("%H:%M:%S"),
+        "custom": items["custom"]["text"].strip(),
+    }
+    lines = []
+    for key in desktop_info_order(config.get("desktop_info_order")):
+        value = values[key]
+        item = items[key]
+        if not item["enabled"]:
+            continue
+        if key != "custom":
+            if value:
+                tokens = DESKTOP_DATE_TOKENS if key == "date" else DESKTOP_TIME_TOKENS
+                parts = value.split("-" if key == "date" else ":")
+                value = item["value_format"]
+                for token, part in zip(tokens, parts):
+                    value = value.replace(token, part)
+            else:
+                value = "日期未知" if key == "date" else "时间未知"
+        text = item["format"].replace("%value%", value).strip()
+        if text:
+            lines.append((text, DESKTOP_INFO_SIZES[item["size"]], item["alignment"]))
+    return lines
 
 
 def _tile_opacity(style):
@@ -573,13 +608,28 @@ class Tile(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def prepare_subject(self, entries, width, scale=1., compact=False):
+    def prepare_subject(self, entries, width, scale=1., compact=False, *, info=False):
         config = self.desktop.config
         self.lines.clear()
         self.subject_scale = scale
         self.subject_width = math.floor(width / scale)
         self.padding = 8 if compact else 16
         inner = self.subject_width - 2 * self.padding
+        self.info = info
+        if info:
+            self.info_compact = compact
+            y = self.padding
+            for text, size, alignment in entries:
+                face = font(size)
+                flags = Qt.TextFlag.TextWrapAnywhere | INFO_ALIGNMENT[alignment]
+                height = QFontMetricsF(face).boundingRect(
+                    QRect(0, 0, inner, 0).toRectF(), flags, text
+                ).height()
+                rect = QRect(self.padding, y, inner, math.ceil(height))
+                self.lines.append((rect, face, flags, text))
+                y += rect.height() + self.padding // 2
+            self.resize(width, math.ceil((y + self.padding // 2) * scale))
+            return
         fonts = (font(22), font(17))
         self.right = config.get("assignment_alignment") == "right"
         self.percent = config["assignment_marker_size_percent"]
@@ -690,11 +740,17 @@ class Tile(QWidget):
             painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
         elif self.lines:
             painter.scale(self.subject_scale, self.subject_scale)
-            x = self.subject_width - self.padding if self.right else self.padding
             ink = desk.ink
             if self.custom_color is not None and not self.translucent:
                 ink = QColor("black" if self.custom_color.lightness() > 145 else "white")
             painter.setPen(ink)
+            if self.info:
+                for rect, face, flags, text in self.lines:
+                    painter.setFont(face)
+                    painter.drawText(rect, flags, text)
+                painter.end()
+                return
+            x = self.subject_width - self.padding if self.right else self.padding
             for baseline, face, text, layout in self.lines:
                 draw_assignment_item(painter, x, baseline, text, face, self.right,
                                      self.subject_width - 2 * self.padding,
@@ -1140,6 +1196,14 @@ class Desktop(QWidget):
             now = datetime.now()
             sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
             _, delay = schedule_snapshot(self.data, now)
+            lines = info_lines(self.config, self.archive_time, now)
+            if lines:
+                sections.insert(0, ("", lines, INFO_TILE))
+                clock = self.config["desktop_info_items"]["clock"]
+                if clock["enabled"] and "%value%" in clock["format"]:
+                    seconds = 1 if "%ss%" in clock["value_format"] else 60 - now.second
+                    tick = seconds * 1000 - now.microsecond // 1000
+                    delay = tick if delay is None else min(delay, tick)
             if delay is None:
                 self.timer.stop()
             else:
@@ -1161,8 +1225,21 @@ class Desktop(QWidget):
         ):
             self.sidebar.apply_acrylic()
             self.sidebar.update()
-        content_changed = sections != self.sections or error != self.error
+        previous = self.sections
+        content_changed = sections != previous or error != self.error
         self.sections, self.error = sections, error
+        # A clock tick normally needs only a repaint of the information tile.
+        if (not changed and content_changed and not self.apps and previous and sections
+                and previous[0][2] == sections[0][2] == INFO_TILE
+                and previous[1:] == sections[1:]):
+            tile = self.scroll.widget().findChild(Tile, "desktopInfoTile")
+            if tile is not None:
+                height = tile.height()
+                tile.prepare_subject(sections[0][1], tile.width(), tile.subject_scale,
+                                     tile.info_compact, info=True)
+                if tile.height() == height:
+                    tile.update()
+                    return
         if changed or (content_changed and not self.apps):
             self.arrange()
 
@@ -1446,7 +1523,7 @@ class Desktop(QWidget):
         try:
             save_board(self.subject_file, styles)
         except OSError as error:
-            show_windows_notification(f"无法保存科目磁贴样式：{error}", "桌面")
+            show_windows_notification(f"无法保存磁贴样式：{error}", "桌面")
             return
         self.subject_styles = styles
         self.arrange()
@@ -1772,23 +1849,37 @@ class Desktop(QWidget):
             gutter = math.ceil((8 if compact else 20) * scale)
             sizes = []
             remaining = count * (limit + gutter)
-            for tile, (title, entries, _) in zip(tiles, self.sections):
-                tile.prepare_subject(entries, tile_width, scale, compact)
+            for tile, (title, entries, subject) in zip(tiles, self.sections):
+                tile.prepare_subject(entries, tile_width, scale, compact, info=subject == INFO_TILE)
                 sizes.append(tile.height() + (header if title else 0))
                 remaining -= sizes[-1] + gutter
                 if not force and (sizes[-1] > limit or remaining < 0):
                     return None
 
+            has_info = self.sections[0][2] == INFO_TILE
+            corner = self.config["desktop_info_position"]
+
             def pack(order):
                 heights = [0] * count
                 positions = [None] * len(tiles)
+                if has_info:
+                    # Reserve the corner before packing, even during height-based reordering.
+                    target = count - 1 if corner.startswith("右") else 0
+                    positions[0] = (target, 0)
+                    heights[target] = sizes[0] + gutter
                 for index in order:
                     column = heights.index(min(heights))
                     positions[index] = (column, heights[column])
                     heights[column] += sizes[index] + gutter
-                return max(heights) - gutter, positions
+                height = max(heights) - gutter
+                if has_info and corner.endswith("下方"):
+                    for index, (column, y) in enumerate(positions):
+                        if index and column == target:
+                            positions[index] = (column, y - sizes[0] - gutter)
+                    positions[0] = (target, height - sizes[0])
+                return height, positions
 
-            indices = range(len(tiles))
+            indices = range(int(has_info), len(tiles))
             height, positions = pack(indices)
             if height > limit and count > 1:
                 balanced = pack(sorted(indices, key=sizes.__getitem__, reverse=True))
@@ -1883,7 +1974,10 @@ class Desktop(QWidget):
                 lambda point: self.assignment_menu(canvas.mapToGlobal(point))
             )
             if groups:
-                tiles = [Tile(canvas, self, title) for title, _ in groups]
+                tiles = [Tile(canvas, self, "信息磁贴" if key == INFO_TILE else title)
+                         for title, _, key in self.sections]
+                if self.sections[0][2] == INFO_TILE:
+                    tiles[0].setObjectName("desktopInfoTile")
                 height, positions, header_height, scale, columns, group_width, gap = self._fit_subjects(
                     tiles, available, columns, group_width, gap
                 )
@@ -1960,6 +2054,8 @@ class Desktop(QWidget):
         if not apps:
             title = backup_display_name(self.archive_path) if self.archive_path else "当前作业"
             timestamp = self.archive_time or "时间未知"
+            if len(self.sections) == 1 and self.sections[0][2] == INFO_TILE:
+                timestamp += "  当前没有作业"
             label = QLabel(f"{title}  {timestamp}", canvas)
             label.setFont(font(14))
             label.setStyleSheet(f"color: {self.ink.name()}")
