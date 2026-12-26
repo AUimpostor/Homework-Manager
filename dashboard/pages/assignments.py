@@ -21,7 +21,7 @@ import re
 from datetime import datetime
 from itertools import count
 
-from PySide6.QtCore import QEasingCurve, QObject, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QObject, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -62,6 +62,7 @@ from dashboard.widgets.inputs import (
 )
 from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.lists import DashboardSchemaList
+from dashboard.widgets.painting import make_icon
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -423,9 +424,6 @@ class DashboardAssignmentPage(DashboardPage):
         form = QVBoxLayout(content)
         # 高度动画期间同步更新表单下限，避免外层滚动页挤压上方控件
         form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        assignment_label = MarkdownLabel("作业内容")
-        assignment_label.setObjectName("settingsRowLabel")
-        form.addWidget(assignment_label)
 
         dictionary_scroll = QScrollArea()
         dictionary_scroll.setObjectName("assignmentDictionaryScroll")
@@ -473,6 +471,54 @@ class DashboardAssignmentPage(DashboardPage):
         text_editor = AssignmentTextEdit(original.get("assignment", ""))
         initial_text = text_editor.toPlainText()
         text_editor.apply_scale(self._scale)
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.setSpacing(max(4, round(6 * self._scale)))
+        for label, glyph, marker in (
+            ("粗体", "\uE8DD", "**"),
+            ("斜体", "\uE8DB", "*"),
+            ("删除线", "\uEDE0", "~~"),
+            ("下划线", "\uE8DC", "++"),
+        ):
+            button = DashboardColorButton("", customizable_color=False)
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.apply_scale(self._scale)
+            button_size = max(28, round(34 * self._scale))
+            icon_size = max(14, round(17 * self._scale))
+            button.setFixedSize(button_size, button_size)
+            button.setIcon(make_icon(glyph, "#25252a", icon_size))
+            button.setIconSize(QSize(icon_size, icon_size))
+
+            def apply_format(marker=marker):
+                cursor = text_editor.textCursor()
+                selected = cursor.selectedText().replace("\u2029", "\n")
+                cursor.beginEditBlock()
+                if selected:
+                    start = cursor.selectionStart()
+                    cursor.insertText(marker + selected + marker)
+                    cursor.setPosition(start + len(marker))
+                    cursor.setPosition(
+                        start + len(marker) + len(selected),
+                        QTextCursor.MoveMode.KeepAnchor,
+                    )
+                else:
+                    cursor.insertText(marker + marker)
+                    cursor.movePosition(
+                        QTextCursor.MoveOperation.Left,
+                        QTextCursor.MoveMode.MoveAnchor,
+                        len(marker),
+                    )
+                cursor.endEditBlock()
+                text_editor.setTextCursor(cursor)
+
+            button.clicked.connect(
+                lambda _checked=False, apply=apply_format: apply()
+            )
+            format_row.addWidget(button)
+        format_row.addStretch(1)
+        form.addLayout(format_row)
         form.addWidget(text_editor)
         dictionary_row = QHBoxLayout()
         dictionary_row.setContentsMargins(0, 0, 0, 0)
@@ -1066,7 +1112,7 @@ class DashboardAssignmentPage(DashboardPage):
         for field in (range_start, range_end):
             field.apply_scale(self._scale)
         weekday_entry = {
-            "type": "item", "label": "重复日期", "control": weekday_host,
+            "type": "item", "control": weekday_host,
             "full_width": True,
         }
         start_entry = {
@@ -1078,11 +1124,13 @@ class DashboardAssignmentPage(DashboardPage):
             "full_width": True,
         }
         build_page_content(form, [
-            {"type": "item", "label": "计划", "control": schedule_type,
-             "full_width": True},
-            weekday_entry,
-            start_entry,
-            end_entry,
+            {"type": "title", "label": "计划", "children": [
+                {"type": "item", "control": schedule_type,
+                 "full_width": True},
+                weekday_entry,
+                start_entry,
+                end_entry,
+            ]},
         ], self.dashboard)
 
         def update_schedule_controls():

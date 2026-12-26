@@ -222,13 +222,17 @@ def build_page_content(
         text_layout = QVBoxLayout(text_host)
         text_layout.setContentsMargins(0, 0, 0, 0)
         text_layout.setSpacing(max(3, round(6 * scale)))
-        name = MarkdownLabel(str(spec.get("label", "")))
-        name.setObjectName("settingsRowLabel")
-        text_layout.addWidget(name)
+        if spec.get("label"):
+            name = MarkdownLabel(str(spec["label"]))
+            name.setObjectName("settingsRowLabel")
+            text_layout.addWidget(name)
         note = note_label(spec.get("note"))
         if note is not None:
             text_layout.addWidget(note)
-        row_layout.addWidget(text_host)
+        if spec.get("label") or note is not None:
+            row_layout.addWidget(text_host)
+        else:
+            text_host.deleteLater()
         if spec.get("full_width"):
             row_layout.addWidget(control)
         else:
