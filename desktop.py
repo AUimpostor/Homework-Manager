@@ -17,6 +17,8 @@
 
 """Full-screen assignment board and Windows shortcut launcher."""
 
+import ctypes as ct
+from ctypes import wintypes as wt
 import json
 import math
 import os
@@ -42,7 +44,7 @@ from PySide6.QtWidgets import (
 from appInfo import APP_NAME
 from assignment_schedule import schedule_snapshot
 from config import (
-    DESKTOP_EXIT_ACTIONS, desktop_exit_preferences,
+    DESKTOP_EXIT_ACTIONS, desktop_exit_preferences, desktop_exit_needs_confirmation,
     backup_display_name, backup_modified_time, list_backups,
     load_assignment_data, load_config, normalize_desktop_sidebar_items,
     numbered_assignments,
@@ -700,6 +702,138 @@ class Tile(QWidget):
         painter.end()
 
 
+class DesktopLayer:
+    """Keep both top-level surfaces immediately above Explorer when it covers them."""
+
+    FOREGROUND = 0x0003
+    MINIMIZE_START = 0x0016
+    MINIMIZE_END = 0x0017
+    REORDER = 0x8004
+
+    def __init__(self, desk):
+        self.desk = desk
+        user = ct.WinDLL("user32")
+        self.shell = ct.WINFUNCTYPE(wt.HWND)(("GetShellWindow", user))
+        self.find = ct.WINFUNCTYPE(wt.HWND, wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR)(
+            ("FindWindowExW", user))
+        self.neighbor = ct.WINFUNCTYPE(wt.HWND, wt.HWND, wt.UINT)(("GetWindow", user))
+        self.visible = ct.WINFUNCTYPE(wt.BOOL, wt.HWND)(("IsWindowVisible", user))
+        self.iconic = ct.WINFUNCTYPE(wt.BOOL, wt.HWND)(("IsIconic", user))
+        self.show = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, ct.c_int)(("ShowWindow", user))
+        self.style = ct.WINFUNCTYPE(wt.LONG, wt.HWND, ct.c_int)(("GetWindowLongW", user))
+        self.position = ct.WINFUNCTYPE(
+            wt.BOOL, wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT
+        )(("SetWindowPos", user))
+        # Out-of-context hooks run on the installing thread (Qt's GUI thread).
+        # Coalesce bursts and leave the native callback before moving windows.
+        self.pending = QTimer(desk)
+        self.pending.setSingleShot(True)
+        self.pending.timeout.connect(self.sync)
+        self.settled = QTimer(desk)
+        self.settled.setSingleShot(True)
+        self.settled.timeout.connect(self.sync)
+        self.fallback = QTimer(desk)
+        self.fallback.timeout.connect(self.sync)
+        callback = ct.WINFUNCTYPE(
+            None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
+        self._callback = callback(self._on_event)
+        install = ct.WINFUNCTYPE(
+            wt.HANDLE, wt.DWORD, wt.DWORD, wt.HMODULE, callback, wt.DWORD, wt.DWORD, wt.DWORD
+        )(("SetWinEventHook", user))
+        self._unhook = ct.WINFUNCTYPE(wt.BOOL, wt.HANDLE)(("UnhookWinEvent", user))
+        self.hooks = []
+        for first, last, flags in (
+            (self.FOREGROUND, self.FOREGROUND, 0),
+            (self.MINIMIZE_START, self.MINIMIZE_END, 0),
+            (self.REORDER, self.REORDER, 2),  # WINEVENT_SKIPOWNPROCESS
+        ):
+            handle = install(first, last, None, self._callback, 0, 0, flags)
+            if handle:
+                self.hooks.append(handle)
+        self.fallback.start(3000 if len(self.hooks) == 3 else 200)
+        QApplication.instance().aboutToQuit.connect(self.stop)
+
+    def _on_event(self, hook, event, hwnd, object_id, child_id, thread, timestamp):
+        if event == self.REORDER and (object_id or child_id):
+            return
+        self.schedule()
+
+    def schedule(self):
+        if not self.fallback.isActive():
+            return
+        if not self.pending.isActive():
+            self.pending.start(0)
+        # Explorer may finish raising the desktop after the first notification.
+        self.settled.start(80)
+
+    def stop(self):
+        self.fallback.stop()
+        self.pending.stop()
+        self.settled.stop()
+        while self.hooks:
+            self._unhook(self.hooks.pop())
+
+    def desktop_host(self):
+        # Explorer may move the icon view between Progman and WorkerW on restart.
+        shell = self.shell()
+        if not shell:
+            return None
+        if self.find(shell, None, "SHELLDLL_DefView", None):
+            return shell
+        worker = None
+        while worker := self.find(None, worker, "WorkerW", None):
+            if self.visible(worker) and self.find(worker, None, "SHELLDLL_DefView", None):
+                return worker
+        return shell
+
+    def sync(self):
+        desk = self.desk
+        if desk.closing or desk.isHidden():
+            return
+        host = self.desktop_host()
+        if not host or not self.visible(host):
+            return
+        hwnd = int(desk.winId())
+        if self.iconic(hwnd):
+            self.show(hwnd, 4)  # SW_SHOWNOACTIVATE, also restores owned windows
+        sidebar = int(desk.sidebar.winId())
+        if self.iconic(sidebar) and not desk.sidebar.isHidden():
+            self.show(sidebar, 4)
+
+        # Show Desktop can raise Explorer without minimizing either tool window.
+        # Walk down from Explorer so the usual bottom-of-stack case is cheap.
+        below = set()
+        current = self.neighbor(host, 2)  # GW_HWNDNEXT
+        while current and current not in below:
+            below.add(current)
+            if current == hwnd:
+                break
+            current = self.neighbor(current, 2)
+        if hwnd not in below and sidebar not in below:
+            return
+        # If only the rail fell behind, reinsert it above its owner.
+        anchor = host if hwnd in below else hwnd
+        after = self.neighbor(anchor, 3)  # GW_HWNDPREV
+        if after and self.style(after, -20) & 0x0008:  # WS_EX_TOPMOST
+            after = None  # HWND_TOP, never inherit topmost status
+        # Qt enforces WindowStaysOnBottomHint in WM_WINDOWPOSCHANGING, pushing
+        # the board back under Explorer while the sidebar stays visible.
+        # Skip that message only for this repair, keeping normal activation intact.
+        SWP_NOSENDCHANGING = 0x0400
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        flags = 0x0013 | 0x0200 | SWP_NOSENDCHANGING
+        if hwnd in below:
+            # tween applies its initial value synchronously, before Explorer
+            # exposes the board. Never restart a fade or interrupt startup/exit.
+            animation = getattr(desk, "_window", None)
+            if animation is None or animation.state() == QVariantAnimation.State.Stopped:
+                update = desk.set_desktop_opacity if sidebar in below else desk.setWindowOpacity
+                tween(desk, "_window", 0, 1, 400, update, easing=QEasingCurve.Type.OutCubic)
+            self.position(hwnd, after, 0, 0, 0, 0, flags)
+        if sidebar in below:
+            self.position(sidebar, after, 0, 0, 0, 0, flags)
+
+
 class Desktop(QWidget):
     shutdown = Signal()
     config_changed = Signal()
@@ -754,6 +888,7 @@ class Desktop(QWidget):
         self.fade.setOpacity(1)
         self.scroll.setGraphicsEffect(self.fade)
         self.sidebar = Sidebar(self)
+        self.desktop_layer = DesktopLayer(self) if QApplication.platformName() == "windows" else None
         QApplication.instance().installEventFilter(self)
         self.buttons = [
             Tile(self.sidebar, self, label, action, glyph)
@@ -854,32 +989,47 @@ class Desktop(QWidget):
         if kind == "exit":
             _, enabled = desktop_exit_preferences(item)
             if len(enabled) > 1:
-                QTimer.singleShot(0, tile, lambda: self._prepare_exit_menu(tile, enabled))
+                QTimer.singleShot(0, tile, lambda: self._prepare_exit_menu(tile, enabled, item))
         if path is not None:
             tile.path = path
         return tile
 
     def _desktop_exit(self, tile, item):
         _, enabled = desktop_exit_preferences(item)
-        if len(enabled) == 1:
+        if len(enabled) == 1 and not desktop_exit_needs_confirmation(item, self.config, enabled[0]):
             self._run_exit_action(enabled[0])
             return
-        menu = self._prepare_exit_menu(tile, enabled)
+        menu = self._prepare_exit_menu(tile, enabled, item)
         menu.popup_above(tile, align_left=True)
 
-    def _prepare_exit_menu(self, tile, enabled):
+    def _prepare_exit_menu(self, tile, enabled, item):
+        needs_confirmation = lambda key: desktop_exit_needs_confirmation(item, self.config, key)
+        menu_state = (tuple(enabled), tuple(needs_confirmation(key) for key in enabled))
         menu = getattr(tile, "_exit_menu", None)
-        if menu is not None:
+        if menu is not None and getattr(tile, "_exit_menu_state", None) == menu_state:
             return menu
+        if menu is not None:
+            menu.deleteLater()
         menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
         tile._exit_menu = menu
+        tile._exit_menu_state = menu_state
         icons = {"close": "\uE8BB", "exit": "\uE7E8", "restart": "\uE777",
-                 "shutdown": "\uE7E8", "reboot": "\uE777"}
-        populate_dashboard_action_menu(menu, [
-            {"label": "\u00a0\u00a0" + DESKTOP_EXIT_ACTIONS[key], "icon": icons[key],
-             "callback": lambda key=key: self._run_exit_action(key)}
-            for key in enabled
-        ], 1.0)
+                 "shutdown": "\uE7E8", "reboot": "\uE777", "hibernate": "\uE708"}
+        for key in enabled:
+            if needs_confirmation(key):
+                target = menu
+                if len(enabled) > 1:
+                    target = AnimatedActionMenu.for_dashboard(menu, 1.0)
+                    target.setTitle("\u00a0\u00a0" + DESKTOP_EXIT_ACTIONS[key])
+                    _menu_icon(menu.addMenu(target), icons[key])
+                label = "确认" + DESKTOP_EXIT_ACTIONS[key]
+            else:
+                target = menu
+                label = DESKTOP_EXIT_ACTIONS[key]
+            populate_dashboard_action_menu(target, [{
+                "label": "\u00a0\u00a0" + label, "icon": icons[key],
+                "callback": lambda key=key: self._run_exit_action(key),
+            }], 1.0)
         menu.adjustSize()
         return menu
 
@@ -889,10 +1039,11 @@ class Desktop(QWidget):
         elif key in ("exit", "restart"):
             if not request_main_action(key):
                 show_windows_notification(f"无法请求{DESKTOP_EXIT_ACTIONS[key]}", "桌面")
-        elif key in ("shutdown", "reboot"):
+        elif key in ("shutdown", "reboot", "hibernate"):
             executable = Path(os.environ["SystemRoot"]) / "System32" / "shutdown.exe"
             try:
                 subprocess.run(
+                    [str(executable), "/h"] if key == "hibernate" else
                     [str(executable), "/s" if key == "shutdown" else "/r", "/t", "0"],
                     creationflags=subprocess.CREATE_NO_WINDOW, check=True,
                 )
@@ -1521,9 +1672,21 @@ class Desktop(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def nativeEvent(self, event_type, message):
+        layer = getattr(self, "desktop_layer", None)
+        if layer and event_type == b"windows_generic_MSG":
+            msg = wt.MSG.from_address(int(message))
+            if msg.message == 0x0112 and (msg.wParam & 0xFFF0) == 0xF020:
+                return True, 0  # WM_SYSCOMMAND / SC_MINIMIZE
+            if msg.message == 0x0046:  # WM_WINDOWPOSCHANGING
+                layer.schedule()
+        return super().nativeEvent(event_type, message)
+
     def showEvent(self, event):
         super().showEvent(event)
         self.wallpaper.start()
+        if self.desktop_layer:
+            self.desktop_layer.schedule()
         if not event.spontaneous():
             tween(self, "_window", 0, 1, 150, self.set_desktop_opacity)
         if self.sidebar.isWindow():
@@ -1543,6 +1706,8 @@ class Desktop(QWidget):
 
     def stop(self):
         self.closing = True
+        if self.desktop_layer:
+            self.desktop_layer.stop()
         for popup in self.findChildren(QDialog):
             popup.reject()
         for menu in self.findChildren(QMenu):

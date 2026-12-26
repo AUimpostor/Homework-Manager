@@ -115,6 +115,7 @@ DESKTOP_EXIT_ACTIONS = {
     "restart": "重启程序",
     "shutdown": "关机",
     "reboot": "重启计算机",
+    "hibernate": "休眠",
 }
 
 
@@ -128,6 +129,17 @@ def desktop_exit_preferences(item):
     order = list(dict.fromkeys([*valid_keys("order"), *DESKTOP_EXIT_ACTIONS]))
     enabled = set(valid_keys("actions")) or {"close"}
     return order, [key for key in order if key in enabled]
+
+
+def desktop_exit_needs_confirmation(item, config, key):
+    if key not in ("shutdown", "reboot", "hibernate"):
+        return False
+    overrides = item.get("confirmations", {})
+    if isinstance(overrides, dict) and isinstance(overrides.get(key), bool):
+        return overrides[key]
+    if key == "hibernate":
+        return config.get("desktop_hibernate_confirm", False) is True
+    return config.get("desktop_power_confirm", True) is not False
 
 
 DESKTOP_SIDEBAR_TYPES = (
@@ -216,6 +228,8 @@ DEFAULT_CONFIG = {
     "auto_start_display": False,
     "auto_start_desktop": False,
     "desktop_lower_start_sidebar": False,
+    "desktop_power_confirm": True,
+    "desktop_hibernate_confirm": False,
     "tray_click_action": "fluent_dashboard",
     "open_action": "fluent_dashboard",
     "school": "",

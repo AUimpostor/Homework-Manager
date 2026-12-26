@@ -26,7 +26,7 @@ from config import (
     DEFAULT_CONFIG,
     DESKTOP_EXIT_ACTIONS,
     DESKTOP_SIDEBAR_TYPES,
-    desktop_exit_preferences,
+    desktop_exit_preferences, desktop_exit_needs_confirmation,
     DISPLAY_ANIMATION_REGISTRY,
     TITLE_THEME_REGISTRY,
     TRAY_MENU_ACTIONS,
@@ -1099,17 +1099,25 @@ class DashboardSettingsPage(DashboardPage):
             return
         order, enabled = desktop_exit_preferences(item)
         visible = set(enabled)
+        confirmation_keys = ("shutdown", "reboot", "hibernate")
+        confirmations = {
+            key: desktop_exit_needs_confirmation(item, self._config, key)
+            for key in confirmation_keys
+        }
 
         def commit():
             item.update(order=list(order), actions=[key for key in order if key in visible])
+            previous = item.get("confirmations")
+            item["confirmations"] = {**(previous if isinstance(previous, dict) else {}), **confirmations}
             self._refresh_desktop_sidebar_list()
             self._mark_dirty("desktop_sidebar_items")
             self.dashboard.close_popup_page()
 
         self._edit_menu_choices(
             "更改退出选项",
-            "至少启用一项，可拖动排序\n仅启用一项时点击退出会直接执行，包括关机或重启电脑",
+            "至少启用一项，可拖动排序\n可在关机、重启计算机和休眠选项中设置是否需要确认",
             DESKTOP_EXIT_ACTIONS, order, visible, commit, require_one=True,
+            confirmations=confirmations,
         )
 
     def _edit_tray_menu(self, _link=None):
@@ -1155,12 +1163,16 @@ class DashboardSettingsPage(DashboardPage):
             action_labels, order, visible, commit,
         )
 
-    def _edit_menu_choices(self, title, description, action_labels, order, visible, commit, require_one=False):
+    def _edit_menu_choices(self, title, description, action_labels, order, visible, commit,
+                           require_one=False, confirmations=None):
         def menu_records():
-            return [
-                {"key": key, "label": action_labels[key], "enabled": key in visible}
-                for key in order
-            ]
+            records = []
+            for key in order:
+                record = {"key": key, "label": action_labels[key], "enabled": key in visible}
+                if confirmations is not None and key in confirmations:
+                    record["confirmation"] = "需要确认" if confirmations[key] else "无需确认"
+                records.append(record)
+            return records
 
         def toggle_visibility(record, _index):
             key = record["key"]
@@ -1176,18 +1188,32 @@ class DashboardSettingsPage(DashboardPage):
         def reorder(records, _indices):
             order[:] = [record["key"] for record in records]
 
+        def toggle_confirmation(record, _index):
+            key = record["key"]
+            confirmations[key] = not confirmations[key]
+            entries[0]["widget"].set_data(menu_records())
+
+        def record_actions(record):
+            actions = [{
+                "label": "禁用" if record["enabled"] else "启用",
+                "callback": toggle_visibility,
+            }]
+            if confirmations is not None and record["key"] in confirmations:
+                actions.append({
+                    "label": "关闭确认" if confirmations[record["key"]] else "开启确认",
+                    "callback": toggle_confirmation,
+                })
+            return actions
+
         def build_entries():
             entries = [{
                 "type": "list",
                 "schema": {
                     "key": "key",
-                    "item": {"title": "label"},
+                    "item": {"title": "label", "subtitle": "confirmation"},
                     "icon": {"field": "enabled", "enabled": "\uE73E", "disabled": "\uE711"},
                     "reorder_callback": reorder,
-                    "expandable": {"actions": [{
-                        "label": lambda record: "禁用" if record["enabled"] else "启用",
-                        "callback": toggle_visibility,
-                    }]},
+                    "expandable": {"actions": record_actions},
                 },
                 "data": menu_records(),
             }]
