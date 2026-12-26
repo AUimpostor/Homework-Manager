@@ -49,6 +49,7 @@ from config import (
     normalize_tray_menu_preferences,
 )
 from runtime import (
+    read_dashboard_page_request,
     ComponentDirectoryWatch,
     ScheduleWakeup,
     activate_window,
@@ -598,6 +599,9 @@ def sync_desktop_display(watching):
 def load_tray_click_action():
     config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "fluent_dashboard")
+    if action == "desktop":
+        from dashboard.components.packages import builtin_enabled
+        return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
     return action if action in (
         "fluent_dashboard", "assignment_edit", "menu"
     ) else "fluent_dashboard"
@@ -606,6 +610,9 @@ def load_tray_click_action():
 def load_open_action():
     config = load_config(CONFIG_FILE)
     action = config.get("open_action", "fluent_dashboard")
+    if action == "desktop":
+        from dashboard.components.packages import builtin_enabled
+        return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
     return action if action in (
         "fluent_dashboard", "assignment_edit"
     ) else "fluent_dashboard"
@@ -1004,6 +1011,8 @@ def main():
         action = load_open_action()
         if action == "assignment_edit":
             open_assignment_edit_page()
+        elif action == "desktop":
+            launch_component("desktop")
         else:
             open_dashboard()
 
@@ -1052,14 +1061,7 @@ def main():
             if action == "dashboard":
                 open_dashboard()
             if action == "dashboard_page":
-                page = None
-                try:
-                    request_file = CONFIG_FILE.with_name("dashboard_page_request.json")
-                    request = json.loads(request_file.read_text(encoding="utf-8-sig"))
-                    if isinstance(request, dict) and isinstance(request.get("page"), str):
-                        page = request["page"].strip() or None
-                except (OSError, ValueError, TypeError):
-                    page = None
+                page = read_dashboard_page_request(CONFIG_FILE)
                 if page:
                     open_dashboard_window(page=page)
             if action == "schedule":
@@ -1083,6 +1085,7 @@ def main():
     default_menu_actions = {
         "fluent_dashboard": tray_click_action == "fluent_dashboard",
         "assignment_edit": tray_click_action == "assignment_edit",
+        "desktop": tray_click_action == "desktop",
     }
     def invoke_component_tray(package_id, item_id):
         path = None
@@ -1130,6 +1133,8 @@ def main():
             order = [key for key in order if key != "assignment_preview"]
         if not builtin_enabled(config, "hwm_desktop"):
             order = [key for key in order if key != "desktop"]
+            if defaults["desktop"]:
+                defaults["fluent_dashboard"] = True
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
         def component_handler(package_id, item_id):

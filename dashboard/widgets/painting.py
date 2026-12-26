@@ -24,6 +24,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QLabel, QStyleOption
+from dashboard.resources import file_stamp
 from dashboard.theme import ACCENT, DARK_MODE, theme_color
 
 
@@ -93,14 +94,6 @@ def _icon_source(spec):
     return "glyph", spec
 
 
-def _file_stamp(path):
-    try:
-        stat = Path(path).stat()
-        return stat.st_mtime_ns, stat.st_size
-    except OSError:
-        return None
-
-
 @lru_cache(maxsize=256)
 def _svg_pixmap(source, stamp, pixels, color):
     if source.lstrip().startswith("<svg"):
@@ -141,7 +134,7 @@ def _paint_svg(painter, rect, source, color):
     if ratio <= 0:
         ratio = 1.0
     pixels = max(1, round(side * ratio))
-    stamp = None if source.lstrip().startswith("<svg") else _file_stamp(source)
+    stamp = None if source.lstrip().startswith("<svg") else file_stamp(source)
     color_name = None if color is None else QColor(color).name(QColor.NameFormat.HexArgb)
     pixmap = _svg_pixmap(source, stamp, pixels, color_name)
     if pixmap is None:
@@ -165,7 +158,7 @@ def _ico_icon(source, stamp):
 
 
 def _paint_ico(painter, rect, source):
-    stamp = None if isinstance(source, bytes) else _file_stamp(source)
+    stamp = None if isinstance(source, bytes) else file_stamp(source)
     icon = _ico_icon(source, stamp)
     if icon.isNull():
         return

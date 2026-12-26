@@ -29,8 +29,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from appInfo import APP_NAME
-
 
 BACKUP_TYPES = ("config", "custom", "assignment")
 BACKUP_EXTENSIONS = {
@@ -328,10 +326,13 @@ TRAY_MENU_ACTIONS = (
     ("restart", "重启程序"),
     ("exit", "退出"),
 )
-DEFAULT_SUBJECTS = (
-    "chinese", "maths", "foreign_language", "history", "politics", "physics",
-    "chemistry", "biology", "geography", "it", "pe", "music", "art", "other",
-)
+ASSIGNMENT_SUBJECT_NAMES = {
+    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
+    "politics": "政治", "physics": "物理", "chemistry": "化学",
+    "biology": "生物", "geography": "地理", "it": "信息", "pe": "体育",
+    "music": "音乐", "art": "美术", "other": "其他",
+}
+DEFAULT_SUBJECTS = tuple(ASSIGNMENT_SUBJECT_NAMES)
 DISPLAY_ANIMATION_REGISTRY = {
     "fade-out": {
         "label": "淡出循环（默认）",
@@ -634,13 +635,13 @@ _STORAGE_LOCK = threading.Lock()
 
 
 @contextmanager
-def _storage_lock(storage_file):
-    with _STORAGE_LOCK:
+def _file_lock(thread_lock, file_path, namespace):
+    with thread_lock:
         if sys.platform != "win32":
             yield
             return
-        path = str(Path(storage_file).resolve()).casefold()
-        name = "Local\\HomeworkManagerStorage-" + hashlib.sha256(path.encode("utf-8")).hexdigest()
+        path = str(Path(file_path).resolve()).casefold()
+        name = f"Local\\HomeworkManager{namespace}-" + hashlib.sha256(path.encode("utf-8")).hexdigest()
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -662,6 +663,10 @@ def _storage_lock(storage_file):
             if acquired:
                 kernel32.ReleaseMutex(handle)
             kernel32.CloseHandle(handle)
+
+
+def _storage_lock(storage_file):
+    return _file_lock(_STORAGE_LOCK, storage_file, "Storage")
 
 
 def _load_storage_unlocked(storage_file):
@@ -709,14 +714,15 @@ def update_storage(storage_file, updates):
         _save_storage_unlocked(storage_file, storage)
 
 
-def load_assignment_data(assignment_file):
+def load_assignment_data(assignment_file, *, config=None):
     assignment_path = Path(assignment_file)
     try:
         # 先关闭文件再解析，缩短 Windows 上阻止其他进程替换文件的时间
         data = json.loads(assignment_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             if "english" in data and "foreign_language" not in data:
-                config = load_config(assignment_path.with_name("config.json"))
+                if config is None:
+                    config = load_config(assignment_path.with_name("config.json"))
                 if "english" not in subject_names(config, DEFAULT_SUBJECTS):
                     data = {
                         ("foreign_language" if key == "english" else key): items
@@ -733,7 +739,9 @@ def load_assignment_data(assignment_file):
         except Exception:
             pass
 
-    data = default_assignment_data(load_config(assignment_path.with_name("config.json")))
+    if config is None:
+        config = load_config(assignment_path.with_name("config.json"))
+    data = default_assignment_data(config)
     save_assignment_data(assignment_path, data)
     return data
 
@@ -787,37 +795,8 @@ STATS_FILENAME = "stats.json"
 _STATS_LOCK = threading.Lock()
 
 
-@contextmanager
 def _stats_write_lock(application_dir):
-    with _STATS_LOCK:
-        if sys.platform != "win32":
-            yield
-            return
-        path = str(stats_file(application_dir).resolve()).casefold()
-        name = "Local\\HomeworkManagerStats-" + hashlib.sha256(
-            path.encode("utf-8")
-        ).hexdigest()
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-        kernel32.CreateMutexW.restype = ctypes.c_void_p
-        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-        kernel32.WaitForSingleObject.restype = ctypes.c_ulong
-        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
-        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-        handle = kernel32.CreateMutexW(None, False, name)
-        if not handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-        acquired = False
-        try:
-            result = kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
-            if result not in (0, 0x80):
-                raise ctypes.WinError(ctypes.get_last_error())
-            acquired = True
-            yield
-        finally:
-            if acquired:
-                kernel32.ReleaseMutex(handle)
-            kernel32.CloseHandle(handle)
+    return _file_lock(_STATS_LOCK, stats_file(application_dir), "Stats")
 
 
 def stats_file(application_dir):

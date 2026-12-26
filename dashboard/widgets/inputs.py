@@ -25,7 +25,6 @@ from PySide6.QtCore import (
     Property,
     QEasingCurve,
     QEvent,
-    QPoint,
     QPropertyAnimation,
     QRect,
     QRectF,

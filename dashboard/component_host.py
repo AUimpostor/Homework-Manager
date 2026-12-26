@@ -95,12 +95,6 @@ class DashboardComponentHost:
             raise ValueError("组件权限记录无效")
         return value
 
-    def _component_permissions_granted(self, package):
-        return all(
-            self._component_permission_granted(package, permission)
-            for permission in package.permissions
-        )
-
     def _component_permission_granted(self, package, permission):
         if permission not in package.permissions:
             return False

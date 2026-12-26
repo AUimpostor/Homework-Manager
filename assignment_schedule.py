@@ -124,6 +124,47 @@ def assignment_is_visible(entry, now=None):
     return schedule_is_active(schedule, now)
 
 
+def visible_assignment_sections(groups, names, *, now=None, strict=False, include_subject_id=False):
+    """预览和推送跳过异常分组，作业浮窗严格检查分组结构"""
+    now = now or datetime.now()
+    sections = []
+    for subject_work in groups:
+        if not isinstance(subject_work, dict):
+            if strict:
+                raise ValueError("assignment.json 中的每个科目必须是 JSON 对象")
+            continue
+
+        for subject, entries in subject_work.items():
+            if not isinstance(entries, list):
+                if strict:
+                    raise ValueError("科目作业必须是 JSON 数组")
+                continue
+
+            assignments = []
+            for assignment in entries:
+                if isinstance(assignment, str) and assignment.strip():
+                    assignments.append({"assignment": assignment.strip()})
+                elif isinstance(assignment, dict):
+                    text = assignment.get("assignment")
+                    has_text = isinstance(text, str) and text.strip()
+                    # 浮窗先跳过空正文，预览和推送仍校验这些条目的计划
+                    if strict and not has_text:
+                        continue
+                    if assignment_is_visible(assignment, now) and has_text:
+                        assignments.append({
+                            "assignment": text.strip(),
+                            "hide_marker": assignment.get("hide_marker") is True,
+                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
+                            "secondary": assignment.get("secondary", False) is True,
+                        })
+            if assignments:
+                subject_name = names.get(subject, subject)
+                section = (subject_name, assignments)
+                sections.append((*section, subject) if include_subject_id else section)
+
+    return sections
+
+
 def schedule_snapshot(groups, now):
     """返回计划状态和下次检查的毫秒间隔，供浮窗和编辑器比较内存快照"""
     states = {}

@@ -30,7 +30,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
-from assignment_schedule import assignment_is_visible, schedule_snapshot
+from assignment_schedule import schedule_snapshot, visible_assignment_sections
 from inline_markdown import formatted_text_layout
 from appInfo import APP_NAME
 
@@ -160,6 +160,7 @@ from runtime import (
     wake_display_listener,
 )
 from config import (
+    ASSIGNMENT_SUBJECT_NAMES,
     assignment_marker,
     numbered_assignments,
     DEFAULT_CONFIG,
@@ -184,21 +185,7 @@ RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
-SUBJECT_NAMES = {
-    "chinese": "语文",
-    "maths": "数学",
-    "foreign_language": "外语",
-    "history": "历史",
-    "politics": "政治",
-    "physics": "物理",
-    "chemistry": "化学",
-    "biology": "生物",
-    "geography": "地理",
-    "it": "信息",
-    "pe": "体育",
-    "art": "美术",
-    "other": "其他",
-}
+SUBJECT_NAMES = {key: name for key, name in ASSIGNMENT_SUBJECT_NAMES.items() if key != "music"}
 
 FONT_FAMILY = "Microsoft YaHei UI"
 # 该颜色仅用于计算标题描边颜色的混色基准，窗口中不绘制任何不透明底色。
@@ -225,47 +212,17 @@ def acquire_single_instance():
 
 
 def format_assignment(work_list, config=None, *, now=None, include_subject_id=False):
-    now = now or datetime.now()
-    names = subject_names(config or {}, SUBJECT_NAMES)
-    sections = []
-    for subject_work in work_list:
-        if not isinstance(subject_work, dict):
-            raise ValueError("assignment.json 中的每个科目必须是 JSON 对象")
-
-        for subject, entries in subject_work.items():
-            if not isinstance(entries, list):
-                raise ValueError("科目作业必须是 JSON 数组")
-
-            assignments = []
-            for assignment in entries:
-                if isinstance(assignment, str) and assignment.strip():
-                    assignments.append({"assignment": assignment.strip()})
-                elif isinstance(assignment, dict):
-                    text = assignment.get("assignment")
-                    if (
-                        isinstance(text, str)
-                        and text.strip()
-                        and assignment_is_visible(assignment, now)
-                    ):
-                        assignments.append({
-                            "assignment": text.strip(),
-                            "hide_marker": assignment.get("hide_marker") is True,
-                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
-                            "secondary": assignment.get("secondary", False) is True,
-                        })
-            if assignments:
-                subject_name = names.get(subject, subject)
-                section = (subject_name, assignments)
-                sections.append((*section, subject) if include_subject_id else section)
-
-    return sections
+    return visible_assignment_sections(
+        work_list, subject_names(config or {}, SUBJECT_NAMES),
+        now=now, strict=True, include_subject_id=include_subject_id,
+    )
 
 
 def load_document(assignment_data=None):
     config = _load_display_config()
     data = assignment_data
     if data is None:
-        data = load_assignment_data(ASSIGNMENT_FILE)
+        data = load_assignment_data(ASSIGNMENT_FILE, config=config)
     return config, format_assignment(data, config), data
 
 
@@ -1051,7 +1008,7 @@ class AssignmentDisplay(QWidget):
             if changed:
                 data = pending[0] if pending else self.assignment_data
                 if config["assignment_subjects"] != self.config["assignment_subjects"]:
-                    data = load_assignment_data(ASSIGNMENT_FILE)
+                    data = load_assignment_data(ASSIGNMENT_FILE, config=config)
                 now = datetime.now()
                 sections = format_assignment(data, config, now=now)
                 self._track_visibility(data, now)

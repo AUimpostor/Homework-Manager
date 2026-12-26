@@ -972,6 +972,17 @@ def close_shutdown_event(event):
     _close_event(event)
 
 
+def read_dashboard_page_request(config_file):
+    request_file = config_file.with_name("dashboard_page_request.json")
+    try:
+        request = json.loads(request_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if isinstance(request, dict) and isinstance(request.get("page"), str):
+        return request["page"].strip() or None
+    return None
+
+
 def create_dashboard_page_event(page="assignment"):
     name = DASHBOARD_PAGE_EVENTS.get(page)
     if sys.platform != "win32" or not name:

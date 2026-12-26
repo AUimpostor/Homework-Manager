@@ -30,6 +30,8 @@ from typing import NamedTuple
 from PySide6.QtCore import QFileInfo, QIODevice, QSaveFile
 from PySide6.QtGui import QImage
 
+from dashboard.resources import file_stamp
+
 
 class ApplicationIcon(NamedTuple):
     path: Path
@@ -92,14 +94,6 @@ def _render_svg_icon(path, pixels):
             return None
         return ApplicationIcon(path, image)
     except (OSError, ValueError):
-        return None
-
-
-def file_stamp(path):
-    try:
-        stat = Path(path).stat()
-        return stat.st_mtime_ns, stat.st_size
-    except OSError:
         return None
 
 

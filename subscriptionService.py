@@ -35,20 +35,17 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from assignment_schedule import assignment_is_visible
-from config import assignment_marker, numbered_assignments, data_directory, load_config, load_assignment_data, subject_names
+from assignment_schedule import visible_assignment_sections
+from config import (
+    ASSIGNMENT_SUBJECT_NAMES, assignment_marker, numbered_assignments, data_directory,
+    load_config, load_assignment_data, subject_names,
+)
 from appIdentity import APP_ID
 
 
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 
 SETTINGS_NAME = "subscriptions.json"
-
-SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
-    "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
-    "geography": "地理", "it": "信息", "pe": "体育", "music": "音乐", "art": "美术", "other": "其他",
-}
 
 DEFAULTS = {
     "source": {"host": "", "port": 465, "security": "SSL", "email": "", "username": "", "password": ""},
@@ -222,45 +219,30 @@ def save_settings(settings, directory=APP_DIR):
     finally:
         temporary.unlink(missing_ok=True)
 
-def assignment_text(directory=APP_DIR, *, now=None):
-    now = now or datetime.now()
+
+def assignment_text(directory=APP_DIR, *, now=None, config=None):
     data_dir = data_directory(directory)
-    data = load_assignment_data(data_dir / "assignment.json")
-    names = subject_names(load_config(data_dir / "config.json"), SUBJECT_NAMES)
-    sections = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        for subject, assignments in item.items():
-            visible = []
-            for assignment in assignments if isinstance(assignments, list) else []:
-                if isinstance(assignment, str) and assignment.strip():
-                    visible.append({"assignment": assignment.strip()})
-                elif isinstance(assignment, dict) and assignment_is_visible(assignment, now):
-                    text = assignment.get("assignment", "")
-                    if isinstance(text, str) and text.strip():
-                        visible.append({
-                            "assignment": text.strip(),
-                            "hide_marker": assignment.get("hide_marker") is True,
-                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
-                            "secondary": assignment.get("secondary", False) is True,
-                        })
-            if visible:
-                sections.append((names.get(subject, subject), visible))
-    return sections
+    if config is None:
+        config = load_config(data_dir / "config.json")
+    data = load_assignment_data(data_dir / "assignment.json", config=config)
+    names = subject_names(config, ASSIGNMENT_SUBJECT_NAMES)
+    return visible_assignment_sections(data, names, now=now)
+
+
+def _assignment_snapshot(directory, now=None):
+    config = load_config(data_directory(directory) / "config.json")
+    return assignment_text(directory, now=now, config=config), config
 
 
 def render_push_content(settings, person, directory=APP_DIR):
     now = datetime.now()
-    sections = assignment_text(directory, now=now)
-    app_config = load_config(data_directory(directory) / "config.json")
+    sections, app_config = _assignment_snapshot(directory, now)
     return _render_push_content(settings, person, sections, app_config, now)
 
 
 def render_assignment_html(directory=APP_DIR):
     """Render the exact HTML fragment substituted for %asg% in push emails."""
-    sections = assignment_text(directory)
-    app_config = load_config(data_directory(directory) / "config.json")
+    sections, app_config = _assignment_snapshot(directory)
     return _render_assignment_html(sections, app_config)
 
 
@@ -355,8 +337,7 @@ def send_push(settings, directory=APP_DIR, recipients=None, *, now=None):
     if not targets:
         raise ValueError("没有可发送的订阅账户。")
     now = now or datetime.now()
-    sections = assignment_text(directory, now=now)
-    app_config = load_config(data_directory(directory) / "config.json")
+    sections, app_config = _assignment_snapshot(directory, now)
     for person in targets:
         msg = EmailMessage()
         title, body, html_body = _render_push_content(settings, person, sections, app_config, now)
@@ -372,8 +353,7 @@ def send_push(settings, directory=APP_DIR, recipients=None, *, now=None):
 
 def render_dingtalk_content(settings, directory=APP_DIR, now=None):
     now = now or datetime.now()
-    app_config = load_config(data_directory(directory) / "config.json")
-    sections = assignment_text(directory, now=now)
+    sections, app_config = _assignment_snapshot(directory, now)
     # %asg% 使用 Markdown 结构：科目加粗、作业以列表项呈现，
     # 各科目之间用水平分隔线隔开
     blocks = []

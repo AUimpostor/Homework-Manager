@@ -28,9 +28,9 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
     QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from assignment_schedule import assignment_is_visible
+from assignment_schedule import visible_assignment_sections
 from config import assignment_marker, numbered_assignments, backup_created_at, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, subject_names
-from display import assignment_text, draw_assignment_item, wrapped_assignment_lines
+from display import SUBJECT_NAMES, assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
     create_shutdown_event,
@@ -47,45 +47,21 @@ APPLICATION_DIR = (
 DATA_DIR = data_directory(APPLICATION_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
-SUBJECT_NAMES = {
-    "chinese": "语文", "maths": "数学", "foreign_language": "外语", "history": "历史",
-    "politics": "政治", "physics": "物理", "chemistry": "化学", "biology": "生物",
-    "geography": "地理", "it": "信息", "pe": "体育", "art": "美术", "other": "其他",
-}
 
 
-def visible_sections(data=None, *, now=None):
-    now = now or datetime.now()
-    names = subject_names(load_config(CONFIG_FILE), SUBJECT_NAMES)
+def visible_sections(data=None, *, now=None, config=None):
+    if config is None:
+        config = load_config(CONFIG_FILE)
+    names = subject_names(config, SUBJECT_NAMES)
     if "foreign_language" in names:
         names = {"english": names["foreign_language"], **names}
     if data is None:
-        data = load_assignment_data(ASSIGNMENT_FILE)
+        data = load_assignment_data(ASSIGNMENT_FILE, config=config)
     if isinstance(data, dict):
         data = [data]
     elif not isinstance(data, list):
         data = []
-    sections = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        for subject, assignments in item.items():
-            visible = []
-            for assignment in assignments if isinstance(assignments, list) else []:
-                if isinstance(assignment, str) and assignment.strip():
-                    visible.append({"assignment": assignment.strip()})
-                elif isinstance(assignment, dict) and assignment_is_visible(assignment, now):
-                    text = assignment.get("assignment", "")
-                    if isinstance(text, str) and text.strip():
-                        visible.append({
-                            "assignment": text.strip(),
-                            "hide_marker": assignment.get("hide_marker") is True,
-                            "exclude_from_numbering": assignment.get("exclude_from_numbering") is True,
-                            "secondary": assignment.get("secondary", False) is True,
-                        })
-            if visible:
-                sections.append((names.get(subject, subject), visible))
-    return sections
+    return visible_assignment_sections(data, names, now=now)
 
 
 def backup_creation_time(path):
@@ -214,7 +190,7 @@ class Assignmentpreview(QWidget):
     def __init__(self):
         super().__init__()
         self.config = load_config(CONFIG_FILE)
-        self.sections = visible_sections()
+        self.sections = visible_sections(config=self.config)
         self.viewing_today = True
         self.zoom_percent = 100
         self.shutdown_event = create_shutdown_event("assignment_preview")

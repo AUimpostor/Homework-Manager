@@ -181,6 +181,37 @@ def build_standard_dashboard_page(page, categories):
     return layout, right, right_layout
 
 
+def standard_dashboard_menu_style(scale, *, custom_arrow=False):
+    right_padding = max(33, round(44 * scale)) if custom_arrow else max(18, round(24 * scale))
+    style = f"""
+        QMenu#settingsCancelMenu {{
+            background: #f2f2f2;
+            color: #242328;
+            border: 1px solid #7a7a7a;
+            padding: {max(2, round(3 * scale))}px 0px;
+        }}
+        QMenu#settingsCancelMenu::item {{
+            background: transparent;
+            padding: {max(6, round(8 * scale))}px {right_padding}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
+        }}
+        QMenu#settingsCancelMenu::icon {{
+            left: {max(14, round(20 * scale))}px;
+        }}
+        QMenu#settingsCancelMenu::item:selected {{
+            background: #d8d8d8;
+            color: #242328;
+        }}
+    """
+    if custom_arrow:
+        style += """
+        QMenu#settingsCancelMenu::right-arrow {
+            image: none;
+            width: 0px;
+        }
+        """
+    return style
+
+
 def standard_dashboard_list_style(scale):
     """返回页面和顶层浮窗共用的列表卡片外观"""
     accent = theme_color(ACCENT)

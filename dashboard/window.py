@@ -16,7 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
-import json
+from ctypes import wintypes
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +27,6 @@ from PySide6.QtCore import (
     QEvent,
     QFileSystemWatcher,
     QObject,
-    QPoint,
     QPropertyAnimation,
     QSize,
     QThreadPool,
@@ -51,7 +50,7 @@ from PySide6.QtWidgets import (
 
 from config import data_directory, load_config, save_config, update_storage
 from dashboard.widgets.text import MarkdownLabel
-from dashboard.components.packages import builtin_packages, builtin_enabled
+from dashboard.components.packages import builtin_packages, active_builtin_enabled
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.component_host import DashboardComponentHost
 from dashboard.constants import (
@@ -98,6 +97,7 @@ from dashboard.window_effects import (
 )
 from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
+    read_dashboard_page_request,
     ComponentDirectoryWatch,
     close_shutdown_event,
     component_running,
@@ -129,7 +129,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         QApplication.instance().aboutToQuit.connect(self._assignment_sync_pool.waitForDone)
         self._builtin_packages = builtin_packages()
         config = load_config(CONFIG_FILE)
-        self._active_component_ids = {key for key in self._builtin_packages if builtin_enabled(config, key)}
+        self._active_component_ids = {key for key in self._builtin_packages if active_builtin_enabled(config, key)}
         self._builtin_cards = [card for package in self._builtin_packages.values() for card in package.home_cards]
         self._register_builtin_pages()
         self._builtin_page_registrations = dict(self._page_registry)
@@ -237,25 +237,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         config["builtin_components"] = {**(states if isinstance(states, dict) else {}), key: enabled}
         save_config(CONFIG_FILE, config)
         notify_config_saved()
-        page_id = key.removeprefix("hwm_")
-        if enabled:
-            self._active_component_ids.add(key)
-        else:
-            self._active_component_ids.discard(key)
-            if self._current_view()[0] == page_id:
-                self._show_home()
-            self._page_history[:] = [view for view in self._page_history if view[0] != page_id]
-
-        if key == "hwm_push":
-            request_main_action("schedule")
-        if key == "hwm_preview" and not enabled:
-            request_shutdown("assignment_preview")
-        if key == "hwm_desktop" and not enabled:
-            request_shutdown("desktop")
-        self._filter_builtin_pages()
-        self._refresh_home_features()
-        if self._home_initialized:
-            self._populate_home_cards()
 
     def _refresh_home_features(self):
         features = self._build_home_features()
@@ -889,6 +870,15 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         self._acrylic_fallback_animation = animation
         animation.start()
 
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and hasattr(self, "_title_bar"):
+            msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+            if (msg.message == 0x0112 and msg.wParam & 0xFFF0 == 0xF020
+                    and not self.isMinimized()):
+                self._title_bar._minimize_window()
+                return True, 0
+        return super().nativeEvent(event_type, message)
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if not hasattr(self, "_title_bar"):
@@ -1063,7 +1053,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if component == "desktop" and not desktop_running:
-                self.showMinimized()
+                self._title_bar._minimize_window()
         except (OSError, KeyError) as error:
             self.show_message_popup("启动失败", str(error))
 
@@ -1102,14 +1092,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
     def _wait_for_route_request(self):
         while wait_for_dashboard_page(self._route_event):
-            page = None
-            try:
-                request_file = CONFIG_FILE.with_name("dashboard_page_request.json")
-                request = json.loads(request_file.read_text(encoding="utf-8-sig"))
-                if isinstance(request, dict) and isinstance(request.get("page"), str):
-                    page = request["page"].strip() or None
-            except (OSError, ValueError, TypeError):
-                page = None
+            page = read_dashboard_page_request(CONFIG_FILE)
             if page:
                 self._page_bridge.requested.emit(page)
 

@@ -38,6 +38,14 @@ LICENSE_BUNDLE_DIR = (
 )
 
 
+def file_stamp(path):
+    try:
+        stat = Path(path).stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
 def dashboard_icon_spec():
     """返回桌面和设置列表中仪表盘入口的图标来源"""
     path = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT)) / "icon-line.svg"

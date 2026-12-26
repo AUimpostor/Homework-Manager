@@ -27,13 +27,11 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QFormLayout,
     QVBoxLayout,
     QWidget,
 )
 
 from dashboard.builtin_pages import category_search_items
-from dashboard.widgets.text import MarkdownLabel
 from dashboard.theme import theme_stylesheet
 from dashboard.constants import (
     CAPTION_BUTTON_WIDTH,
@@ -44,6 +42,7 @@ from dashboard.constants import (
 from dashboard.page_layout import (
     build_page_content,
     build_standard_dashboard_page,
+    standard_dashboard_menu_style,
     standard_dashboard_page_chrome_style,
 )
 from dashboard.widgets.inputs import (
@@ -142,22 +141,6 @@ class DashboardPage(QWidget):
         label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-
-    def _new_form_layout(self):
-        layout = QFormLayout()
-        layout.setFieldGrowthPolicy(
-            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
-        )
-        layout.setHorizontalSpacing(round(18 * self._scale))
-        layout.setVerticalSpacing(round(12 * self._scale))
-        return layout
-
-    def _add_form_row(self, layout, label, control):
-        title = MarkdownLabel(label)
-        title.setObjectName("settingsRowLabel")
-        self._align_label(title)
-        layout.addRow(title, control)
-        return title
 
     def _create_standard_control(self, spec):
         kind = spec["control_type"]
@@ -703,24 +686,8 @@ class DashboardPage(QWidget):
             QLabel#settingsLink {{
                 font-size: {card_description_size}px;
             }}
-            QMenu#settingsCancelMenu {{
-                background: #f2f2f2;
-                color: #242328;
-                border: 1px solid #7a7a7a;
-                padding: {max(2, round(3 * scale))}px 0px;
-            }}
-            QMenu#settingsCancelMenu::item {{
-                background: transparent;
-                padding: {max(6, round(8 * scale))}px {max(18, round(24 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::icon {{
-                left: {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::item:selected {{
-                background: #d8d8d8;
-                color: #242328;
-            }}
             """
+            + standard_dashboard_menu_style(scale)
         ))
         self._apply_category_margins()
         self._queue_category_height_refresh()

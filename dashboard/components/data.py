@@ -89,6 +89,21 @@ def _validate_defaults(defaults):
             raise ValueError(f"组件数据默认值过大：{key}")
 
 
+def _validate_data_type(key, value, default):
+    if isinstance(default, bool):
+        valid = type(value) is bool
+    elif isinstance(default, list):
+        valid = isinstance(value, list)
+    elif isinstance(default, str):
+        valid = isinstance(value, str)
+    else:
+        valid = type(value) in (int, float) and (
+            type(value) is not float or math.isfinite(value)
+        )
+    if not valid:
+        raise ValueError(f"组件数据类型与默认值不匹配：{key}")
+
+
 class ComponentDataStore:
     """Read and atomically update a component's own state.json file."""
 
@@ -124,21 +139,8 @@ class ComponentDataStore:
                 raise ValueError(f"无效的组件数据键：{key!r}")
         _validate_json_value(document)
         for key, default in self.defaults.items():
-            if key not in document:
-                continue
-            value = document[key]
-            if isinstance(default, bool):
-                valid = type(value) is bool
-            elif isinstance(default, list):
-                valid = isinstance(value, list)
-            elif isinstance(default, str):
-                valid = isinstance(value, str)
-            else:
-                valid = type(value) in (int, float) and (
-                    type(value) is not float or math.isfinite(value)
-                )
-            if not valid:
-                raise ValueError(f"组件数据类型与默认值不匹配：{key}")
+            if key in document:
+                _validate_data_type(key, document[key], default)
         result = copy.deepcopy(self.defaults)
         result.update(document)
         return result
@@ -149,19 +151,7 @@ class ComponentDataStore:
         if updates.keys() - self.defaults.keys():
             raise ValueError("组件只能写入清单声明的数据键")
         for key, value in updates.items():
-            default = self.defaults[key]
-            if isinstance(default, bool):
-                valid = type(value) is bool
-            elif isinstance(default, list):
-                valid = isinstance(value, list)
-            elif isinstance(default, str):
-                valid = isinstance(value, str)
-            else:
-                valid = type(value) in (int, float) and (
-                    type(value) is not float or math.isfinite(value)
-                )
-            if not valid:
-                raise ValueError(f"组件数据类型与默认值不匹配：{key}")
+            _validate_data_type(key, value, self.defaults[key])
             _validate_json_value(value)
 
         result = self.read()

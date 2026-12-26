@@ -42,6 +42,7 @@ from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import (
     build_page_content, build_standard_popup_footer, standard_dashboard_list_style,
+    standard_dashboard_menu_style,
 )
 from dashboard.widgets.inputs import LongTextEdit, PopupExpansion
 from dashboard.widgets.scrolling import (
@@ -143,29 +144,7 @@ class AnimatedActionMenu(MarkdownMenu):
         font.setPixelSize(max(9, round(14 * scale)))
         menu.setFont(font)
         menu.setStyleSheet(theme_stylesheet(
-            f"""
-            QMenu#settingsCancelMenu {{
-                background: #f2f2f2;
-                color: #242328;
-                border: 1px solid #7a7a7a;
-                padding: {max(2, round(3 * scale))}px 0px;
-            }}
-            QMenu#settingsCancelMenu::item {{
-                background: transparent;
-                padding: {max(6, round(8 * scale))}px {max(33, round(44 * scale))}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::icon {{
-                left: {max(14, round(20 * scale))}px;
-            }}
-            QMenu#settingsCancelMenu::right-arrow {{
-                image: none;
-                width: 0px;
-            }}
-            QMenu#settingsCancelMenu::item:selected {{
-                background: #d8d8d8;
-                color: #242328;
-            }}
-            """
+            standard_dashboard_menu_style(scale, custom_arrow=True)
         ))
         return menu
 

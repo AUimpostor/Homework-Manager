@@ -19,7 +19,7 @@ from pathlib import Path
 import shutil
 import uuid
 
-from PySide6.QtCore import QPoint, QSize
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor, QFont
 
 from config import (
@@ -344,9 +344,10 @@ class DashboardSettingsPage(DashboardPage):
 
     def _build_preferences_category(self):
         page, _ = self._new_category()
+        desktop_action = (("desktop", "Homework Manager 桌面"),) if builtin_enabled(self._config, "hwm_desktop") else ()
         entries = _load_dashboard_entries("settings/preferences.json", {
-            "open_actions": self.OPEN_ACTIONS,
-            "tray_actions": self.TRAY_ACTIONS,
+            "open_actions": self.OPEN_ACTIONS + desktop_action,
+            "tray_actions": self.TRAY_ACTIONS + desktop_action,
             "edit_tray_menu": self._edit_tray_menu,
         })
         self._render_schema(page, entries)
