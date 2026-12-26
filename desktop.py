@@ -2051,12 +2051,8 @@ class Desktop(QWidget):
             top = 36
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
-        if not apps:
-            title = backup_display_name(self.archive_path) if self.archive_path else "当前作业"
-            timestamp = self.archive_time or "时间未知"
-            if len(self.sections) == 1 and self.sections[0][2] == INFO_TILE:
-                timestamp += "  当前没有作业"
-            label = QLabel(f"{title}  {timestamp}", canvas)
+        if not apps and len(self.sections) == 1 and self.sections[0][2] == INFO_TILE:
+            label = QLabel("当前没有作业", canvas)
             label.setFont(font(14))
             label.setStyleSheet(f"color: {self.ink.name()}")
             label.setGeometry(16, 8, max(1, width - 32), 24)
