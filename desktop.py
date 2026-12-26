@@ -1918,7 +1918,7 @@ class Desktop(QWidget):
                 positions = [None] * len(tiles)
                 if has_info:
                     # Reserve the corner before packing, even during height-based reordering.
-                    target = count - 1 if corner.startswith("右") else 0
+                    target = count - 1 if corner.endswith("right") else 0
                     positions[0] = (target, 0)
                     heights[target] = sizes[0] + gutter
                 for index in order:
@@ -1926,7 +1926,7 @@ class Desktop(QWidget):
                     positions[index] = (column, heights[column])
                     heights[column] += sizes[index] + gutter
                 height = max(heights) - gutter
-                if has_info and corner.endswith("下方"):
+                if has_info and corner.startswith("bottom"):
                     for index, (column, y) in enumerate(positions):
                         if index and column == target:
                             positions[index] = (column, y - sizes[0] - gutter)

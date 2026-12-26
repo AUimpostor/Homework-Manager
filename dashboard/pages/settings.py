@@ -34,6 +34,7 @@ from config import (
     DESKTOP_DATE_TOKENS,
     DESKTOP_TIME_TOKENS,
     DESKTOP_INFO_POSITIONS,
+    DESKTOP_INFO_POSITION_LABELS,
     DESKTOP_INFO_SIZES,
     DESKTOP_INFO_ALIGNMENTS,
     desktop_info_items,
@@ -495,7 +496,7 @@ class DashboardSettingsPage(DashboardPage):
         self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
         self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
         entries = _load_dashboard_entries("settings/desktop.json", {
-            "info_positions": [(p, p) for p in DESKTOP_INFO_POSITIONS],
+            "info_positions": [(p, DESKTOP_INFO_POSITION_LABELS[p]) for p in DESKTOP_INFO_POSITIONS],
             "info_items": self._info_records(),
             "info_actions": self._info_actions,
             "reorder_info_items": self._reorder_info_items,
