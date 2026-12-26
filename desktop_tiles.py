@@ -32,7 +32,7 @@ CELL = 48
 
 
 def supported(path):
-    return path.is_absolute() and (path.is_dir() or path.suffix.lower() in (".lnk", ".exe"))
+    return path.is_absolute()
 
 
 def read_board(path):
@@ -51,7 +51,7 @@ def read_board(path):
                     or not Path(item["path"]).is_absolute()
                     or (item.get("type") != "folder" and not supported(Path(item["path"])))
                     or not isinstance(item.get("size"), str) or item["size"] not in SIZES):
-                raise ValueError("无效的应用磁贴")
+                raise ValueError("无效的磁贴")
     return board
 
 

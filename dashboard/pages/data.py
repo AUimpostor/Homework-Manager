@@ -410,15 +410,28 @@ class DashboardDataPage(DashboardPage):
         })
         self.dashboard.show_top_level_popup("应用档案", entries=entries)
 
-    def _delete_backup(self, record, index):
+    def _delete_backup(self, record, index, button=None):
+        name = Path(record["path"]).name.split(".", 1)[0]
+        automatic = name.startswith("auto_") and name[5:].isdigit()
+
         def confirm():
             try:
                 Path(record["path"]).unlink()
             except OSError as error:
                 self.dashboard.show_message_popup("删除失败", str(error))
                 return
-            self.dashboard.close_popup_page()
+            if not automatic:
+                self.dashboard.close_popup_page()
             self._refresh_backups()
+
+        if automatic:
+            if button is None:
+                confirm()
+                return
+            self.dashboard.show_confirmation_menu(
+                button, "\u00a0\u00a0确定删除档案", confirm, icon="\uE73E"
+            )
+            return
 
         self.dashboard.show_top_level_popup(
             "删除档案",

@@ -253,7 +253,9 @@ class DashboardNavigation:
     def open_page(self, page_id, category=None, row=None):
         """Open a registered page by ID and optionally select a category."""
         if page_id.startswith("hwm:"):
-            target = BUILTIN_PAGE_ROUTES.get(page_id[4:])
+            route = page_id[4:]
+            target = (("assignment", route[len("assignment/"):])
+                      if route.startswith("assignment/subject:") else BUILTIN_PAGE_ROUTES.get(route))
             if target is None:
                 self.show_message_popup("无法打开页面", "页面不存在或不能直接打开")
                 return

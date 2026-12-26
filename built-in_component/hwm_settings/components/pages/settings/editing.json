@@ -9,7 +9,7 @@
           "key": "assignment_overview",
           "control_type": "switch",
           "label": "启用概述",
-          "note": "在一页中快速编辑作业"
+          "note": "在一页中快速编辑作业，这通常会增加打开编辑页面所需的时间"
         }
       ]
     },

@@ -688,6 +688,7 @@ class DashboardSettingsPage(DashboardPage):
         actions.append({
             "label": "删除",
             "callback": self._delete_desktop_sidebar_item,
+            "pass_button": True,
         })
         return actions
 
@@ -963,13 +964,12 @@ class DashboardSettingsPage(DashboardPage):
         elif kind in ("file", "directory"):
             self._edit_desktop_sidebar_path_item(item)
 
-    def _delete_desktop_sidebar_item(self, record, _index=None):
+    def _delete_desktop_sidebar_item(self, record, _index=None, button=None):
         item = self._desktop_sidebar_item(record.get("id"))
         if item is None or item.get("type") == "exit":
             return
 
         def confirm():
-            self.dashboard.close_popup_page()
             self._desktop_sidebar_items = [
                 entry for entry in self._desktop_sidebar_items or []
                 if entry.get("id") != item.get("id")
@@ -977,20 +977,15 @@ class DashboardSettingsPage(DashboardPage):
             self._refresh_desktop_sidebar_list()
             self._mark_dirty("desktop_sidebar_items")
 
-        self.dashboard.show_top_level_popup("删除操作或项目", entries=[
-            {
-                "type": "text",
-                "text": f"确定删除“{record.get('title', '')}”吗？",
-            },
-            {
-                "type": "actions",
-                "footer": True,
-                "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "删除", "callback": confirm, "color": ACCENT},
-                ],
-            },
-        ])
+        if button is None:
+            confirm()
+            return
+        self.dashboard.show_confirmation_menu(
+            button,
+            "\u00a0\u00a0确定删除",
+            confirm,
+            icon="\uE73E",
+        )
 
     def _load_values(self):
         self._loading = True

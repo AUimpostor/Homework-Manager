@@ -38,12 +38,9 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication,
-    QColorDialog,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpacerItem,
@@ -76,6 +73,7 @@ from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.search import GlobalSearchController, SearchLineEdit
 from dashboard.widgets.cards import FeatureCard
+from dashboard.widgets.color_picker import ColorPicker
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.painting import _font_glyph_icon
@@ -149,7 +147,12 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self.register_page(registration)
         self._initial_category = None
         if isinstance(initial_page, str) and initial_page.startswith("hwm:"):
-            initial_page, self._initial_category = BUILTIN_PAGE_ROUTES.get(initial_page[4:], (None, None))
+            route = initial_page[4:]
+            initial_page, self._initial_category = (
+                ("assignment", route[len("assignment/"):])
+                if route.startswith("assignment/subject:")
+                else BUILTIN_PAGE_ROUTES.get(route, (None, None))
+            )
         self._initial_page = initial_page if initial_page in self._page_registry else None
         QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("dashboard")
@@ -1044,47 +1047,8 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
             self._popup_layer.go_back()
 
     def show_color_picker(self, initial_color, on_selected):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(
-            round(12 * self._scale),
-            round(12 * self._scale),
-            round(12 * self._scale),
-            round(12 * self._scale),
-        )
-        dialog = QColorDialog(QColor(initial_color), page)
-        dialog.setWindowTitle("选择颜色")
-        dialog.setWindowFlags(Qt.WindowType.Widget)
-        dialog.setFont(QFont("Microsoft YaHei UI", 10))
-        dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
-        translations = {
-            "Hue": "色调", "Saturation": "饱和度", "Value": "明度",
-            "Red": "红色", "Green": "绿色", "Blue": "蓝色",
-            "Alpha": "不透明度", "HTML": "颜色代码", "Pick Screen Color": "屏幕取色",
-            "Basic colors": "基本颜色", "Custom colors": "自定义颜色",
-            "Add to Custom Colors": "添加到自定义颜色",
-            "OK": "确定", "Cancel": "取消",
-        }
-        for button in dialog.findChildren(QPushButton):
-            label = button.text().replace("&", "").strip()
-            if label in translations:
-                button.setText(translations[label])
-        for label in dialog.findChildren(QLabel):
-            text = label.text().replace("&", "").strip()
-            if text in translations:
-                label.setText(translations[text])
-        layout.addWidget(dialog)
-
-        def accept_color():
-            color = dialog.currentColor()
-            if color.isValid():
-                on_selected(color)
-            self.close_popup_page()
-
-        dialog.accepted.connect(accept_color)
-        dialog.rejected.connect(self.close_popup_page)
         self.show_top_level_popup(
-            "选择颜色", custom_content=page
+            "选择颜色", custom_content=ColorPicker(self, initial_color, on_selected)
         )
 
     def _open_component(self, component):

@@ -362,11 +362,12 @@ class GridPreview(QWidget):
         painter.setPen(QPen(ink, 1))
         for box in self.boxes:
             painter.drawRect(self.box(*box).adjusted(0, 0, -1, -1))
-        color = QColor(desk.accent if self.valid else "#d94141")
-        painter.setPen(QPen(color, 1))
-        color.setAlpha(75)
-        painter.setBrush(color)
-        painter.drawRect(self.target.adjusted(0, 0, -1, -1))
+        if self.target is not None:
+            color = QColor(desk.accent if self.valid else "#d94141")
+            painter.setPen(QPen(color, 1))
+            color.setAlpha(75)
+            painter.setBrush(color)
+            painter.drawRect(self.target.adjusted(0, 0, -1, -1))
         painter.end()
 
 
@@ -912,6 +913,7 @@ class Desktop(QWidget):
         self.expanded = self.apps = False
         self._touch_tile = None
         self.board = None
+        self.grid_view_enabled = False
         self._app_canvas = self._app_layout = None
         self.subject_file = TILES_FILE.with_name("subject_tiles.json")
         try:
@@ -1284,7 +1286,7 @@ class Desktop(QWidget):
                 button.update()
 
         tween(self.sidebar, "_selection", self.sidebar.selection_position,
-              2 if apps else 1, 200, move_indicator)
+              2 if apps else 1, 200, move_indicator, easing=QEasingCurve.Type.OutCubic)
         if apps and self.board is None:
             try:
                 self.board = read_board(TILES_FILE)
@@ -1333,7 +1335,8 @@ class Desktop(QWidget):
         for path in paths:
             if supported(path) and (path.is_file() or path.is_dir()) and path not in existing:
                 is_folder = path.is_dir()
-                added.append({"path": str(path), "name": path.name if is_folder else path.stem,
+                name = path.stem if path.suffix.lower() in (".exe", ".lnk") and not is_folder else path.name
+                added.append({"path": str(path), "name": name,
                               **({"type": "folder"} if is_folder else {}), **style})
                 existing.add(path)
         if added:
@@ -1343,7 +1346,7 @@ class Desktop(QWidget):
             self.commit(board)
 
     def choose(self, group):
-        files, _ = QFileDialog.getOpenFileNames(self, "固定到桌面", "", "应用和快捷方式 (*.exe *.lnk)",
+        files, _ = QFileDialog.getOpenFileNames(self, "固定到桌面", "", "所有文件 (*)",
                                                 options=QFileDialog.Option.DontResolveSymlinks)
         if files:
             self.pin(group, map(Path, files))
@@ -1352,6 +1355,18 @@ class Desktop(QWidget):
         folder = QFileDialog.getExistingDirectory(self, "固定文件夹到桌面")
         if folder:
             self.pin(group, [Path(folder)])
+
+    def choose_tile_target(self, group, tile):
+        menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
+        files = _menu_icon(menu.addAction("选择文件"), "\uE7C3")
+        folder = _menu_icon(menu.addAction("选择文件夹"), "\uE8B7")
+        _space_menu_labels(menu)
+        selected = menu.exec_at(tile.mapToGlobal(tile.rect().bottomLeft()))
+        menu.deleteLater()
+        if selected == files:
+            self.choose(group)
+        elif selected == folder:
+            self.choose_folder(group)
 
     def move_tile(self, source, target, position=None, *, preview=False):
         if source == target and position is None:
@@ -1485,19 +1500,24 @@ class Desktop(QWidget):
 
     def subject_menu(self, subject, point):
         if self.subject_styles is None:
-            self.assignment_menu(point)
+            self.assignment_menu(point, subject=subject if subject != INFO_TILE else None)
             return
         color, opacity = self.subject_style(subject)
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        edit = _menu_icon(menu.addAction("在编辑中打开"), "\uE70F") if subject != INFO_TILE else None
+        if edit:
+            menu.addSeparator()
         opacity_actions = _opacity_menu(menu, opacity)
         choose = _menu_icon(menu.addAction("颜色"), "\uE790")
-        clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C")
-        clear.setEnabled(color is not None or opacity != "清澈")
+        clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C") if color is not None else None
         menu.addSeparator()
         archives = self._add_archive_menu(menu)
         _space_menu_labels(menu)
         selected = menu.exec_at(point)
         menu.deleteLater()
+        if edit is not None and selected == edit:
+            self.open_dashboard_page("hwm:assignment/subject:" + subject)
+            return
         if selected in archives:
             self._select_archive(archives[selected])
             return
@@ -1507,8 +1527,8 @@ class Desktop(QWidget):
             color = QColorDialog.getColor(color or _default_tile_color(self.dark, opacity, self.ink), self, "选择磁贴颜色")
             if not color.isValid():
                 return
-        elif selected == clear:
-            color, opacity = None, "清澈"
+        elif clear is not None and selected == clear:
+            color = None
         else:
             return
         styles = deepcopy(self.subject_styles)
@@ -1554,12 +1574,18 @@ class Desktop(QWidget):
         self.stamp = None
         self.refresh()
 
-    def assignment_menu(self, point):
+    def assignment_menu(self, point, subject=None):
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        edit = _menu_icon(menu.addAction("在编辑中打开"), "\uE70F") if subject is not None else None
+        if edit:
+            menu.addSeparator()
         actions = self._add_archive_menu(menu)
         _space_menu_labels(menu)
         selected = menu.exec_at(point)
         menu.deleteLater()
+        if edit is not None and selected == edit:
+            self.open_dashboard_page("hwm:assignment/subject:" + subject)
+            return
         if selected in actions:
             self._select_archive(actions[selected])
 
@@ -1577,12 +1603,16 @@ class Desktop(QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
+                more = AnimatedActionMenu.for_dashboard(menu, 1.0)
+                more.setTitle("更多")
+                menu.addMenu(more)
+                actions[_menu_icon(more.addAction("打开所在位置"), "\uE8B7")] = ("location", None)
+                actions[_menu_icon(more.addAction("以管理员身份运行"), "\uE7EF")] = ("admin", None)
             for action, opacity in _opacity_menu(menu, _tile_opacity(item)).items():
                 actions[action] = ("opacity", opacity)
             actions[_menu_icon(menu.addAction("颜色"), "\uE790")] = ("color", None)
-            clear_color = _menu_icon(menu.addAction("清除颜色"), "\uE75C")
-            clear_color.setEnabled("color" in item or _tile_opacity(item) != "清澈")
-            actions[clear_color] = ("clear_color", None)
+            if "color" in item:
+                actions[_menu_icon(menu.addAction("清除颜色"), "\uE75C")] = ("clear_color", None)
             sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
             sizes.setTitle("调整大小")
             menu.addMenu(sizes)
@@ -1601,12 +1631,19 @@ class Desktop(QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
             else:
-                actions[_menu_icon(menu.addAction("移除“添加应用”"), "\uE74D")] = ("remove_add", None)
+                actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
             menu.addSeparator()
-        actions[_menu_icon(menu.addAction("添加应用"), "\uE710")] = ("add", None)
-        actions[_menu_icon(menu.addAction("添加文件夹"), "\uE8B7")] = ("add_folder", None)
+        add = AnimatedActionMenu.for_dashboard(menu, 1.0)
+        add.setTitle("添加")
+        menu.addMenu(add)
+        actions[_menu_icon(add.addAction("文件"), "\uE7C3")] = ("add", None)
+        actions[_menu_icon(add.addAction("文件夹"), "\uE8B7")] = ("add_folder", None)
+        grid_view = menu.addAction("网格和边界视图")
+        if self.grid_view_enabled:
+            _menu_icon(grid_view, "\uE73E")
+        actions[grid_view] = ("grid_view", None)
         if section.get("add_tile") is False:
-            actions[_menu_icon(menu.addAction("恢复“添加应用”"), "\uE777")] = ("restore_add", None)
+            actions[_menu_icon(menu.addAction("恢复“添加”"), "\uE777")] = ("restore_add", None)
         actions[_menu_icon(menu.addAction("新建分组"), "\uE710")] = ("new", None)
         actions[_menu_icon(menu.addAction("重命名分组"), "\uE8AC")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
@@ -1619,6 +1656,24 @@ class Desktop(QWidget):
         command, value = actions[selected]
         if command == "open":
             return self.launch(Path(item["path"]))
+        if command == "grid_view":
+            self.grid_view_enabled = not self.grid_view_enabled
+            self.grid_view.setVisible(self.grid_view_enabled)
+            return
+        if command == "location":
+            path = Path(item["path"])
+            try:
+                if not path.exists():
+                    raise FileNotFoundError(path)
+                subprocess.Popen(["explorer.exe", "/select,", str(path.absolute())])
+            except OSError:
+                show_windows_notification(f"无法打开 {path.name} 所在位置", "桌面")
+            return
+        if command == "admin":
+            path = Path(item["path"])
+            if ct.windll.shell32.ShellExecuteW(None, "runas", str(path), None, None, 1) <= 32:
+                show_windows_notification(f"无法以管理员身份打开 {path.name}", "桌面")
+            return
         if command == "add":
             return self.choose(group)
         if command == "add_folder":
@@ -1645,7 +1700,6 @@ class Desktop(QWidget):
             item["color"] = color.name()
         elif command == "clear_color":
             item.pop("color", None)
-            item.pop("opacity", None)
         elif command == "remove":
             section["tiles"].pop(index)
         elif command == "remove_add":
@@ -2016,7 +2070,8 @@ class Desktop(QWidget):
                 for index, (dx, dy, w, h) in enumerate(pack_tiles(items, group_width, positions)):
                     item = items[index]
                     if item is self.board["groups"][group].get("add_tile"):
-                        tile = Tile(canvas, self, "添加应用", lambda g=group: self.choose(g))
+                        tile = Tile(canvas, self, "添加", lambda: None)
+                        tile.action = lambda g=group, t=tile: self.choose_tile_target(g, t)
                         tile.slot = (group, -1)
                     else:
                         path = Path(item["path"])
@@ -2061,6 +2116,11 @@ class Desktop(QWidget):
         if apps:
             for rect, _ in self.group_rects:
                 rect.translate(0, top)
+            self.grid_view = GridPreview(canvas, self)
+            self.grid_view.target = None
+            self.grid_view.boxes = self.group_boxes
+            self.grid_view.lower()
+            self.grid_view.setVisible(self.grid_view_enabled)
             self.grid_preview = GridPreview(canvas, self)
         return canvas
 

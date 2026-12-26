@@ -421,7 +421,8 @@ class DashboardPushPage(DashboardPage):
         if index is None:
             return
         if button is None:
-            button = self.subscriber_list
+            self._confirm_remove_subscriber(index)
+            return
         self.dashboard.show_confirmation_menu(
             button,
             "\u00a0\u00a0确定移除收件邮箱",
@@ -596,8 +597,11 @@ class DashboardPushPage(DashboardPage):
         index = self._dingtalk_subscriber_index(record)
         if index is None:
             return
+        if button is None:
+            self._confirm_remove_dingtalk_subscriber(index)
+            return
         self.dashboard.show_confirmation_menu(
-            button or self.dingtalk_list,
+            button,
             "\u00a0\u00a0确定移除接收群组",
             lambda: self._confirm_remove_dingtalk_subscriber(index),
             icon="\uE73E",

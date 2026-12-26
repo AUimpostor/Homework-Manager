@@ -450,10 +450,10 @@ def _run_splash_window(spec, image_path, splash_event, process):
 
 def open_dashboard_window(page=None):
     """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
-    if page in ("assignment", "hwm:data/backup"):
+    if page in ("assignment", "hwm:data/backup") or (isinstance(page, str) and page.startswith("hwm:assignment/subject:")):
         from dashboard.components.packages import builtin_enabled
 
-        key = "hwm_assignment" if page == "assignment" else "hwm_data"
+        key = "hwm_data" if page == "hwm:data/backup" else "hwm_assignment"
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             page = None
     if component_running("fluent_dashboard"):

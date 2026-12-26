@@ -49,6 +49,7 @@
             },
             {
               "label": "删除",
+              "pass_button": true,
               "callback": {
                 "$binding": "delete_backup"
               }
