@@ -102,6 +102,7 @@ from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
     ComponentDirectoryWatch,
     close_shutdown_event,
+    notify_config_saved,
     request_main_action,
     request_shutdown,
     show_windows_notification,
@@ -231,6 +232,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, QMainWindow):
         states = config.get("builtin_components")
         config["builtin_components"] = {**(states if isinstance(states, dict) else {}), key: enabled}
         save_config(CONFIG_FILE, config)
+        notify_config_saved()
         page_id = key.removeprefix("hwm_")
         if enabled:
             self._active_component_ids.add(key)

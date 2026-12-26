@@ -54,6 +54,8 @@ from runtime import (
     activate_window,
     allow_foreground_window,
     close_main_control_events,
+    close_config_reload_event,
+    create_config_reload_event,
     close_splash_event,
     component_running,
     configure_tk_scaling,
@@ -1106,14 +1108,13 @@ def main():
                     pass
             show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
 
-    def build_tray_menu():
+    def build_tray_menu(config):
         from dashboard.components.packages import available_tray_items, builtin_enabled
 
         components = available_tray_items(
             APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
             DATA_DIR / "component_permissions.json",
         )
-        config = load_config(CONFIG_FILE)
         order, visible = normalize_tray_menu_preferences(config, components)
         defaults = default_menu_actions.copy()
         if not builtin_enabled(config, "hwm_assignment"):
@@ -1143,16 +1144,21 @@ def main():
         return menu, signature
 
     package_watch = ComponentDirectoryWatch(APPLICATION_DIR / "components")
+    menu_reload = create_config_reload_event("tray")
+    menu_config = load_config(CONFIG_FILE)
 
     def menu_inputs():
-        return tuple(_file_stamp(path) for path in (
-            CONFIG_FILE, DATA_DIR / "components_enabled.json", DATA_DIR / "component_permissions.json"
-        ))
+        paths = (
+            DATA_DIR / "components_enabled.json", DATA_DIR / "component_permissions.json"
+        )
+        if not menu_reload:
+            paths += (CONFIG_FILE,)
+        return tuple(_file_stamp(path) for path in paths)
 
     try:
         package_watch.changed()
         menu_stamp = menu_inputs()
-        menu, menu_signature = build_tray_menu()
+        menu, menu_signature = build_tray_menu(menu_config)
     except (OSError, ValueError, TypeError):
         menu_stamp = None
         menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key])
@@ -1161,12 +1167,16 @@ def main():
     icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
 
     def refresh_tray_menu(stop_event):
-        nonlocal menu_signature, menu_stamp
+        nonlocal menu_signature, menu_stamp, menu_config
+        reload_config = False
         # components 尚未创建时，监听上级目录以便在首次安装时接管
         parent_watch = ComponentDirectoryWatch(APPLICATION_DIR, recursive=False)
         try:
             while not stop_event.is_set():
                 try:
+                    if reload_config:
+                        menu_config = load_config(CONFIG_FILE)
+                        menu_stamp = None
                     if not package_watch.handle:
                         parent_watch.changed()
                     changed = package_watch.changed()
@@ -1174,8 +1184,10 @@ def main():
                         parent_watch.close()
                     stamp = menu_inputs()
                     if changed or stamp != menu_stamp:
+                        if not menu_reload:
+                            menu_config = load_config(CONFIG_FILE)
                         menu_stamp = None
-                        new_menu, signature = build_tray_menu()
+                        new_menu, signature = build_tray_menu(menu_config)
                         if signature != menu_signature:
                             icon.menu = new_menu
                             menu_signature = signature
@@ -1183,9 +1195,12 @@ def main():
                 except (OSError, ValueError, TypeError):
                     menu_stamp = None
                 handle = package_watch.handle or parent_watch.handle
-                stop_event.wait(30 if handle and menu_stamp is not None else 2,
-                                extra_handle=handle)
+                reload_config = stop_event.wait(
+                    30 if handle and menu_stamp is not None else 2,
+                    extra_handle=handle, reload_event=menu_reload,
+                )
         finally:
+            close_config_reload_event(menu_reload)
             package_watch.close()
             parent_watch.close()
 

@@ -101,8 +101,10 @@ class ScheduleWakeup:
     def is_set(self):
         return _wait_for_event(self._stop, 0)
 
-    def wait(self, seconds, *, extra_handle=None):
+    def wait(self, seconds, *, extra_handle=None, reload_event=None):
         handles = [self._stop]
+        if reload_event:
+            handles.append(reload_event)
         if self._watch.handle:
             handles.append(self._watch.handle)
         else:
@@ -110,16 +112,20 @@ class ScheduleWakeup:
         if extra_handle:
             handles.append(extra_handle)
         try:
-            _wait_for_any(handles, max(1, math.ceil(seconds * 1000)))
+            result = _wait_for_any(handles, max(1, math.ceil(seconds * 1000)))
         except OSError:
             self._watch.close()
             _wait_for_event(self._stop, 1000)
+            result = None
         # Re-arm before the caller checks timestamps to avoid missing a write.
         self._watch.changed()
+        return bool(reload_event and result == 1)
 
 
 CONFIG_RELOAD_EVENTS = {
     "display": "Local\\displayconfigReload",
+    "desktop": "Local\\HomeworkManagerDesktopConfigReload",
+    "tray": "Local\\HomeworkManagerTrayConfigReload",
 }
 SHUTDOWN_EVENTS = {
     "component_lifecycle": "Local\\HomeworkManagerComponentLifecycleShutdown",

@@ -1299,6 +1299,7 @@ class DashboardSettingsPage(DashboardPage):
             # Dictionary equality ignores subject order, which both editor views use.
             subjects_changed = self._subjects is not None and self._subjects != self._saved_subjects
             self._save_editing_config(updated)
+            notify_config_saved()
             if subjects_changed or any(
                 updated[key] != self._config.get(key)
                 for key in ("assignment_subjects", "assignment_subjects_empty", "assignment_overview")
@@ -1334,7 +1335,6 @@ class DashboardSettingsPage(DashboardPage):
             update_stats(APPLICATION_DIR, settings_saved=1)
         except OSError:
             pass
-        notify_config_saved()
         if self._show_archive_notice_once(restart_required):
             return
         if restart_required:

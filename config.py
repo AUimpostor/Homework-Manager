@@ -447,11 +447,7 @@ def save_custom_params(application_dir, directory, defaults_table, name, params)
             existing = json.load(source)
         if isinstance(existing, dict):
             normalized = {**existing, **normalized}
-    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
-    with temporary.open("w", encoding="utf-8") as target:
-        json.dump(normalized, target, ensure_ascii=False, indent=4)
-        target.write("\n")
-    temporary.replace(path)
+    _save_json(path, normalized)
 
 
 def load_display_animation_params(application_dir, name):
@@ -550,14 +546,7 @@ def load_config(config_file):
 
 
 def save_config(config_file, config):
-    config = dict(config)
-    path = Path(config_file)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
-    with temporary.open("w", encoding="utf-8") as target:
-        json.dump(config, target, ensure_ascii=False, indent=4)
-        target.write("\n")
-    temporary.replace(path)
+    _save_json(Path(config_file), dict(config))
 
 
 _STORAGE_LOCK = threading.Lock()
@@ -608,20 +597,23 @@ def load_storage(storage_file):
         return _load_storage_unlocked(storage_file)
 
 
-def _save_storage_unlocked(storage_file, storage):
-    path = Path(storage_file)
+def _save_json(path, document):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
     try:
         with temporary.open("w", encoding="utf-8") as target:
-            json.dump(storage, target, ensure_ascii=False, indent=4)
+            json.dump(document, target, ensure_ascii=False, indent=4)
             target.write("\n")
-        temporary.replace(path)
+        _replace_with_retry(temporary, path)
     finally:
         try:
             temporary.unlink(missing_ok=True)
         except OSError:
-            pass
+            pass  # 保留原始保存错误
+
+
+def _save_storage_unlocked(storage_file, storage):
+    _save_json(Path(storage_file), storage)
 
 
 def save_storage(storage_file, storage):
@@ -665,7 +657,7 @@ def load_assignment_data(assignment_file):
     return data
 
 
-def _replace_assignment_file(temporary, path):
+def _replace_with_retry(temporary, path):
     # Windows 读取句柄可能短暂阻止替换，限制同步保存的等待时间
     delays = iter((0.01, 0.02, 0.04, 0.08))
     while True:
@@ -700,7 +692,7 @@ def save_assignment_data(assignment_file, data):
             target.write(snapshot)
             target.write("\n")
         identity = temporary.stat()
-        _replace_assignment_file(temporary, path)
+        _replace_with_retry(temporary, path)
     except OSError:
         try:
             temporary.unlink(missing_ok=True)
@@ -782,13 +774,7 @@ def load_stats(application_dir):
 
 
 def save_stats(application_dir, stats):
-    path = stats_file(application_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
-    with temporary.open("w", encoding="utf-8") as target:
-        json.dump(stats, target, ensure_ascii=False, indent=4)
-        target.write("\n")
-    temporary.replace(path)
+    _save_json(stats_file(application_dir), stats)
 
 
 def _earliest_data_timestamp(application_dir):

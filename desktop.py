@@ -66,8 +66,9 @@ from display import (
 )
 from runtime import (
     acquire_single_instance, activate_window, close_shutdown_event,
+    close_config_reload_event, create_config_reload_event,
     create_shutdown_event, enable_high_dpi, request_main_action, request_shutdown,
-    show_windows_notification, wait_for_shutdown,
+    show_windows_notification, wait_for_display_event,
 )
 
 
@@ -620,6 +621,7 @@ class Tile(QWidget):
 
 class Desktop(QWidget):
     shutdown = Signal()
+    config_changed = Signal()
 
     def __init__(self, config):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -682,6 +684,7 @@ class Desktop(QWidget):
             normalize_desktop_sidebar_items(config.get("desktop_sidebar_items"))
         )
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
+        self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
@@ -704,7 +707,7 @@ class Desktop(QWidget):
 
     def _watch_data_files(self):
         watched = set(self.file_watcher.files()) | set(self.file_watcher.directories())
-        for path in {CONFIG_FILE.parent, ASSIGNMENTS.parent, CONFIG_FILE, ASSIGNMENTS}:
+        for path in (ASSIGNMENTS.parent, ASSIGNMENTS):
             name = str(path)
             if name not in watched and path.exists():
                 self.file_watcher.addPath(name)
@@ -852,26 +855,28 @@ class Desktop(QWidget):
         except (OSError, ValueError):
             show_windows_notification("无法打开仪表盘页面", "桌面")
 
-    def refresh(self, *_args):
+    def reload_config(self):
+        self.refresh(reload_config=True)
+
+    def refresh(self, *_args, reload_config=False):
         self._watch_data_files()
         acrylic_enabled = bool(self.config.get("dashboard_full_acrylic", True))
         try:
-            stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (CONFIG_FILE, ASSIGNMENTS))
-            changed = stamp != self.stamp
-            if changed:
+            stamp = ASSIGNMENTS.stat().st_mtime_ns if ASSIGNMENTS.exists() else 0
+            changed = stamp != self.stamp or reload_config
+            if reload_config or self.stamp is None:
                 config = load_config(CONFIG_FILE)
                 if not builtin_enabled(config, "hwm_desktop"):
                     self.stop()
                     return
-                self.data = load_assignment_data(ASSIGNMENTS) if stamp[1] else []
                 self.config = config
-                self.stamp = stamp
                 items = normalize_desktop_sidebar_items(
                     self.config.get("desktop_sidebar_items")
                 )
-                if items != self._sidebar_items:
-                    self._set_sidebar_items(items)
-                    changed = True
+                self._set_sidebar_items(items)
+            if stamp != self.stamp:
+                self.data = load_assignment_data(ASSIGNMENTS) if stamp else []
+                self.stamp = stamp
             now = datetime.now()
             sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
             _, delay = schedule_snapshot(self.data, now)
@@ -1567,9 +1572,12 @@ def main():
     app.setApplicationName(TITLE)
     app.setApplicationDisplayName(TITLE)
     event = create_shutdown_event("desktop")
+    reload_event = create_config_reload_event("desktop")
     listener = None
     try:
         window = Desktop(config)
+        if not reload_event or not event:
+            window.file_watcher.directoryChanged.connect(window.reload_config)
         screen = app.screenAt(QCursor.pos()) or app.primaryScreen()
         window.setScreen(screen)
         window.setGeometry(screen.availableGeometry())
@@ -1579,8 +1587,11 @@ def main():
         request_main_action("desktop_started")
 
         def listen():
-            if wait_for_shutdown(event):
-                window.shutdown.emit()
+            while True:
+                if wait_for_display_event(event, reload_event) == event:
+                    window.shutdown.emit()
+                    return
+                window.config_changed.emit()
 
         if event:
             listener = threading.Thread(target=listen, daemon=True)
@@ -1591,6 +1602,7 @@ def main():
         if listener:
             request_shutdown("desktop")
             listener.join()
+        close_config_reload_event(reload_event)
         close_shutdown_event(event)
 
 
