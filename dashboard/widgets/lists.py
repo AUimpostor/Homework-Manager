@@ -455,7 +455,6 @@ class DashboardSchemaList(QWidget):
                     ).manhattanLength() >= QApplication.startDragDistance()
                 ):
                     self._drag_active = True
-                    self.select(self._drag_source)
                     self.setCursor(Qt.CursorShape.ClosedHandCursor)
                     self._start_drag_preview()
                     self._drag_scroll_timer.start()
