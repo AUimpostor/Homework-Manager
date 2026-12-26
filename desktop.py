@@ -528,12 +528,12 @@ class Tile(QWidget):
         active = self.action and (self.underMouse() or self.hasFocus())
         background = self.custom_color or self.tile_background
         fill = QColor("white" if not desk.dark and not self.glyph and background is None else desk.ink)
-        base = 0 if self.glyph else 38 if not desk.dark and background is None else 26
+        base = 0 if self.glyph else 38 if background is None else 26
         fill.setAlpha(round(base + (38 - base) * self.hover + (58 if self.glyph else 38) * self.press))
         if background is not None:
             background = QColor(background)
             if self.translucent:
-                background.setAlpha(round((26 if desk.dark else 38) + 25 * self.hover))
+                background.setAlpha(round(38 + 25 * self.hover))
                 fill.setAlpha(max(0, fill.alpha() - base))
             painter.fillRect(self.rect(), background)
         painter.fillRect(self.rect(), fill)
