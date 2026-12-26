@@ -22,12 +22,15 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
+import uuid
+from ctypes import wintypes
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple
 
-from PySide6.QtCore import QFileInfo, QIODevice, QSaveFile
+from PySide6.QtCore import QFileInfo, QIODevice, QSaveFile, Qt
 from PySide6.QtGui import QImage
 
 from dashboard.resources import file_stamp
@@ -45,12 +48,158 @@ ConvertTo-Json -InputObject $apps -Compress'''
             if app.get("Path") and app.get("Name")}
 
 
+def application_property_target(identifier):
+    """Find a filesystem target for an AppsFolder entry, or identify a packaged app."""
+    script = r'''[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$ErrorActionPreference = 'Stop'
+$id = $env:HWM_APPLICATION_ID
+$shell = New-Object -ComObject Shell.Application
+$folder = $shell.Namespace('shell:AppsFolder')
+$item = $folder.ParseName($id)
+if (-not $item) { $item = $folder.Items() | Where-Object { $_.Path -eq $id } | Select-Object -First 1 }
+if ($null -eq $item) { throw 'Application not found' }
+$family = [string]$item.ExtendedProperty('System.AppUserModel.PackageFamilyName')
+if ($family) {
+    @{ path = ''; packaged = $true } | ConvertTo-Json -Compress
+    exit
+}
+$target = [string]$item.ExtendedProperty('System.Link.TargetParsingPath')
+foreach ($candidate in @($target, $id)) {
+    $filePath = [Environment]::ExpandEnvironmentVariables($candidate)
+    if ([IO.File]::Exists($filePath)) {
+        @{ path = $filePath; packaged = $false } | ConvertTo-Json -Compress
+        exit
+    }
+}
+$roots = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
+foreach ($root in $roots) {
+    if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+    foreach ($file in (Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction SilentlyContinue)) {
+        if ($file.Extension -notin '.lnk', '.url') { continue }
+        try {
+            $link = $shell.Namespace($file.DirectoryName).ParseName($file.Name)
+            $linkId = [string]$link.ExtendedProperty('System.AppUserModel.ID')
+            $linkTarget = [string]$link.ExtendedProperty('System.Link.TargetParsingPath')
+            if ($file.Extension -eq '.url') {
+                $linkTarget = [string]$link.ExtendedProperty('System.Link.TargetUrl')
+            }
+        } catch { continue }
+        if ($linkId -eq $id -or ($linkTarget -and -not $linkId -and $linkTarget -in $id, $target)) {
+            @{ path = $file.FullName; packaged = $false } | ConvertTo-Json -Compress
+            exit
+        }
+    }
+}
+@{ path = ''; packaged = $id.Contains('!') } | ConvertTo-Json -Compress'''
+    env = os.environ.copy()
+    env["HWM_APPLICATION_ID"] = identifier
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                            env=env, capture_output=True, check=True, timeout=20,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    return json.loads(result.stdout.decode("utf-8-sig"))
+
+
 class _ShellFileInfo(ctypes.Structure):
     _fields_ = [("icon", ctypes.c_void_p), ("index", ctypes.c_int), ("attributes", ctypes.c_uint),
                 ("name", ctypes.c_wchar * 260), ("type_name", ctypes.c_wchar * 80)]
 
 
-def application_image(target):
+def _shell_image(target, pixels):
+    # Request an exact canvas: Windows can use different artwork for each size.
+    iid = uuid.UUID("bcc18b79-ba16-442f-80c4-8a59c30c463b").bytes_le
+    factory = ctypes.c_void_p()
+    bitmap = ctypes.c_void_p()
+    if ctypes.windll.shell32.SHCreateItemFromParsingName(target, None, iid, ctypes.byref(factory)) < 0:
+        return QImage()
+    table = ctypes.cast(factory, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
+    try:
+        get_image = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.SIZE,
+                                       ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(table[3])
+        if get_image(factory, wintypes.SIZE(pixels, pixels), 4, ctypes.byref(bitmap)) < 0 or not bitmap:
+            return QImage()
+        # Qt's fromHBITMAP discards alpha. Read a top-down 32-bit DIB directly.
+        gdi = ctypes.windll.gdi32
+        metadata = ctypes.create_string_buffer(32)
+        if not gdi.GetObjectW(bitmap, len(metadata), metadata):
+            return QImage()
+        width, height = struct.unpack_from("<ii", metadata, 4)
+        header = struct.pack("<IiiHH6I", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+        image = QImage(width, height, QImage.Format.Format_ARGB32)
+        create_dc = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(("CreateCompatibleDC", gdi))
+        dc = ctypes.c_void_p(create_dc(None))
+        if not dc or image.isNull():
+            if dc:
+                gdi.DeleteDC(dc)
+            return QImage()
+        try:
+            bits = ctypes.c_char.from_buffer(image.bits())
+            if gdi.GetDIBits(dc, bitmap, 0, height, ctypes.byref(bits), header, 0) != height:
+                return QImage()
+            # The DIB contains straight alpha. Premultiply once before filtering.
+            return image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        finally:
+            gdi.DeleteDC(dc)
+    finally:
+        if bitmap:
+            ctypes.windll.gdi32.DeleteObject(bitmap)
+        release(factory)
+
+
+def _icon_sample(image):
+    # Compare the visible artwork, including padding, at a common resolution.
+    sample = image.scaled(16, 16, Qt.AspectRatioMode.IgnoreAspectRatio,
+                          Qt.TransformationMode.SmoothTransformation)
+    return bytes(sample.constBits())
+
+
+def _sample_difference(first, second):
+    return sum(abs(a - b) for a, b in zip(first, second)) / len(first)
+
+
+def _tile_application_image(target, pixels):
+    # The extra-large Shell icon is a reference for the intended icon layout.
+    # Jumbo entries can be a small icon centered on an otherwise empty canvas.
+    reference = _shell_image(target, 48)
+    if not reference.isNull() and any(bytes(reference.constBits())[3::4]):
+        if pixels <= 48:
+            return reference
+        large = _shell_image(target, pixels)
+        if not large.isNull() and any(bytes(large.constBits())[3::4]):
+            small_sample = _icon_sample(reference)
+            large_sample = _icon_sample(large)
+            if _sample_difference(small_sample, large_sample) <= 24:
+                return large
+            # When one size is a placeholder, use the independent HICON as a tie-breaker.
+            native = _small_application_image(target)
+            if not native.isNull():
+                expected = _icon_sample(native.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
+                if _sample_difference(expected, large_sample) < _sample_difference(expected, small_sample):
+                    return large
+        return reference
+    return QImage()
+
+
+def application_image(target, pixels=256):
+    ole = ctypes.windll.ole32
+    initialized = ole.CoInitializeEx(None, 2) >= 0
+    try:
+        if pixels:
+            for _ in range(2):
+                try:
+                    image = _tile_application_image(target, pixels)
+                    if not image.isNull():
+                        return image
+                except OSError:
+                    continue
+            return QImage()
+        return _small_application_image(target)
+    finally:
+        if initialized:
+            ole.CoUninitialize()
+
+
+def _small_application_image(target):
     # Virtual AppsFolder entries have no filesystem icon source.
     shell = ctypes.windll.shell32
     pidl = ctypes.c_void_p()
@@ -97,6 +246,29 @@ def _extract_icon(path, index, pixels):
     finally:
         if handle.value:
             ctypes.windll.user32.DestroyIcon(handle)
+    return None
+
+
+def _folder_icon(path, pixels):
+    """Resolve the folder's own icon resource before Qt chooses a display size."""
+    if os.name != "nt":
+        return None
+    ole = ctypes.windll.ole32
+    # Tile assets are loaded on worker threads without a Qt event loop.
+    if ole.CoInitializeEx(None, 2) < 0:  # COINIT_APARTMENTTHREADED
+        return None
+    try:
+        info = _ShellFileInfo()
+        if not ctypes.windll.shell32.SHGetFileInfoW(
+                str(path), 0, ctypes.byref(info), ctypes.sizeof(info), 0x1000):  # SHGFI_ICONLOCATION
+            return None
+        source = Path(os.path.expandvars(info.name))
+        if source.is_absolute():
+            return _extract_icon(source, info.index, pixels)
+    except OSError:
+        return None
+    finally:
+        ole.CoUninitialize()
     return None
 
 
@@ -287,6 +459,8 @@ def _shortcut_details(path):
 def resolve_tile_assets(path, pixels, details=None):
     """Prefer tile artwork, then a centered application icon, then Shell fallback."""
     path = Path(path)
+    if path.is_dir():
+        return _folder_icon(path, pixels)
     if path.suffix.lower() == ".svg":
         icon = _render_svg_icon(path, pixels)
         if icon:

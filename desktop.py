@@ -72,7 +72,7 @@ from desktop_tiles import (
     read_board, save_board, supported,
 )
 from desktop_tile_assets import (
-    application_image, registered_applications,
+    application_image, application_property_target, registered_applications,
     ApplicationIcon, TileArtwork, cached_image, file_stamp, resolve_tile_assets, save_image, shortcut_batch,
 )
 from desktop_wallpaper import Wallpaper
@@ -572,11 +572,23 @@ class Tile(QWidget):
             assets = future.result() if future else None
         except Exception:
             assets = None
+        if isinstance(self.path, str) and (not isinstance(assets, QImage) or assets.isNull()):
+            if self.desktop.application_icons.get(self.path) is future:
+                self.desktop.application_icons.pop(self.path)
+            if self.icon is None:
+                self.icon = self.desktop.application_icon(self.path)
+                self.update()
+                QTimer.singleShot(500, self, self._retry_application_icon)
+            return
         if assets is not None and (assets is self._asset or isinstance(assets, Path) and assets == self._asset):
             return
         if not assets and (self.icon or self.tile_art):
             return
         self._asset = assets
+        if isinstance(assets, QImage):
+            self.icon = QIcon(QPixmap.fromImage(assets))
+            self.update()
+            return
         self.tile_art = self.tile_background = self.tile_foreground = None
         if isinstance(assets, (ApplicationIcon, Path)):
             self.icon_source = assets.path if isinstance(assets, ApplicationIcon) else assets
@@ -594,6 +606,10 @@ class Tile(QWidget):
         if foreground.lower() in ("light", "dark"):
             self.tile_foreground = QColor("white" if foreground.lower() == "light" else "black")
         self.update()
+
+    def _retry_application_icon(self):
+        if not self.desktop.closing and self.desktop._app_canvas is self.parentWidget():
+            self.load_assets(self.desktop.application_icon_future(self.path))
 
     def enterEvent(self, event):
         if self.action:
@@ -1031,6 +1047,7 @@ class DesktopLayer:
 
 
 class Desktop(PopupHost, QWidget):
+    property_ready = Signal(object)
     shutdown = Signal()
     config_changed = Signal()
 
@@ -1056,6 +1073,7 @@ class Desktop(PopupHost, QWidget):
         self.board = None
         self.grid_view_enabled = False
         self._app_canvas = self._app_layout = None
+        self.application_icons = {}
         self.subject_file = TILES_FILE.with_name("subject_tiles.json")
         try:
             self.subject_styles = json.loads(self.subject_file.read_text(encoding="utf-8-sig"))
@@ -1099,6 +1117,7 @@ class Desktop(PopupHost, QWidget):
         ]
         self.buttons.extend(self._sidebar_tile(item) for item in config["desktop_sidebar_items"])
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
+        self.property_ready.connect(self._show_application_properties, Qt.ConnectionType.QueuedConnection)
         self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -1120,6 +1139,11 @@ class Desktop(PopupHost, QWidget):
                 return
         self._application_canvas(self.buttons[0].height())
 
+    def application_icon_future(self, target):
+        if target not in self.application_icons:
+            self.application_icons[target] = TILE_ASSET_WORKERS.submit(application_image, target)
+        return self.application_icons[target]
+
     def _application_canvas(self, left):
         layout = (self.width(), self.height(), left, self.dark, self.accent.name(), id(self.board))
         if self._app_layout != layout:
@@ -1127,11 +1151,18 @@ class Desktop(PopupHost, QWidget):
                 self._app_canvas.deleteLater()
             self._app_canvas = self._build_canvas(left, True)
             self._app_layout = layout
-            self._app_tiles = [tile for tile in self._app_canvas.findChildren(Tile) if isinstance(tile.path, Path)]
+            tiles = self._app_canvas.findChildren(Tile)
+            self._app_tiles = [tile for tile in tiles if isinstance(tile.path, Path)]
+            self._registered_tiles = [tile for tile in tiles if isinstance(tile.path, str)]
+            pinned = {tile.path for tile in self._registered_tiles}
+            for target in self.application_icons.keys() - pinned:
+                del self.application_icons[target]
             for tile in self._app_tiles:
                 previous = TILE_ASSET_CACHE.pending.get(tile.path)
                 if previous and previous.done():
                     tile.load_assets(previous)
+        for tile in self._registered_tiles:
+            tile.load_assets(self.application_icon_future(tile.path))
         futures = TILE_ASSET_CACHE.request([tile.path for tile in self._app_tiles])
         for tile in self._app_tiles:
             tile.load_assets(futures[tile.path])
@@ -1585,8 +1616,22 @@ class Desktop(PopupHost, QWidget):
         if folder:
             self.pin(group, [Path(folder)], from_add=from_add)
 
+    def _show_application_properties(self, future):
+        if self.closing:
+            return
+        try:
+            target = future.result()
+            if target.get("packaged"):
+                os.startfile("ms-settings:appsfeatures")
+            elif not target.get("path"):
+                show_windows_notification("未找到应用对应的快捷方式或程序文件", "桌面")
+            elif not ct.windll.shell32.SHObjectProperties(None, 2, target["path"], None):
+                raise OSError
+        except (OSError, ValueError, subprocess.SubprocessError):
+            show_windows_notification("无法打开应用的属性", "桌面")
+
     def application_icon(self, target):
-        image = application_image(target)
+        image = application_image(target, 0)
         if image.isNull():
             return self.icons.icon(QFileIconProvider.IconType.File)
         return QIcon(QPixmap.fromImage(image))
@@ -1983,7 +2028,7 @@ class Desktop(PopupHost, QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
-            if index != -1 and not is_application(item["path"]):
+            if index != -1:
                 more = AnimatedActionMenu.for_dashboard(menu, 1.0)
                 more.setTitle("更多")
                 menu.addMenu(more)
@@ -1991,7 +2036,7 @@ class Desktop(PopupHost, QWidget):
                 actions[_menu_icon(more.addAction("属性"), "\uE946")] = ("properties", None)
                 try:
                     path = Path(item["path"])
-                    if path.is_file() and path.suffix.lower() not in {".lnk", ".url", ".exe"}:
+                    if not is_application(item["path"]) and path.is_file() and path.suffix.lower() not in {".lnk", ".url", ".exe"}:
                         actions[_menu_icon(more.addAction("打开方式"), "\uE8E5")] = ("open_with", None)
                 except (OSError, TypeError, ValueError):
                     pass
@@ -2051,6 +2096,12 @@ class Desktop(PopupHost, QWidget):
             self.grid_view.setVisible(self.grid_view_enabled)
             return
         if command == "location":
+            if is_application(item["path"]):
+                try:
+                    subprocess.Popen(["explorer.exe", "/select,", item["path"]])
+                except OSError:
+                    show_windows_notification("无法打开应用所在位置", "桌面")
+                return
             path = Path(item["path"])
             try:
                 if not path.exists():
@@ -2060,12 +2111,18 @@ class Desktop(PopupHost, QWidget):
                 show_windows_notification(f"无法打开 {path.name} 所在位置", "桌面")
             return
         if command in {"properties", "open_with"}:
+            if is_application(item["path"]):
+                identifier = item["path"][len(APPS_FOLDER):]
+
+                future = TILE_ASSET_WORKERS.submit(application_property_target, identifier)
+                future.add_done_callback(self.property_ready.emit)
+                return
             path = Path(item["path"])
             try:
                 if not path.exists():
                     raise FileNotFoundError(path)
                 if command == "properties":
-                    if ct.windll.shell32.ShellExecuteW(None, "properties", str(path.absolute()), None, None, 1) <= 32:
+                    if not ct.windll.shell32.SHObjectProperties(None, 2, str(path.absolute()), None):
                         raise OSError
                 else:
                     subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(path.absolute())])
@@ -2074,6 +2131,12 @@ class Desktop(PopupHost, QWidget):
                 show_windows_notification(f"无法打开 {path.name} 的{label}", "桌面")
             return
         if command == "admin":
+            if is_application(item["path"]):
+                try:
+                    os.startfile(item["path"], "runas")
+                except OSError:
+                    show_windows_notification("无法以管理员身份打开应用", "桌面")
+                return
             path = Path(item["path"])
             if ct.windll.shell32.ShellExecuteW(None, "runas", str(path), None, None, 1) <= 32:
                 show_windows_notification(f"无法以管理员身份打开 {path.name}", "桌面")
@@ -2505,8 +2568,6 @@ class Desktop(PopupHost, QWidget):
                         path = item["path"] if is_application(item["path"]) else Path(item["path"])
                         tile = Tile(canvas, self, item["name"], lambda p=path: self.launch(p))
                         tile.path = path
-                        if isinstance(path, str):
-                            tile.icon = self.application_icon(path)
                         tile.slot = (group, index)
                     color = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
                     tile.custom_color = color if color.isValid() else None
