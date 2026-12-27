@@ -217,7 +217,7 @@ class StartupPrompt:
             "accent": ACCENT,
         })
         title = f"欢迎使用 {APP_NAME}"
-        description = "坐和放宽，好东西就要来了，我们正在为你准备一切”"
+        description = "坐和放宽，好东西就要来了，我们正在为你准备一切"
         width = round(720 * self.window._scale)
         height = round(660 * self.window._scale)
         layer = self.window._popup_layer
