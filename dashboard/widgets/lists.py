@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from inline_markdown import inline_html, inline_tooltip
 from dashboard.widgets.inputs import DashboardColorButton
-from dashboard.widgets.painting import IconLabel, _icon_source
+from dashboard.widgets.painting import IconLabel, _icon_source, make_icon
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.constants import ACCENT
@@ -684,6 +684,33 @@ class DashboardSchemaList(QWidget):
         if callable(callback):
             callback(reordered, order)
 
+    def _make_menu_action(self, menu, action, record, index, scale):
+        label = action.get("label", "操作")
+        if callable(label):
+            label = label(record)
+        menu_action = menu.addAction(str(label))
+        icon = action.get("icon")
+        if icon:
+            menu_action.setIcon(
+                make_icon(icon, "#25252a", max(15, round(16 * scale)))
+            )
+        callback = action.get("callback")
+        enabled = action.get("enabled")
+        if callable(enabled):
+            enabled = enabled(record)
+        if enabled is not None:
+            menu_action.setEnabled(bool(enabled))
+        tool_tip = action.get("tool_tip", "")
+        if callable(tool_tip):
+            tool_tip = tool_tip(record)
+        if tool_tip:
+            menu_action.setToolTip(inline_tooltip(str(tool_tip)))
+        menu_action.triggered.connect(
+            lambda _checked=False, cb=callback, rec=record, idx=index:
+            cb(rec, idx) if callable(cb) else None
+        )
+        return menu_action
+
     def _show_options(self, index, global_position):
         if not (0 <= index < len(self._data)):
             return
@@ -694,10 +721,11 @@ class DashboardSchemaList(QWidget):
         if not actions:
             return
         record = self._data[index]
-        # 与首页“退出”选单共用同一形式的菜单（Fluent 样式与弹出动画）
+        # 与首页“退出”选单共用同一形式的菜单
         dashboard = self.window()
         build_menu = getattr(dashboard, "_new_action_menu", None)
         menu = build_menu() if callable(build_menu) else MarkdownMenu(self)
+        scale = getattr(dashboard, "_scale", 1.0)
         previous = getattr(self, "_options_menu", None)
         if previous is not None:
             previous.close()
@@ -708,25 +736,40 @@ class DashboardSchemaList(QWidget):
             if getattr(self, "_options_menu", None) is current else None
         )
         for action in actions:
+            visible = action.get("visible")
+            if callable(visible):
+                visible = visible(record)
+            if visible is not None and not visible:
+                continue
+            choices = action.get("menu")
+            if callable(choices):
+                choices = choices(record)
+            if choices is None:
+                self._make_menu_action(menu, action, record, index, scale)
+                continue
+            if not isinstance(choices, (list, tuple)) or not choices:
+                continue
             label = action.get("label", "操作")
             if callable(label):
                 label = label(record)
-            menu_action = menu.addAction(str(label))
-            callback = action.get("callback")
+            # 子菜单沿用父菜单的样式与弹出动画，父项显示右箭头
+            builder = getattr(type(menu), "for_dashboard", None)
+            submenu = (builder(menu, scale) if callable(builder)
+                       else MarkdownMenu(str(label), menu))
+            submenu.setTitle(str(label))
+            parent_action = menu.addMenu(submenu)
+            icon = action.get("icon")
+            if icon:
+                parent_action.setIcon(
+                    make_icon(icon, "#25252a", max(15, round(16 * scale)))
+                )
             enabled = action.get("enabled")
             if callable(enabled):
                 enabled = enabled(record)
             if enabled is not None:
-                menu_action.setEnabled(bool(enabled))
-            tool_tip = action.get("tool_tip", "")
-            if callable(tool_tip):
-                tool_tip = tool_tip(record)
-            if tool_tip:
-                menu_action.setToolTip(inline_tooltip(str(tool_tip)))
-            menu_action.triggered.connect(
-                lambda _checked=False, cb=callback, rec=record, idx=index:
-                cb(rec, idx) if callable(cb) else None
-            )
+                parent_action.setEnabled(bool(enabled))
+            for choice in choices:
+                self._make_menu_action(submenu, choice, record, index, scale)
         menu.popup(global_position)
 
     def _title_clicked(self, index):
@@ -835,6 +878,11 @@ class DashboardSchemaList(QWidget):
         action_layout.setSpacing(host._action_spacing)
         for action in actions:
             if action.get("menu_only"):
+                continue
+            visible = action.get("visible")
+            if callable(visible):
+                visible = visible(record)
+            if visible is not None and not visible:
                 continue
             action_label = action.get("label", "操作")
             if callable(action_label):

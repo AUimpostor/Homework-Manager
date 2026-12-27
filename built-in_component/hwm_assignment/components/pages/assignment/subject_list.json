@@ -57,6 +57,18 @@
                 "$binding": "remove_assignment"
               },
               "pass_button": true
+            },
+            {
+              "label": {
+                "$binding": "remove_hidden_label"
+              },
+              "visible": {
+                "$binding": "can_remove_hidden"
+              },
+              "menu": {
+                "$binding": "remove_hidden_menu"
+              },
+              "menu_only": true
             }
           ]
         },

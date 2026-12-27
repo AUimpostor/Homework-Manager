@@ -255,8 +255,39 @@ class DashboardAssignmentPage(DashboardPage):
             if self._persist_assignments():
                 self._refresh_assignment_views({subject}, updated=assignment_list)
 
+        def scheduled_hidden():
+            now = datetime.now()
+            return any(
+                entry.get("schedule") is not None
+                and not assignment_is_visible(entry, now)
+                for entry in self.assignments.get(subject, [])
+            )
+
+        def remove_hidden_label(_record):
+            name = self._subject_names[subject]
+            if scheduled_hidden():
+                return f"移除“{name}”中所有隐藏的作业"
+            return f"移除“{name}”的所有隐藏项目"
+
+        def remove_hidden_menu(_record):
+            confirm_icon = "\uE73E"
+            if scheduled_hidden():
+                return [
+                    {"label": "\u00a0\u00a0没有计划且被隐藏的作业", "icon": confirm_icon,
+                     "callback": lambda rec, idx: self._remove_hidden_assignments(subject, False)},
+                    {"label": "\u00a0\u00a0所有被隐藏的作业", "icon": confirm_icon,
+                     "callback": lambda rec, idx: self._remove_hidden_assignments(subject, True)},
+                ]
+            return [
+                {"label": "\u00a0\u00a0确认移除", "icon": confirm_icon,
+                 "callback": lambda rec, idx: self._remove_hidden_assignments(subject, False)},
+            ]
+
         entries = _load_dashboard_entries("assignment/subject_list.json", {
             "reorder_assignments": reorder_assignments,
+            "can_remove_hidden": lambda record: not assignment_is_visible(record),
+            "remove_hidden_label": remove_hidden_label,
+            "remove_hidden_menu": remove_hidden_menu,
             "add_assignment": lambda _checked=False, key=subject: self._open_assignment_editor(key),
             "edit_assignment": edit_assignment,
             "visibility_label": lambda record: '隐藏' if assignment_is_visible(record) else '显示',
@@ -376,6 +407,20 @@ class DashboardAssignmentPage(DashboardPage):
 
     def _remove_assignment(self, subject, index):
         DashboardSchemaList.remove_item(self.assignments[subject], index)
+        if self._persist_assignments():
+            self._refresh_assignment_views({subject})
+
+    def _remove_hidden_assignments(self, subject, include_scheduled):
+        now = datetime.now()
+        entries = self.assignments.get(subject, [])
+        kept = [
+            entry for entry in entries
+            if assignment_is_visible(entry, now)
+            or (not include_scheduled and entry.get("schedule") is not None)
+        ]
+        if len(kept) == len(entries):
+            return
+        self.assignments[subject] = kept
         if self._persist_assignments():
             self._refresh_assignment_views({subject})
 
