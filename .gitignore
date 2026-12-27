@@ -1,8 +1,9 @@
-# Caches & Temp
+# Caches, Temp & log
 __pycache__/
 tmp*/
 temp*/
 *.py[cod]
+*.log
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -14,7 +15,9 @@ temp*/
 /release/
 /tests/
 
-# Files
+# Agents
+.workbuddy/
 AGENTS.md
-build.log
+
+# Other files
 CHANGELOG.md
