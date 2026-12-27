@@ -36,13 +36,11 @@ from config import (
     data_directory,
     default_assignment_data,
     initialize_data_directory,
-    initialize_custom_params,
     load_config,
     load_storage,
     load_assignment_data,
     next_backup_path,
     record_first_launch,
-    save_config,
     update_storage,
     save_assignment_data,
     update_stats,
@@ -61,18 +59,14 @@ from runtime import (
     create_config_reload_event,
     close_splash_event,
     component_running,
-    configure_tk_scaling,
     create_main_control_events,
     create_splash_event,
     enable_high_dpi,
-    enable_touch_keyboard,
     request_main_action,
     request_dashboard_page,
     request_shutdown,
     stop_main_control_wait,
     SHUTDOWN_EVENTS,
-    set_window_icon,
-    place_window_bottom_right,
     notify_display_assignments_updated,
     wait_for_main_action,
     wait_for_splash_event,
@@ -88,7 +82,6 @@ from appIdentity import (
     register_uninstall_entry,
     remove_app_registration,
     registered_app_version,
-    registered_uninstall_command,
 )
 from appInfo import APP_NAME, APP_VERSION
 from app_icon import application_icon_path
@@ -619,166 +612,78 @@ def load_open_action():
     ) else "fluent_dashboard"
 
 
-def show_school_class_prompt(force_show=False):
+def startup_prompt_needed():
+    """判断启动前是否需要仪表盘全屏浮窗完成版本核对或欢迎信息"""
+    registered_version = registered_app_version()
+    if registered_version != APP_VERSION and not (
+        registered_version is None and not is_app_registered()
+    ):
+        return True
     config = load_config(CONFIG_FILE)
     if all(
         isinstance(config.get(key), str) and config[key].strip()
         for key in ("school", "class")
     ):
-        return True, False
-    if is_app_registered() and not force_show:
-        return True, False
-
-    import tkinter as tk
-    from tkinter import messagebox, ttk
-
-    root = tk.Tk()
-    root.withdraw()
-    enable_touch_keyboard(root)
-    set_window_icon(root, __file__)
-    root.title("欢迎")
-    root.attributes("-topmost", True)
-    root.resizable(False, False)
-    configure_tk_scaling(root)
-    completed = {"value": False}
-    school_var = tk.StringVar(value=str(config.get("school", "")))
-    class_var = tk.StringVar(value=str(config.get("class", "")))
-    outer = ttk.Frame(root, padding=20)
-    outer.pack(fill="both", expand=True)
-    outer.columnconfigure(1, weight=1)
-    ttk.Label(
-        outer,
-        text=f"欢迎使用 {APP_NAME}",
-        font=("Microsoft YaHei UI", 15, "bold"),
-    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
-    ttk.Label(
-        outer,
-        text="——“请坐和放宽，我们正在为你准备一切”\n\n 首次启动需要填写学校和班级，\n      之后可以在仪表盘的 “设置 - 信息” 中修改这两项\n\n 本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n 推送中的 SMTP 密码、钉钉 Webhook 和加签密钥：\n      使用 Windows DPAPI 加密保存\n\n 点击 “保存并继续” 后，即表示你授权本程序：\n      - 提供程序的服务\n      - 在 data 文件夹及其子文件夹中创建数据文件\n      - 在此电脑上注册为应用程序\n\n 本程序会限制外部组件的动作，但组件内容与安全性由组件作者负责，\n      切勿将权限授予不信任的外部组件",
-        foreground="#000000",
-        font=("Microsoft YaHei UI", 9),
-    ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 18))
-    ttk.Label(outer, text="学校").grid(row=2, column=0, sticky="w", padx=(0, 14), pady=7)
-    school_entry = ttk.Entry(outer, textvariable=school_var, font=("Microsoft YaHei UI", 10))
-    school_entry.grid(row=2, column=1, sticky="ew", pady=7)
-    ttk.Label(outer, text="班级").grid(row=3, column=0, sticky="w", padx=(0, 14), pady=7)
-    ttk.Entry(outer, textvariable=class_var, font=("Microsoft YaHei UI", 10)).grid(
-        row=3, column=1, sticky="ew", pady=7
-    )
-
-    def save_and_continue():
-        school = school_var.get().strip()
-        class_name = class_var.get().strip()
-        if not school or not class_name:
-            messagebox.showwarning("信息不完整", "学校和班级均为必填项", parent=root)
-            return
-        config["school"] = school
-        config["class"] = class_name
-        try:
-            save_config(CONFIG_FILE, config)
-            initialize_custom_params(RESOURCE_DIR)
-            assignment_file = DATA_DIR / "assignment.json"
-            if not assignment_file.is_file():
-                save_assignment_data(assignment_file, default_assignment_data(config))
-            register_app()
-        except OSError as error:
-            messagebox.showerror("保存或应用注册失败", str(error), parent=root)
-            return
-        completed["value"] = True
-        root.destroy()
-
-    buttons = ttk.Frame(outer)
-    buttons.grid(row=4, column=0, columnspan=2, sticky="e", pady=(20, 0))
-    ttk.Button(buttons, text="退出", command=root.destroy).pack(side="right", padx=(8, 0))
-    ttk.Button(buttons, text="保存并继续", command=save_and_continue).pack(side="right")
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
-    root.update_idletasks()
-    # 高度贴合实际内容，宽度不低于屏宽的 32%
-    root.geometry("{}x{}".format(
-        max(round(root.winfo_screenwidth() * 32 / 100), outer.winfo_reqwidth()),
-        outer.winfo_reqheight(),
-    ))
-    place_window_bottom_right(root)
-    root.after_idle(lambda: (root.lift(), root.focus_force(), school_entry.focus_set()))
-    root.mainloop()
-    return completed["value"], completed["value"]
+        return False
+    return not is_app_registered()
 
 
-def resolve_registered_version_mismatch():
-    """Ask how to handle an older or otherwise different registered version."""
-    registered_version = registered_app_version()
-    if registered_version == APP_VERSION:
-        return "continue"
-    if registered_version is None and not is_app_registered():
-        return "continue"
-    registered_version_label = registered_version or "未知（注册表版本值缺失）"
-
-    import tkinter as tk
-    from tkinter import messagebox, ttk
-
-    root = tk.Tk()
-    root.withdraw()
-    set_window_icon(root, __file__)
-    root.title(f"{APP_NAME} 版本不一致")
-    root.attributes("-topmost", True)
-    root.resizable(False, False)
-    configure_tk_scaling(root)
-    choice = {"value": "exit"}
-    outer = ttk.Frame(root, padding=20)
-    outer.pack(fill="both", expand=True)
-    ttk.Label(
-        outer,
-        text=(f"此电脑已注册的 {APP_NAME} 版本与当前程序不同\n\n"
-              "已注册版本：{}\n当前程序版本：{}\n\n"
-              "请选择卸载之前的版本、覆写注册表数据或退出").format(
-                  registered_version_label, APP_VERSION
-              ),
-        justify="left",
-        font=("Microsoft YaHei UI", 10),
-    ).pack(anchor="w")
-    buttons = ttk.Frame(outer)
-    buttons.pack(fill="x", pady=(20, 0))
-
-    def choose(value):
-        choice["value"] = value
-        root.destroy()
-
-    ttk.Button(buttons, text="退出", command=lambda: choose("exit")).pack(side="right")
-    ttk.Button(buttons, text="覆写注册表数据", command=lambda: choose("overwrite")).pack(
-        side="right", padx=8
-    )
-    ttk.Button(buttons, text="卸载之前的 HWM", command=lambda: choose("uninstall")).pack(
-        side="right"
-    )
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
-    root.update_idletasks()
-    root.geometry("{}x{}".format(max(470, outer.winfo_reqwidth()), outer.winfo_reqheight()))
-    place_window_bottom_right(root)
-    root.after_idle(lambda: (root.lift(), root.focus_force()))
-    root.mainloop()
-
-    if choice["value"] == "overwrite":
-        try:
-            register_uninstall_entry()
-        except OSError as error:
-            messagebox.showerror("注册表更新失败", str(error))
-            return None
-        return "welcome"
-    if choice["value"] == "uninstall":
-        command = registered_uninstall_command()
-        if not command:
-            messagebox.showerror("无法卸载", "注册表中没有找到之前版本的卸载程序")
-            return None
-        try:
-            result = subprocess.run(command, cwd=str(APPLICATION_DIR), shell=False)
-            if result.returncode != 0:
-                messagebox.showerror(
-                    "卸载未完成",
-                    "之前版本的卸载程序已退出，退出代码：{}".format(result.returncode),
-                )
-        except OSError as error:
-            messagebox.showerror("无法启动卸载程序", str(error))
+def _startup_prompt_result(result_file):
+    try:
+        payload = json.loads(result_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
-    return None
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    return result if result in ("continue", "exit") else None
+
+
+def _wait_startup_prompt(process, result_file):
+    try:
+        while True:
+            result = _startup_prompt_result(result_file)
+            if result is not None:
+                return result
+            if process.poll() is not None:
+                return _startup_prompt_result(result_file)
+            time.sleep(0.05)
+    finally:
+        try:
+            result_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _stop_startup_prompt_process(process):
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def show_startup_prompt():
+    """用独立全屏浮窗完成版本核对与首次欢迎信息填写"""
+    if not startup_prompt_needed():
+        return True
+    result_file = Path(tempfile.gettempdir()) / (
+        "homework-manager-startup-{}.json".format(uuid.uuid4().hex)
+    )
+    try:
+        process = launch_component(
+            "fluent_dashboard", ["--startup-prompt", str(result_file)]
+        )
+    except OSError:
+        return False
+    if process is None:
+        return False
+    result = _wait_startup_prompt(process, result_file)
+    _stop_startup_prompt_process(process)
+    return result == "continue"
 
 
 def create_tray_image():
@@ -831,7 +736,7 @@ def shutdown_components(host=None):
                     break
     for component in (
         "fluent_dashboard",
-        "assignment_preview", "desktop", "display"
+        "assignment_preview", "desktop", "window_helper", "display"
     ):
         request_shutdown(component)
 
@@ -940,17 +845,10 @@ def main():
         # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
         request_main_action("open")
         return
-    version_action = resolve_registered_version_mismatch()
-    if version_action is None:
-        raise SystemExit(0)
+    if not show_startup_prompt():
+        return
     pystray = importlib.import_module("pystray")
     main_control_events = create_main_control_events()
-
-    prompt_succeeded, _ = show_school_class_prompt(
-        force_show=version_action == "welcome"
-    )
-    if not prompt_succeeded:
-        return
     if DATA_DIR.is_dir() and not is_app_registered():
         try:
             register_app()
@@ -1273,6 +1171,15 @@ def main():
 
 
 def run_entry_point():
+    if len(sys.argv) == 2:
+        from runtime import handle_window_notification
+        if handle_window_notification(sys.argv[1]):
+            return
+    if len(sys.argv) == 4 and sys.argv[1] == "--window-helper":
+        from desktop_window_rules import run_window_helper
+        enable_high_dpi()
+        run_window_helper(sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--component-lifecycle":
         if sys.argv[3] not in ("startup_items", "shutdown_items") or not os.environ.get("HWM_WORKER_SESSION"):
             return

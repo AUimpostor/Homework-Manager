@@ -290,6 +290,8 @@ DEFAULT_CONFIG = {
     "title_theme": "basic_color_block",
     "auto_start_display": False,
     "auto_start_desktop": False,
+    "desktop_hide_windows": False,
+    "desktop_window_rules": [],
     "desktop_lower_start_sidebar": False,
     "desktop_info_enabled": True,
     "desktop_info_position": "top_left",

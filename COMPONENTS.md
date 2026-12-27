@@ -4,8 +4,9 @@
 
 1. 在仪表盘的组件管理页启用[组件开发示例](components/components_example/pack.json)，首次试用可以拒绝所有外部权限
 2. 从首页卡片进入“数据设置”，修改备注、选择自习时间并保存，再从示例首页打开浮窗，检查备注是否同步
-3. 在“卡片列表示例”中添加、拖动或删除卡片，重新打开页面检查顺序
-4. 若要试用自动运行，确保系统 PATH 中有可用的 Python 3 解释器 `python.exe`，在“组件详细信息 → 管理权限”中授权 `worker`、“记录应用启动时间”和“记录应用退出时间”，从托盘正常退出并重新启动应用，在“Worker 示例 → 查看最近记录”中核对时间
+3. 从示例首页打开“全屏浮窗示例”，查看全屏遮罩、自定义面板尺寸、同尺寸翻页和不同尺寸叠层滑入动画
+4. 在“卡片列表示例”中添加、拖动或删除卡片，重新打开页面检查顺序
+5. 若要试用自动运行，确保系统 PATH 中有可用的 Python 3 解释器 `python.exe`，在“组件详细信息 → 管理权限”中授权 `worker`、“记录应用启动时间”和“记录应用退出时间”，从托盘正常退出并重新启动应用，在“Worker 示例 → 查看最近记录”中核对时间
 
 ## 目录和清单
 
@@ -51,6 +52,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 - `open_page` 可打开本组件页面、其他已启用组件的页面或内置页面，例如 `hwm:app/about`
 - `open_popup` 只能打开本组件浮窗，例如 `components_example:example/help` 对应 [popups/example/help.json](components/components_example/components/popups/example/help.json)。使用 `action: "close_popup"` 返回上一级或关闭浮窗
+- 浮窗可选填布尔值 `fullscreen`（默认 `false`），设为 `true` 时覆盖整个屏幕显示顶层遮罩；可选填 1 至 10000 的整数 `width` 和 `height` 指定面板尺寸，省略时使用屏幕的大部分区域。嵌套浮窗省略这些字段时沿用当前浮窗的显示方式和尺寸；在全屏浮窗中打开尺寸不同的浮窗时会叠一层新的全屏浮窗从屏幕右侧滑入，完整示例见 [fullscreen/small.json](components/components_example/components/popups/fullscreen/small.json)
 - [首页卡片](components/components_example/components/home_cards/0.json)的 `page` 必须指向本组件页面，同一页面只能绑定一张首页卡片。省略 `title` 或 `description` 时沿用页面对应字段。首页卡片使用组件清单中的 `icon`
 
 每个 `entries` 或 `children` 数组最多 64 项。外部组件可使用以下条目

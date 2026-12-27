@@ -64,6 +64,7 @@ from dashboard.builtin_pages import (
     registered_page_cards,
 )
 from dashboard.constants import ACCENT, assignment_subjects
+from desktop_window_rules import OPTIONAL_FIELDS, read_rules, validate_rule
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import (
     build_standard_dashboard_footer,
@@ -489,6 +490,7 @@ class DashboardSettingsPage(DashboardPage):
         )
         self._desktop_sidebar_items = [dict(item) for item in items]
         self._saved_desktop_sidebar_items = [dict(item) for item in items]
+        self._reset_window_rules()
         self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
         self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
         entries = _load_dashboard_entries("settings/desktop.json", {
@@ -497,6 +499,10 @@ class DashboardSettingsPage(DashboardPage):
             "info_actions": self._info_actions,
             "reorder_info_items": self._reorder_info_items,
             "sidebar_items": self._desktop_sidebar_records(),
+            "window_records": self._window_records(),
+            "window_actions": self._window_actions,
+            "import_window_rules": self._import_window_rules,
+            "new_window_rule": lambda *_: self._edit_window_rule(),
             "sidebar_icon": self._desktop_sidebar_icon,
             "sidebar_actions": self._desktop_sidebar_actions,
             "add_sidebar_item": self._add_desktop_sidebar_item,
@@ -506,6 +512,7 @@ class DashboardSettingsPage(DashboardPage):
         self._render_schema(page, entries)
         components = self._category_components[page]
         self._desktop_sidebar_list = components["desktop_sidebar_items"]
+        self._window_list = components["desktop_window_rules"]
         self._info_list = components["desktop_info_items"]
         info_switch = self._controls["desktop_info_enabled"]
         position_row = next(
@@ -520,6 +527,149 @@ class DashboardSettingsPage(DashboardPage):
         page.setEnabled(enabled)
         notice.parentWidget().setVisible(not enabled)
         return page
+
+    def _reset_window_rules(self):
+        self._window_rules = []
+        rules = self._config.get("desktop_window_rules")
+        for item in rules if isinstance(rules, list) else ():
+            try:
+                self._window_rules.append(validate_rule(item))
+            except ValueError:
+                continue
+
+    def _window_records(self):
+        records = []
+        for index, rule in enumerate(self._window_rules):
+            match = rule["match"]
+            state = "已启用" if rule["enabled"] else "已禁用"
+            details = []
+            for key, label in (("width", "宽"), ("height", "高")):
+                if key in match:
+                    details.append(f"{label} {match[key]}")
+            if "topmost" in match:
+                details.append("置顶" if match["topmost"] else "非置顶")
+            if "tool_window" in match:
+                details.append("工具窗口" if match["tool_window"] else "非工具窗口")
+            records.append({
+                "id": str(index), "enabled": rule["enabled"],
+                "title": match["title"] or match["class_name"],
+                "subtitle": "  ".join([state, match["process"], *details]),
+            })
+        return records
+
+    def _windows_changed(self):
+        self._window_list.set_data(self._window_records())
+        self._refresh_category_stack_height()
+        self._mark_dirty("desktop_window_rules")
+
+    def _window_actions(self, record):
+        index = int(record["id"])
+
+        def toggle(*_):
+            rule = self._window_rules[index]
+            rule["enabled"] = not rule["enabled"]
+            self._windows_changed()
+
+        def delete(_record, _index, button=None):
+            def confirm():
+                self._window_rules.pop(index)
+                self._windows_changed()
+
+            self.dashboard.show_confirmation_menu(button, "确定删除", confirm, icon="\uE73E")
+
+        return [
+            {"label": "禁用" if record["enabled"] else "启用", "callback": toggle},
+            {"label": "更改", "callback": lambda *_: self._edit_window_rule(index)},
+            {"label": "删除", "callback": delete, "pass_button": True},
+        ]
+
+    def _window_popup(self, title, entries, commit):
+        entries.append({"type": "actions", "footer": True, "buttons": [
+            {"label": "取消", "callback": self.dashboard.close_popup_page},
+            {"label": "确定", "callback": commit, "color": ACCENT},
+        ]})
+        self.dashboard.show_top_level_popup(title, entries=entries)
+
+    def _import_window_rules(self, *_):
+        browse = SettingsBrowseEdit("JSON (*.json)", title="选择窗口规则")
+        strict = SettingsSwitch()
+        strict.setChecked(False)
+
+        def commit():
+            try:
+                rules = read_rules(Path(browse.text().strip()))
+            except (OSError, ValueError, RecursionError) as error:
+                self.dashboard.show_message_popup("无法导入窗口规则", str(error))
+                return
+            matches = [rule["match"] for rule in self._window_rules]
+            before = len(matches)
+            for rule in rules:
+                if not strict.isChecked():
+                    for key in OPTIONAL_FIELDS:
+                        rule["match"].pop(key, None)
+                if rule["match"] not in matches:
+                    self._window_rules.append(rule)
+                    matches.append(rule["match"])
+            if len(matches) == before:
+                self.dashboard.show_message_popup("没有新增窗口", "文件中的窗口规则均已存在")
+                return
+            self.dashboard.close_popup_page()
+            self._windows_changed()
+
+        self._window_popup("导入窗口规则", [{
+            "type": "item", "label": "WindowProbe 文件", "control": browse,
+            "note": "追加文件中的规则并跳过重复项，导入后请启用所需规则及“隐藏窗口”开关并保存",
+        }, {
+            "type": "item", "label": "保留尺寸和窗口属性限制", "control": strict,
+            "note": "关闭时仅匹配进程名、窗口类名和标题，所有符合条件的窗口都会隐藏",
+        }], commit)
+
+    def _edit_window_rule(self, index=None):
+        rule = self._window_rules[index] if index is not None else {"enabled": True}
+        match = rule.get("match", {})
+        entries, controls = [], {}
+        for key, label in (("process", "进程名（含 .exe）"), ("class_name", "窗口类名"),
+                           ("title", "窗口标题（留空仅匹配无标题窗口）"),
+                           ("width", "宽度（像素，留空不限）"), ("height", "高度（像素，留空不限）"),
+                           ("topmost", "置顶窗口"), ("tool_window", "工具窗口")):
+            if key in ("topmost", "tool_window"):
+                control = SettingsComboBox()
+                for text, value in (("不限", None), ("是", True), ("否", False)):
+                    control.addItem(text, value)
+                control.setCurrentIndex(0 if key not in match else 1 if match[key] else 2)
+            else:
+                control = SettingsLineEdit(str(match.get(key, "")))
+            controls[key] = control
+            entries.append({"type": "item", "label": label, "control": control})
+
+        def commit():
+            values = {key: self._control_value(control) for key, control in controls.items()}
+            for key in ("topmost", "tool_window"):
+                if values[key] is None:
+                    del values[key]
+            try:
+                for key in ("width", "height"):
+                    if not values[key].strip():
+                        del values[key]
+                        continue
+                    if not str(values[key]).isdecimal():
+                        raise ValueError("宽度和高度必须是正整数")
+                    values[key] = int(values[key])
+                updated = validate_rule({**rule, "match": values})
+                if any(i != index and r["match"] == updated["match"]
+                       for i, r in enumerate(self._window_rules)):
+                    raise ValueError("该窗口规则已存在")
+            except ValueError as error:
+                self.dashboard.show_message_popup("请检查窗口规则", str(error))
+                return
+            if index is None:
+                self._window_rules.append(updated)
+            else:
+                self._window_rules[index] = updated
+            self._windows_changed()
+            self.dashboard.close_popup_page()
+
+        self._window_popup("添加窗口规则" if index is None else "更改窗口规则", entries, commit)
 
     def _info_records(self):
         records = []
@@ -1000,6 +1150,8 @@ class DashboardSettingsPage(DashboardPage):
                 dict(item) for item in self._saved_desktop_sidebar_items
             ]
             self._refresh_desktop_sidebar_list()
+            self._reset_window_rules()
+            self._window_list.set_data(self._window_records())
             self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
             self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
             self._info_list.set_data(self._info_records())
@@ -1366,6 +1518,7 @@ class DashboardSettingsPage(DashboardPage):
             updated["tray_menu_action_order"] = list(order)
             updated["tray_menu_visible_actions"] = list(visible)
         if self._desktop_sidebar_items is not None:
+            updated["desktop_window_rules"] = [dict(rule) for rule in self._window_rules]
             updated["desktop_info_items"] = desktop_info_items(self._info_items)
             updated["desktop_info_order"] = desktop_info_order(self._info_order)
             updated["desktop_sidebar_items"] = normalize_desktop_sidebar_items(

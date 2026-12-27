@@ -36,6 +36,7 @@ from config import load_storage
 from dashboard.constants import MIN_DASHBOARD_WIDTH, WINDOW_TITLE
 from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
 from dashboard.scaling import _target_screen, compute_ui_scale
+from dashboard.startup_prompt import run_startup_prompt
 from dashboard.theme import ACCENT, DARK_MODE
 from dashboard.widgets.painting import _paint_pixel_border
 from dashboard.window import Dashboard
@@ -278,16 +279,28 @@ def _open_page_from_args():
     return sys.argv[index] if index < len(sys.argv) else None
 
 
+def _startup_prompt_from_args():
+    """读取启动参数中的全屏启动提示模式"""
+    if "--startup-prompt" not in sys.argv:
+        return None
+    index = sys.argv.index("--startup-prompt") + 1
+    if index >= len(sys.argv):
+        return None
+    return Path(sys.argv[index])
+
+
 def main():
     enable_high_dpi()
-    if not acquire_single_instance("fluent_dashboard"):
-        activate_window(WINDOW_TITLE, raise_on_denied=True)
-        return
+    startup_prompt = _startup_prompt_from_args()
+    if startup_prompt is None:
+        if not acquire_single_instance("fluent_dashboard"):
+            activate_window(WINDOW_TITLE, raise_on_denied=True)
+            return
 
-    # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
-    shutdown_event = create_shutdown_event("fluent_dashboard")
-    page_event = create_dashboard_page_event("assignment")
-    route_event = create_dashboard_page_event("route")
+        # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
+        shutdown_event = create_shutdown_event("fluent_dashboard")
+        page_event = create_dashboard_page_event("assignment")
+        route_event = create_dashboard_page_event("route")
     app = QApplication(sys.argv)
     app.setApplicationName("Homework Manager")
     app.setStyle("windowsvista")
@@ -318,6 +331,10 @@ def main():
     )
     asset_dir = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT))
     icon_path = asset_dir / "icon.ico"
+    if startup_prompt is not None:
+        if icon_path.is_file():
+            app.setWindowIcon(QIcon(str(icon_path)))
+        return run_startup_prompt(startup_prompt)
     splash_background = _splash_image_from_args()
 
     # 主窗口构建期间先显示启动画面，避免这段时间屏幕没有任何反馈

@@ -17,8 +17,38 @@
           "control_type": "switch",
           "label": "开机启动",
           "note": "随 Homework Manager 启动 Homework Manager 桌面"
+        },
+        {
+          "type": "item",
+          "key": "desktop_hide_windows",
+          "control_type": "switch",
+          "label": "隐藏窗口",
+          "note": "启动 Homework Manager 桌面时自动隐藏"
+        },
+        {
+          "type": "link",
+          "label": "手动添加窗口规则",
+          "mode": "select",
+          "action": {"$binding": "new_window_rule"}
         }
       ]
+    },
+    {
+      "type": "list",
+      "id": "desktop_window_rules",
+      "schema": {
+        "draggable": false,
+        "key": "id",
+        "item": {"title": "title", "subtitle": "subtitle"},
+        "icon": {"field": "enabled", "enabled": "E73E", "disabled": "E711"},
+        "empty_text": "暂无窗口规则",
+        "add_entry": true,
+        "add_title": "导入窗口规则",
+        "add_icon": "E710",
+        "add_callback": {"$binding": "import_window_rules"},
+        "expandable": {"actions": {"$binding": "window_actions"}}
+      },
+      "data": {"$binding": "window_records"}
     },
     {
       "type": "title",

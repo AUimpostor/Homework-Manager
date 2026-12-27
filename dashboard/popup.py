@@ -194,8 +194,51 @@ class AnimatedActionMenu(MarkdownMenu):
         super().hideEvent(event)
 
 
+class PopupBackdrop(QWidget):
+    """所有全屏顶层浮窗共用的固定背景遮罩"""
+
+    def __init__(self, host, screen):
+        super().__init__(
+            host,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self._screen = screen
+        self._shade_opacity = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if screen is not None:
+            self.setGeometry(screen.geometry())
+            screen.geometryChanged.connect(self._sync_geometry)
+
+    def _sync_geometry(self, *_args):
+        if self._screen is not None:
+            self.setGeometry(self._screen.geometry())
+
+    @Property(float)
+    def shadeOpacity(self):
+        return self._shade_opacity
+
+    @shadeOpacity.setter
+    def shadeOpacity(self, value):
+        self._shade_opacity = value
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(
+            self.rect(), QColor(95, 95, 95, round(150 * self._shade_opacity))
+        )
+        painter.end()
+
+
 class PopupHost:
     _popup_layer = None
+    _popup_backdrop = None
 
     def show_top_level_popup(
         self, title, entries=None, description="", custom_content=None,
@@ -204,21 +247,95 @@ class PopupHost:
         """Nested pages share the original surface and inherit omitted dimensions."""
         popup = self._popup_layer
         if popup is not None and popup.isVisible():
-            popup.push_page(title, entries, description, custom_content,
-                            width=width, height=height)
-            popup.raise_()
-            return popup
+            top = popup.push_page(title, entries, description, custom_content,
+                                  width=width, height=height)
+            top.raise_()
+            return top
         popup = DashboardPopupLayer(
             self, title, entries, description, custom_content,
             fullscreen=fullscreen, width=width, height=height,
         )
-        popup.closed.connect(self._popup_closed)
+        popup.closed.connect(lambda layer=popup: self._popup_layer_closed(layer))
         self._popup_layer = popup
         popup.start()
         return popup
 
     def _popup_closed(self):
         self._popup_layer = None
+
+    def _ensure_popup_backdrop(self, screen):
+        backdrop = getattr(self, "_popup_backdrop", None)
+        if backdrop is not None and backdrop._screen is screen:
+            return backdrop
+        if backdrop is not None:
+            backdrop.hide()
+            backdrop.deleteLater()
+        backdrop = PopupBackdrop(self, screen)
+        self._popup_backdrop = backdrop
+        return backdrop
+
+    def _dismiss_popup_backdrop(self):
+        backdrop = getattr(self, "_popup_backdrop", None)
+        if backdrop is not None:
+            backdrop.hide()
+            backdrop.deleteLater()
+            self._popup_backdrop = None
+
+    def hide_popup_layers(self):
+        layer = getattr(self, "_popup_layer", None)
+        while layer is not None:
+            below = getattr(layer, "_layer_below", None)
+            layer.hide()
+            layer = below
+        self._dismiss_popup_backdrop()
+
+    def _popup_layer_closed(self, popup):
+        below = popup._layer_below
+        discarded = []
+        while below is not None:
+            next_below = below._layer_below
+            below._layer_below = None
+            below._layer_above = None
+            discarded.append(below)
+            below = next_below
+        popup._layer_below = None
+        popup._layer_above = None
+        relay = getattr(popup, "_closed_relay", None)
+        if relay is not None:
+            popup._closed_relay = None
+            discarded.append(relay)
+        if self._popup_layer is popup:
+            self._popup_layer = None
+            self._popup_closed()
+        for layer in discarded:
+            layer.hide()
+            layer.closed.emit()
+            layer.deleteLater()
+        if self._popup_layer is None:
+            self._dismiss_popup_backdrop()
+
+    def _stack_fullscreen_popup(
+        self, previous, title, entries, description="", custom_content=None,
+        *, width=None, height=None, replace=False,
+    ):
+        layer = DashboardPopupLayer(
+            self, title, entries, description, custom_content,
+            fullscreen=True, width=width, height=height,
+        )
+        if replace:
+            below = previous._layer_below
+            layer._layer_below = below
+            if below is not None:
+                below._layer_above = layer
+            previous._layer_below = None
+            layer._closed_relay = previous
+        else:
+            layer._layer_below = previous
+            previous._layer_above = layer
+        layer.closed.connect(lambda current=layer: self._popup_layer_closed(current))
+        self._popup_layer = layer
+        layer.start_stacked(previous, replace=replace)
+        return layer
 
     def close_popup_page(self):
         if self._popup_layer is not None:
@@ -249,6 +366,18 @@ class DashboardPopupLayer(QWidget):
         self._pages = []
         self._shade_opacity = 0.0
         self._closing_popup = False
+        self._fullscreen = fullscreen
+        self._layer_below = None
+        self._layer_above = None
+        self._closed_relay = None
+        self._slide_in_animation = None
+        self._fade_out_animation = None
+        self._return_animation = None
+        self._stack_previous = None
+        self._stack_replace = False
+        self._backdrop = None
+        if fullscreen:
+            self._backdrop = dashboard._ensure_popup_backdrop(self._screen)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._scale = max(0.9, getattr(dashboard, "_scale", 1.0))
@@ -381,22 +510,27 @@ class DashboardPopupLayer(QWidget):
         self._position_contents()
 
     def _handle_back_clicked(self):
-        if len(self._pages) > 1:
-            self.go_back()
-            return
-        self.close_popup()
+        self.go_back()
 
     @Property(float)
     def shadeOpacity(self):
+        if self._backdrop is not None:
+            return self._backdrop.shadeOpacity
         return self._shade_opacity
 
     @shadeOpacity.setter
     def shadeOpacity(self, value):
+        if self._backdrop is not None:
+            self._backdrop.shadeOpacity = value
+            return
         self._shade_opacity = value
         self.update()
 
     def start(self):
         self.dashboard._input_guard.acquire("popup_open")
+        if self._backdrop is not None:
+            self._backdrop.shadeOpacity = 0.0
+            self._backdrop.show()
         self.show()
         self.raise_()
         if self._screen:
@@ -408,6 +542,70 @@ class DashboardPopupLayer(QWidget):
         self._fit_page_editors(self.stack.currentWidget())
         self.shadeOpacity = 0.0
         QTimer.singleShot(40, self._start_shade)
+
+    def start_stacked(self, previous, replace=False):
+        self._stack_previous = previous
+        self._stack_replace = replace
+        self.dashboard._input_guard.acquire("popup_page")
+        if self._backdrop is not None and not self._backdrop.isVisible():
+            self._backdrop.shadeOpacity = 1.0
+            self._backdrop.show()
+        screen = self._screen
+        if screen is not None:
+            rect = screen.geometry()
+            start_pos = QPoint(rect.x() + rect.width(), rect.y())
+            end_pos = QPoint(rect.x(), rect.y())
+            self.move(start_pos)
+        else:
+            start_pos = end_pos = None
+        self.show()
+        self.raise_()
+        if screen is not None:
+            self.activateWindow()
+        self.panel.raise_()
+        self.dashboard._input_guard.raise_()
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+        self._fit_page_editors(self.stack.currentWidget())
+        if screen is None:
+            self._finish_slide_in()
+            return
+        self.move(start_pos)
+        animation = QPropertyAnimation(self, b"pos", self)
+        animation.setDuration(300)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(start_pos)
+        animation.setEndValue(end_pos)
+        animation.finished.connect(self._finish_slide_in)
+        self._slide_in_animation = animation
+        animation.start()
+
+    def _finish_slide_in(self):
+        self._slide_in_animation = None
+        previous = self._stack_previous
+        replace = self._stack_replace
+        self._stack_previous = None
+        self._stack_replace = False
+        if previous is None:
+            self.dashboard._input_guard.release("popup_page")
+            return
+        animation = QPropertyAnimation(previous, b"windowOpacity", self)
+        animation.setDuration(160)
+        animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        animation.setStartValue(1.0)
+        animation.setEndValue(0.0)
+        animation.finished.connect(
+            lambda: self._finish_fade_previous(previous, replace)
+        )
+        self._fade_out_animation = animation
+        animation.start()
+
+    def _finish_fade_previous(self, previous, replace):
+        self._fade_out_animation = None
+        previous.setWindowOpacity(1.0)
+        previous.hide()
+        if not replace:
+            previous._layer_above = self
+        self.dashboard._input_guard.release("popup_page")
 
     def _start_shade(self):
         if not self.isVisible() or self._closing_popup:
@@ -502,16 +700,29 @@ class DashboardPopupLayer(QWidget):
         self._pages.append((title, stack_page, size))
         self._position_contents()
 
+    def _requested_page_size(self, width, height):
+        previous = self._pages[-1][2] if self._pages else (None, None)
+        return (previous[0] if width is None else width,
+                previous[1] if height is None else height)
+
     def push_page(
         self, title, entries=None, description="", custom_content=None, *,
         width=None, height=None,
     ):
+        target = self._requested_page_size(width, height)
+        current = self._pages[-1][2] if self._pages else (None, None)
+        if self._fullscreen and target != current:
+            return self.dashboard._stack_fullscreen_popup(
+                self, title, entries, description, custom_content,
+                width=target[0], height=target[1], replace=False,
+            )
         self.dashboard._input_guard.acquire("popup_page")
         outgoing = self.stack.currentWidget().grab()
         self._push_page(title, entries, description, custom_content, width, height)
         incoming_page = self.stack.currentWidget()
         self._fit_page_editors(incoming_page)
         self._animate_page_transition(outgoing, incoming_page.grab(), "next")
+        return self
 
     def _fit_page_editors(self, page):
         for editor in page.findChildren(LongTextEdit):
@@ -528,19 +739,38 @@ class DashboardPopupLayer(QWidget):
             QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
             widget = widget.parentWidget()
 
-    def replace_current_page(self, title, entries, description=""):
+    def replace_current_page(
+        self, title, entries, description="", *, width=None, height=None, animate=False
+    ):
         if not self._pages:
             raise RuntimeError("顶层浮窗没有可替换的当前页面")
         if not isinstance(entries, (list, tuple)):
             raise TypeError("顶层浮窗 entries 必须是 list 或 tuple")
+        target = self._requested_page_size(width, height)
+        current = self._pages[-1][2]
+        if animate and self._fullscreen and target != current:
+            return self.dashboard._stack_fullscreen_popup(
+                self, title, entries, description, None,
+                width=target[0], height=target[1], replace=True,
+            )
+        if animate:
+            self.dashboard._input_guard.acquire("popup_page")
         _old_title, old_page, size = self._pages[-1]
+        outgoing = old_page.grab() if animate else None
         page = self._build_standard_page(title, entries, description, None)
         self.stack.addWidget(page)
         self.stack.setCurrentWidget(page)
         self.stack.removeWidget(old_page)
         old_page.deleteLater()
+        if width is not None or height is not None:
+            size = (size[0] if width is None else width,
+                    size[1] if height is None else height)
         self._pages[-1] = (title, page, size)
         self._position_contents()
+        if animate:
+            self._fit_page_editors(page)
+            self._animate_page_transition(outgoing, page.grab(), "next")
+        return self
 
     def go_back(self):
         if len(self._pages) > 1:
@@ -557,7 +787,49 @@ class DashboardPopupLayer(QWidget):
                 outgoing, self.stack.currentWidget().grab(), "back"
             )
             return
+        if self._layer_below is not None:
+            self._return_to_layer()
+            return
         self.close_popup()
+
+    def _return_to_layer(self):
+        below = self._layer_below
+        if below is None:
+            self.close_popup()
+            return
+        self._layer_below = None
+        self.dashboard._input_guard.acquire("popup_page")
+        self._back_arrow_animation.stop()
+        self._reset_back_arrow()
+        below.setWindowOpacity(1.0)
+        below.show()
+        below.raise_()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+        start = self.panel.pos()
+        animation = QPropertyAnimation(self.panel, b"pos", self)
+        animation.setDuration(200)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(start)
+        animation.setEndValue(QPoint(-self.panel.width(), start.y()))
+        animation.finished.connect(lambda: self._finish_return_to_layer(below))
+        self._return_animation = animation
+        animation.start()
+
+    def _finish_return_to_layer(self, below):
+        self._return_animation = None
+        self.hide()
+        host = self.dashboard
+        if getattr(host, "_popup_layer", None) is self:
+            host._popup_layer = below
+        below._layer_above = None
+        below.setWindowOpacity(1.0)
+        below.raise_()
+        below.activateWindow()
+        below.setFocus(Qt.FocusReason.PopupFocusReason)
+        host._input_guard.release("popup_page")
+        self.deleteLater()
 
     def _animate_back_arrow(self):
         self._back_arrow_animation.stop()
@@ -677,6 +949,8 @@ class DashboardPopupLayer(QWidget):
         )
 
     def paintEvent(self, _event):
+        if self._fullscreen:
+            return
         painter = QPainter(self)
         shade = QColor(95, 95, 95, round(150 * self._shade_opacity))
         painter.fillRect(self.rect(), shade)

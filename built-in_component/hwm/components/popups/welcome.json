@@ -1,0 +1,45 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "text": "首次启动需要填写学校和班级，之后可以在仪表盘的 “设置 - 信息” 中修改这两项\n\n本程序不会在没有征得同意的情况下将任何数据上传至外部服务器\n\n推送中的 SMTP 密码、钉钉 Webhook 和加签密钥使用 Windows DPAPI 加密保存\n\n点击 “保存并继续” 后，即表示你授权本程序：\n- 提供程序的服务\n- 在 data 文件夹及其子文件夹中创建数据文件\n- 在此电脑上注册为应用程序\n\n本程序会限制外部组件的动作，但组件内容与安全性由组件作者负责，切勿将权限授予不信任的外部组件"
+    },
+    {
+      "type": "item",
+      "label": "学校",
+      "control": {
+        "$binding": "school"
+      },
+      "full_width": true
+    },
+    {
+      "type": "item",
+      "label": "班级",
+      "control": {
+        "$binding": "class_name"
+      },
+      "full_width": true
+    },
+    {
+      "type": "actions",
+      "footer": true,
+      "buttons": [
+        {
+          "label": "退出",
+          "callback": {
+            "$binding": "exit"
+          }
+        },
+        {
+          "label": "保存并继续",
+          "callback": {
+            "$binding": "save"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

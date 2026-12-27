@@ -1120,7 +1120,16 @@ def _read_definition(path, *, builtin=False):
             member = PurePosixPath(file)
             try:
                 document = _read_member(archive, file)
-                _fields(document, {"title", "description", "entries"})
+                _fields(document, {"title", "description", "entries", "fullscreen", "width", "height"})
+                fullscreen = document.get("fullscreen", False)
+                if type(fullscreen) is not bool:
+                    raise ValueError("fullscreen 必须是布尔值")
+                for dimension in ("width", "height"):
+                    if dimension not in document:
+                        continue
+                    value = document[dimension]
+                    if type(value) is not int or not 1 <= value <= 10000:
+                        raise ValueError(f"{dimension} 必须是 1 至 10000 的整数")
                 _entries(document.get("entries"), page_ids, data_defaults, set(),
                          permissions=permissions, resource_names=archive_files,
                          runtime_enabled=bool(runtime), popup_ids=popup_ids, package_id=package_id,
@@ -1131,6 +1140,9 @@ def _read_definition(path, *, builtin=False):
                 "id": f"{package_id}:{member.relative_to('components/popups').with_suffix('').as_posix()}",
                 "title": _string(document.get("title"), "浮窗标题"),
                 "description": _string(document["description"], "浮窗说明") if "description" in document else "",
+                "fullscreen": fullscreen,
+                "width": document.get("width"),
+                "height": document.get("height"),
                 "entries": document["entries"],
             })
         cards = [_read_member(archive, file) for file in sorted(names) if file.startswith("components/home_cards/") and file.endswith(".json")]

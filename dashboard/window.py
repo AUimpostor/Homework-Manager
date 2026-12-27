@@ -1113,8 +1113,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             self._start_close_animation()
             return
         self._closing = True
-        if self._popup_layer is not None:
-            self._popup_layer.hide()
+        self.hide_popup_layers()
         self._component_runtime.shutdown()
         self._package_watch.close()
         self._tray_request_timer.stop()

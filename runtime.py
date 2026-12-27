@@ -134,6 +134,7 @@ SHUTDOWN_EVENTS = {
     "fluent_dashboard": "Local\\fluentDashboardShutdown",
     "assignment_preview": "Local\\previewShutdown",
     "desktop": "Local\\HomeworkManagerDesktopShutdown",
+    "window_helper": "Local\\HomeworkManagerWindowHelperShutdown",
 }
 SPLASH_EVENTS = {
     "fluent_dashboard": "Local\\fluentDashboardSplashShown",
@@ -672,6 +673,46 @@ def show_windows_notification(message, title="提醒"):
         Notification(app_id=APP_ID, title=title, msg=message).show()
     except Exception:
         pass
+
+
+_WINDOW_ACTION = "confirm-windows/"
+_WINDOW_EVENT = "Local\\HomeworkManagerConfirmWindows-"
+
+
+def handle_window_notification(argument):
+    from appIdentity import APP_ID
+    prefix = APP_ID.lower() + ":" + _WINDOW_ACTION
+    action = argument.lower().rstrip("/")
+    if not action.startswith(prefix):
+        return False
+    token = action[len(prefix):]
+    if len(token) == 32 and all(c in "0123456789abcdef" for c in token):
+        _signal_event(_WINDOW_EVENT + token)
+    return True
+
+
+def ask_window_elevation(token, processes):
+    import re
+    from appIdentity import APP_ID, notification_action_url
+    from winotify import Notification
+
+    event = _create_event(_WINDOW_EVENT + token)
+    if not event:
+        return None
+    try:
+        names = "、".join(dict.fromkeys(re.sub(r"[^\w. -]", "_", p) for p in processes))
+        notice = Notification(
+            app_id=APP_ID, title="要以管理员身份隐藏或最小化窗口吗？",
+            msg=f"Windows 拒绝了对 {len(processes)} 个窗口的操作（{names}）",
+            duration="long",
+        )
+        notice.add_actions("确定", notification_action_url(_WINDOW_ACTION + token))
+        notice.actions.append('<action activationType="system" content="取消" arguments="dismiss" />')
+        notice.show()
+        return event
+    except Exception:
+        _close_event(event)
+        return None
 
 
 _EXPORT_LOCATION_ACTION = "open-export-location/"

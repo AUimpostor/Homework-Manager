@@ -1,0 +1,37 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "text": {
+        "$binding": "message"
+      }
+    },
+    {
+      "type": "actions",
+      "footer": true,
+      "buttons": [
+        {
+          "label": "退出",
+          "callback": {
+            "$binding": "exit"
+          }
+        },
+        {
+          "label": "覆写注册表数据",
+          "callback": {
+            "$binding": "overwrite"
+          }
+        },
+        {
+          "label": "卸载之前的 HWM",
+          "callback": {
+            "$binding": "uninstall"
+          },
+          "color": {
+            "$binding": "accent"
+          }
+        }
+      ]
+    }
+  ]
+}

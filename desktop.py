@@ -45,6 +45,7 @@ from pypinyin import Style, lazy_pinyin
 
 from appInfo import APP_NAME
 from assignment_schedule import schedule_snapshot
+from desktop_window_rules import WindowRules
 from config import (
     DESKTOP_DATE_TOKENS, DESKTOP_TIME_TOKENS, DESKTOP_INFO_SIZES, desktop_info_order,
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences, desktop_exit_needs_confirmation,
@@ -84,7 +85,7 @@ from runtime import (
     acquire_single_instance, activate_window, close_shutdown_event,
     close_config_reload_event, create_config_reload_event,
     create_shutdown_event, enable_high_dpi, request_main_action, request_shutdown,
-    show_windows_notification, wait_for_display_event,
+    ask_window_elevation, show_windows_notification, wait_for_display_event,
 )
 
 
@@ -1058,6 +1059,10 @@ class Desktop(PopupHost, QWidget):
         self.wallpaper = Wallpaper(self)
         self.setWindowTitle(TITLE)
         self.config = config
+        self.window_rules = WindowRules(notify=ask_window_elevation)
+        self.window_check = QTimer(self)
+        self.window_check.timeout.connect(self.window_rules.sync)
+        QApplication.instance().aboutToQuit.connect(self.stop_window_rules)
         self.dark, color = dashboard_colors(config)
         self.accent = QColor(color)
         self._scale = 1.0
@@ -1325,6 +1330,18 @@ class Desktop(PopupHost, QWidget):
         except (OSError, ValueError):
             show_windows_notification("无法打开仪表盘页面", "桌面")
 
+    def apply_window_rules(self):
+        self.stop_window_rules()
+        if not self.closing and self.config.get("desktop_hide_windows") is True:
+            self.window_rules.configure(self.config.get("desktop_window_rules"))
+            if self.window_rules.rules:
+                self.window_rules.sync()
+                self.window_check.start(2000)
+
+    def stop_window_rules(self):
+        self.window_check.stop()
+        self.window_rules.stop()
+
     def reload_config(self):
         self.refresh(reload_config=True)
 
@@ -1336,7 +1353,11 @@ class Desktop(PopupHost, QWidget):
             stamp = (str(source), source.stat().st_mtime_ns) if source.exists() else (str(source), 0)
             changed = stamp != self.stamp or reload_config
             if reload_config:
-                self.config = _load_desktop_config(self.config)
+                previous = self.config
+                self.config = _load_desktop_config(previous)
+                if any(previous.get(k) != self.config.get(k)
+                       for k in ("desktop_hide_windows", "desktop_window_rules")):
+                    self.apply_window_rules()
             if stamp != self.stamp:
                 if self.archive_path:
                     raw = _read_json_archive(source)
@@ -2326,10 +2347,10 @@ class Desktop(PopupHost, QWidget):
 
     def stop(self):
         self.closing = True
+        self.stop_window_rules()
         if self.desktop_layer:
             self.desktop_layer.stop()
-        if self._popup_layer is not None:
-            self._popup_layer.hide()
+        self.hide_popup_layers()
         for popup in self.findChildren(QFileDialog):
             popup.reject()
         for menu in self.findChildren(QMenu):
@@ -2652,6 +2673,7 @@ def main():
         screen.availableGeometryChanged.connect(window.setGeometry)
         screen.geometryChanged.connect(window.wallpaper.start)
         window.show()
+        window.apply_window_rules()
         request_main_action("desktop_started")
 
         def listen():

@@ -302,8 +302,14 @@ class DashboardPackagePageMixin:
             del self._component_lists[first_list:]
             self.dashboard.show_message_popup("组件数据无法读取", str(error))
             return
-        self.dashboard.show_top_level_popup(popup["title"], entries=entries,
-                                            description=popup["description"])
+        self.dashboard.show_top_level_popup(
+            popup["title"],
+            entries=entries,
+            description=popup["description"],
+            fullscreen=popup.get("fullscreen", False),
+            width=popup.get("width"),
+            height=popup.get("height"),
+        )
         # 弹窗列表仅在对应控件存活时参与数据校验和刷新
         for entry in self._component_lists[first_list:]:
             entry["widget"].destroyed.connect(

@@ -1,0 +1,37 @@
+{
+  "title": "大尺寸示例",
+  "description": "当前为大尺寸示例浮窗",
+  "fullscreen": true,
+  "width": 960,
+  "height": 700,
+  "entries": [
+    {
+      "type": "text",
+      "text": "当前展示的是大尺寸面板内容"
+    },
+    {
+      "type": "actions",
+      "buttons": [
+        {
+          "label": "小尺寸示例",
+          "open_popup": "components_example:fullscreen/small"
+        },
+        {
+          "label": "大尺寸示例",
+          "open_popup": "components_example:fullscreen/large"
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "footer": true,
+      "buttons": [
+        {
+          "label": "返回",
+          "style": "secondary",
+          "action": "close_popup"
+        }
+      ]
+    }
+  ]
+}

@@ -27,6 +27,10 @@
         {
           "label": "打开示例浮窗",
           "open_popup": "components_example:example"
+        },
+        {
+          "label": "全屏浮窗示例",
+          "open_popup": "components_example:fullscreen/small"
         }
       ]
     },
