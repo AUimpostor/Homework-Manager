@@ -52,7 +52,7 @@ from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
-from dashboard.widgets.inputs import SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
 from runtime import (
     notify_config_saved,
     request_main_action,
@@ -261,10 +261,25 @@ class DashboardDataPage(DashboardPage):
         self._backup_type = value
         self._refresh_backups()
 
+    @staticmethod
+    def _import_file_types(backup_type):
+        return {
+            "assignment": (
+                "作业档案 (*.pdf *.json *.json.bak);;UAF PDF (*.pdf);;Homework Manager 作业原始 JSON (*.json *.json.bak)",
+                (".pdf", ".json", ".json.bak"),
+            ),
+            "config": ("Homework Manager 配置 JSON (*.json *.json.bak)", (".json", ".json.bak")),
+            "custom": ("Homework Manager 自定义数据 TAR (*.tar)", (".tar",)),
+        }[backup_type]
+
     def _create_backup(self):
         backup_type = self._backup_type
         name_control = SettingsLineEdit()
         self._scale_control(name_control, self._scale)
+        file_filter, _extensions = self._import_file_types(backup_type)
+        import_browse = SettingsBrowseEdit(
+            file_filter, title=f"导入{self._backup_type_label()}档案",
+        )
 
         def commit():
             try:
@@ -288,30 +303,25 @@ class DashboardDataPage(DashboardPage):
         }[backup_type]
         entries = _load_dashboard_entries("popup/data/create.json", {
             "name": name_control,
+            "import_browse": import_browse,
             "commit": commit,
             "accent": ACCENT,
             "import_note": format_note,
-            "import_archive": lambda: self._import_archive(backup_type, name_control.text()),
+            "import_archive": lambda: self._import_archive(
+                backup_type, name_control.text(), import_browse.text()
+            ),
             "close": self.dashboard.close_popup_page,
         })
         self.dashboard.show_top_level_popup(
             "创建档案 - {}".format(self._backup_type_label()), entries=entries,
         )
 
-    def _import_archive(self, backup_type, name):
-        file_filter, extensions = {
-            "assignment": (
-                "作业档案 (*.pdf *.json *.json.bak);;UAF PDF (*.pdf);;Homework Manager 作业原始 JSON (*.json *.json.bak)",
-                (".pdf", ".json", ".json.bak"),
-            ),
-            "config": ("Homework Manager 配置 JSON (*.json *.json.bak)", (".json", ".json.bak")),
-            "custom": ("Homework Manager 自定义数据 TAR (*.tar)", (".tar",)),
-        }[backup_type]
-        path, _ = QFileDialog.getOpenFileName(
-            self.dashboard, f"导入{dict(self.BACKUP_TYPES)[backup_type]}档案", "", file_filter,
-        )
+    def _import_archive(self, backup_type, name, path):
+        path = path.strip()
         if not path:
+            self.dashboard.show_message_popup("导入档案失败", "请选择要导入的档案文件")
             return
+        _file_filter, extensions = self._import_file_types(backup_type)
         source = Path(path)
         filename = source.name.lower()
         if not filename.endswith(extensions):
