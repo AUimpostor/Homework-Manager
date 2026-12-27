@@ -49,7 +49,6 @@
 ## 技术说明
 
 > **这是一个 Vibe Coding 项目，可能存在与常规开发相悖的运作逻辑和发布模式。如有不足，请指正。**
-使用的人工智能模型：能工智人、DeepSeek v4.1 Flash/v4 Pro、ChatGPT 6.3 Astra/6.2 Sol/6.1 Terra/6 Luna/5.6 Terra
 
 ### 支持范围
 
@@ -138,7 +137,6 @@ You can enable a component without granting permissions. To allow external progr
 ## Technical Notes
 
 > **This is a Vibe Coding project and may involve operational logic and release patterns that contradict conventional development practices. If there are any shortcomings, please point them out.**
-AI models used: Nenggong Zhiren, DeepSeek v4.1 Flash/v4 Pro, ChatGPT 6.3 Astra/6.2 Sol/6.1 Terra/6 Luna/5.6 Terra
 
 ### Supported Scope
 
