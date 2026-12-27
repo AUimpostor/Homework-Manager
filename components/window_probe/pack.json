@@ -1,0 +1,9 @@
+{
+  "id": "window_probe",
+  "name": "窗口选取",
+  "description": "选取窗口并导出 WindowProbe JSON",
+  "version": "1.0.0",
+  "author": "AUimpostor",
+  "icon": "E7F4",
+  "permissions": ["powershell"]
+}

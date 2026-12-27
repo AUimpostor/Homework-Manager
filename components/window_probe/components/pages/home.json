@@ -1,0 +1,12 @@
+{
+  "title": "窗口选取",
+  "description": "生成可导入桌面窗口规则的 WindowProbe 文件",
+  "entries": [
+    {"type": "title", "label": "选取窗口"},
+    {"type": "text", "text": "点击开始后确认提示，在 5 秒内将鼠标移到目标窗口的内容区域并保持不动，然后选择文件保存位置"},
+    {"type": "text", "text": "导出的规则默认关闭，导入后可在桌面设置中启用或调整"},
+    {"type": "actions", "buttons": [
+      {"label": "开始选取", "style": "primary", "run": {"type": "powershell", "script": "scripts/probe.ps1"}}
+    ]}
+  ]
+}
