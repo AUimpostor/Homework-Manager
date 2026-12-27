@@ -27,7 +27,8 @@ from dashboard.resources import APPLICATION_DIR
 
 
 TILES_FILE = custom_directory(APPLICATION_DIR) / "desktop" / "tiles.json"
-SIZES = {"小": (1, 1), "中": (2, 2), "宽": (4, 2), "大": (4, 4)}
+SIZES = {"small": (1, 1), "medium": (2, 2), "wide": (4, 2), "large": (4, 4)}
+SIZE_LABELS = {"small": "小", "medium": "中", "wide": "宽", "large": "大"}
 CELL = 48
 APPS_FOLDER = "shell:AppsFolder\\"
 
@@ -76,7 +77,7 @@ def group_tiles(group):
     if not isinstance(add, dict):
         add = group["add_tile"] = {}
     if not isinstance(add.get("size"), str) or add["size"] not in SIZES:
-        add["size"] = "中"
+        add["size"] = "medium"
     return [*group["tiles"], add]
 
 

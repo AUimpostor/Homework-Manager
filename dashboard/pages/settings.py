@@ -35,8 +35,8 @@ from config import (
     DESKTOP_TIME_TOKENS,
     DESKTOP_INFO_POSITIONS,
     DESKTOP_INFO_POSITION_LABELS,
-    DESKTOP_INFO_SIZES,
-    DESKTOP_INFO_ALIGNMENTS,
+    DESKTOP_INFO_SIZE_LABELS,
+    DESKTOP_INFO_ALIGNMENT_LABELS,
     desktop_info_items,
     desktop_info_order,
     TRAY_MENU_ACTIONS,
@@ -157,7 +157,7 @@ class DashboardSettingsPage(DashboardPage):
     )
 
     OPEN_ACTIONS = (
-        ("fluent_dashboard", "仪表盘"),
+        ("dashboard", "仪表盘"),
         ("assignment_edit", "编辑作业"),
     )
     TRAY_ACTIONS = tuple(item for item in TRAY_MENU_ACTIONS if item[0] != "desktop") + (("menu", "托盘菜单"),)
@@ -679,7 +679,8 @@ class DashboardSettingsPage(DashboardPage):
             value = item["text"].strip() if key == "custom" else "……"
             preview = item["format"].replace("%value%", value or "未填写")
             records.append({"id": key, "title": title, "enabled": item["enabled"],
-                            "subtitle": f"{item['size']}  {item['alignment']}"})
+                            "subtitle": f"{DESKTOP_INFO_SIZE_LABELS[item['size']]}  "
+                                        f"{DESKTOP_INFO_ALIGNMENT_LABELS[item['alignment']]}"})
         return records
 
     def _reorder_info_items(self, records, _order):
@@ -707,13 +708,13 @@ class DashboardSettingsPage(DashboardPage):
         key = record["id"]
         item = self._info_items[key]
         size = SettingsComboBox()
-        for label in DESKTOP_INFO_SIZES:
-            size.addItem(label, label)
+        for value, label in DESKTOP_INFO_SIZE_LABELS.items():
+            size.addItem(label, value)
         self._set_control_value(size, item["size"])
         entries = [{"type": "item", "label": "文本大小", "control": size}]
         alignment = SettingsComboBox()
-        for label in DESKTOP_INFO_ALIGNMENTS:
-            alignment.addItem(label, label)
+        for value, label in DESKTOP_INFO_ALIGNMENT_LABELS.items():
+            alignment.addItem(label, value)
         self._set_control_value(alignment, item["alignment"])
         entries.append({"type": "item", "label": "位置", "control": alignment})
         if key == "custom":

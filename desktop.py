@@ -93,11 +93,30 @@ TITLE = f"{APP_NAME} 桌面"
 ASSIGNMENTS = CONFIG_FILE.with_name("assignment.json")
 INFO_TILE = "\0desktop_info"
 ALIGN = Qt.AlignmentFlag
-INFO_ALIGNMENT = {"左侧": ALIGN.AlignLeft, "中间": ALIGN.AlignHCenter, "右侧": ALIGN.AlignRight}
+INFO_ALIGNMENT = {"left": ALIGN.AlignLeft, "center": ALIGN.AlignHCenter, "right": ALIGN.AlignRight}
 RAIL = 48
 PANE = 256
 TILE_ASSET_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-assets")
-TILE_OPACITY = {"清澈": 38, "朦胧": 100, "密实": 180}
+TILE_OPACITY = {"clear": 38, "frosted": 100, "dense": 180}
+TILE_OPACITY_LABELS = {"clear": "清澈", "frosted": "朦胧", "dense": "密实", "opaque": "不透明"}
+TILE_WIPE_DURATION = 720
+TILE_WIPE_EASING = QEasingCurve(QEasingCurve.Type.BezierSpline)
+TILE_WIPE_EASING.addCubicBezierSegment(QPointF(.05, .68), QPointF(.25, .88), QPointF(1, 1))
+TILE_MOVE_DURATION = 320
+TILE_MOVE_EASING = QEasingCurve(QEasingCurve.Type.BezierSpline)
+TILE_MOVE_EASING.addCubicBezierSegment(QPointF(.42, 0), QPointF(.22, 1), QPointF(1, 1))
+TILE_RESIZE_DURATION = 240
+GRID_FADE_DURATION = 140
+SCROLL_CACHE_PIXELS = 8 * 1024 * 1024  # 32 MiB at 32 bpp
+DESKTOP_INPUT_EVENTS = frozenset((
+    QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd,
+    QEvent.Type.TouchCancel, QEvent.Type.Wheel, QEvent.Type.MouseButtonPress,
+))
+PAGE_SWIPE_CM = 9.0
+PAGE_SWIPE_MIN_RATIO = .10
+PAGE_SWIPE_MAX_RATIO = .28
+PAGE_SWIPE_COOLDOWN = .6
+PAGE_WHEEL_STEP_RATIO = .06
 
 
 def info_lines(config, timestamp, now):
@@ -133,8 +152,8 @@ def info_lines(config, timestamp, now):
 
 
 def _tile_opacity(style):
-    value = style.get("opacity", "清澈")
-    return value if value in (*TILE_OPACITY, "不透明") else "清澈"
+    value = style.get("opacity", "clear")
+    return value if value in (*TILE_OPACITY, "opaque") else "clear"
 
 
 def _default_tile_color(dark, opacity, ink):
@@ -146,8 +165,8 @@ def _opacity_menu(menu, current):
     submenu.setTitle("磁贴透明度")
     menu.addMenu(submenu)
     actions = {}
-    for value in (*TILE_OPACITY, "不透明"):
-        action = submenu.addAction(value)
+    for value in (*TILE_OPACITY, "opaque"):
+        action = submenu.addAction(TILE_OPACITY_LABELS[value])
         if value == current:
             _menu_icon(action, "\uE73E")
         actions[action] = value

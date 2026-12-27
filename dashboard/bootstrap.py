@@ -192,7 +192,7 @@ def _dashboard_geometry(screen=None):
     max_width = max(minimum_width, bounds.width() - edge)
     max_height = max(minimum_height, bounds.height() - edge)
     saved_geometry = load_storage(CONFIG_FILE.parent / "storage.json").get(
-        "fluent_dashboard_geometry"
+        "dashboard_geometry"
     )
     if (
         isinstance(saved_geometry, dict)
@@ -293,12 +293,12 @@ def main():
     enable_high_dpi()
     startup_prompt = _startup_prompt_from_args()
     if startup_prompt is None:
-        if not acquire_single_instance("fluent_dashboard"):
+        if not acquire_single_instance("dashboard"):
             activate_window(WINDOW_TITLE, raise_on_denied=True)
             return
 
         # 尽早创建退出与页面切换事件，避免启动过程中收到的请求被漏掉
-        shutdown_event = create_shutdown_event("fluent_dashboard")
+        shutdown_event = create_shutdown_event("dashboard")
         page_event = create_dashboard_page_event("assignment")
         route_event = create_dashboard_page_event("route")
     app = QApplication(sys.argv)
@@ -384,7 +384,7 @@ def main():
     if splash is not None:
         # 主窗口首轮布局和重绘完成后，Qt 启动画面已经可以稳定接管，
         # 此时再通知托盘撤下等待窗，避免主体构建期间出现短暂空档
-        set_splash_event("fluent_dashboard")
+        set_splash_event("dashboard")
         splash.finish()
     else:
         QTimer.singleShot(0, window, lambda: _focus_dashboard_window(window))

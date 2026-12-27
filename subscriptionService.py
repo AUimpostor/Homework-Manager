@@ -258,7 +258,7 @@ def _render_assignment_html(sections, app_config):
             body_html = inline_html(source)
             if body_html is None:
                 body_html = html.escape(source).replace("\n", "<br>")
-            html_text = marker_html + body_html if app_config.get("assignment_marker_side") == "左侧" else body_html + marker_html
+            html_text = marker_html + body_html if app_config.get("assignment_marker_side") == "left" else body_html + marker_html
             font_size = "xx-small" if assignment.get("secondary", False) else "medium"
             # Use table rows: mail clients reliably retain row spacing, while
             # adjacent inline divs and repeated <br> elements may be collapsed.
@@ -289,7 +289,7 @@ def _render_push_content(settings, person, sections, app_config, now):
         for number, assignment in numbered_assignments(assignments):
             marker = assignment_marker(assignment, app_config, number)
             body_text = "".join(part for part, _ in inline_parts(assignment["assignment"]))
-            text = marker + body_text if app_config.get("assignment_marker_side") == "左侧" else body_text + marker
+            text = marker + body_text if app_config.get("assignment_marker_side") == "left" else body_text + marker
             lines.append("  " + text)
         lines.append("")
 

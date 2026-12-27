@@ -222,7 +222,7 @@ def launch_component(component, extra_args=()):
     else:
         names = {
             "display": "display.py",
-            "fluent_dashboard": "dashboard_app.py",
+            "dashboard": "dashboard_app.py",
             "assignment_preview": "preview.py",
             "desktop": "desktop.py",
             "main": "main.py",
@@ -233,12 +233,12 @@ def launch_component(component, extra_args=()):
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     environment = None
-    if component == "fluent_dashboard" or extra_args[:1] == ("--component-lifecycle",):
+    if component == "dashboard" or extra_args[:1] == ("--component-lifecycle",):
         environment = dict(os.environ, HWM_WORKER_SESSION=WORKER_SESSION)
     process = subprocess.Popen(
         command, cwd=str(APPLICATION_DIR), creationflags=creation_flags, env=environment
     )
-    if component in ("fluent_dashboard", "desktop"):
+    if component in ("dashboard", "desktop"):
         allow_foreground_window(process.pid)
     # 回收已退出的组件进程句柄，只保留仍在运行的对象。
     COMPONENT_PROCESSES[:] = [
@@ -309,7 +309,7 @@ def dashboard_splash_spec():
     minimum_height = max(1, min(round(400 * scale), bottom - top - edge))
     max_width = max(minimum_width, right - left - edge)
     max_height = max(minimum_height, bottom - top - edge)
-    saved = load_storage(STORAGE_FILE).get("fluent_dashboard_geometry")
+    saved = load_storage(STORAGE_FILE).get("dashboard_geometry")
     if (
         isinstance(saved, dict)
         and all(type(saved.get(key)) is int for key in ("x", "y", "width", "height"))
@@ -449,7 +449,7 @@ def open_dashboard_window(page=None):
         key = "hwm_data" if page == "hwm:data/backup" else "hwm_assignment"
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             page = None
-    if component_running("fluent_dashboard"):
+    if component_running("dashboard"):
         activate_window(f"{APP_NAME} 仪表盘", raise_on_denied=True)
         if page in ("assignment", "hwm:data/backup"):
             request_dashboard_page("archive" if page == "hwm:data/backup" else page)
@@ -459,21 +459,21 @@ def open_dashboard_window(page=None):
     page_args = ["--open-page", page] if page else []
     spec = dashboard_splash_spec()
     if spec is None:
-        launch_component("fluent_dashboard", page_args)
+        launch_component("dashboard", page_args)
         return
     try:
         render_splash_bitmap(spec, SPLASH_IMAGE_FILE)
     except (OSError, ValueError):
-        launch_component("fluent_dashboard", page_args)
+        launch_component("dashboard", page_args)
         return
 
-    splash_event = create_splash_event("fluent_dashboard")
+    splash_event = create_splash_event("dashboard")
     if splash_event is None:
-        launch_component("fluent_dashboard", page_args)
+        launch_component("dashboard", page_args)
         return
     try:
         process = launch_component(
-            "fluent_dashboard",
+            "dashboard",
             ["--splash-image", str(SPLASH_IMAGE_FILE)] + page_args,
         )
     except OSError:
@@ -592,24 +592,24 @@ def sync_desktop_display(watching):
 
 def load_tray_click_action():
     config = load_config(CONFIG_FILE)
-    action = config.get("tray_click_action", "fluent_dashboard")
+    action = config.get("tray_click_action", "dashboard")
     if action == "desktop":
         from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-        return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
+        return action if builtin_enabled(config, "hwm_desktop") else "dashboard"
     return action if action in (
-        "fluent_dashboard", "assignment_edit", "menu"
-    ) else "fluent_dashboard"
+        "dashboard", "assignment_edit", "menu"
+    ) else "dashboard"
 
 
 def load_open_action():
     config = load_config(CONFIG_FILE)
-    action = config.get("open_action", "fluent_dashboard")
+    action = config.get("open_action", "dashboard")
     if action == "desktop":
         from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-        return action if builtin_enabled(config, "hwm_desktop") else "fluent_dashboard"
+        return action if builtin_enabled(config, "hwm_desktop") else "dashboard"
     return action if action in (
-        "fluent_dashboard", "assignment_edit"
-    ) else "fluent_dashboard"
+        "dashboard", "assignment_edit"
+    ) else "dashboard"
 
 
 def startup_prompt_needed():
@@ -675,7 +675,7 @@ def show_startup_prompt():
     )
     try:
         process = launch_component(
-            "fluent_dashboard", ["--startup-prompt", str(result_file)]
+            "dashboard", ["--startup-prompt", str(result_file)]
         )
     except OSError:
         return False
@@ -735,7 +735,7 @@ def shutdown_components(host=None):
                     host.kill()
                     break
     for component in (
-        "fluent_dashboard",
+        "dashboard",
         "assignment_preview", "desktop", "window_helper", "display"
     ):
         request_shutdown(component)
@@ -988,7 +988,7 @@ def main():
         close_main_control_events(main_control_events)
 
     menu_action_handlers = {
-        "fluent_dashboard": open_dashboard,
+        "dashboard": open_dashboard,
         "assignment_edit": open_assignment_edit,
         "assignment_preview": open_assignment_preview,
         "desktop": lambda _icon, _item: launch_component("desktop"),
@@ -996,7 +996,7 @@ def main():
         "exit": exit_hwm,
     }
     default_menu_actions = {
-        "fluent_dashboard": tray_click_action == "fluent_dashboard",
+        "dashboard": tray_click_action == "dashboard",
         "assignment_edit": tray_click_action == "assignment_edit",
         "desktop": tray_click_action == "desktop",
     }
@@ -1041,13 +1041,13 @@ def main():
         if not builtin_enabled(config, "hwm_assignment"):
             order = [key for key in order if key != "assignment_edit"]
             if defaults["assignment_edit"]:
-                defaults["fluent_dashboard"] = True
+                defaults["dashboard"] = True
         if not builtin_enabled(config, "hwm_preview"):
             order = [key for key in order if key != "assignment_preview"]
         if not builtin_enabled(config, "hwm_desktop"):
             order = [key for key in order if key != "desktop"]
             if defaults["desktop"]:
-                defaults["fluent_dashboard"] = True
+                defaults["dashboard"] = True
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
         def component_handler(package_id, item_id):
@@ -1228,7 +1228,7 @@ def run_entry_point():
         component = sys.argv[component_index + 1]
         component_modules = {
             "display": "display",
-            "fluent_dashboard": "dashboard_app",
+            "dashboard": "dashboard_app",
             "assignment_preview": "preview",
             "desktop": "desktop",
         }

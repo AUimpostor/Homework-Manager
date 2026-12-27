@@ -1137,7 +1137,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                     "width": geometry.width(),
                     "height": geometry.height(),
                 }
-                update_storage(storage_file, {"fluent_dashboard_geometry": geometry_data})
+                update_storage(storage_file, {"dashboard_geometry": geometry_data})
             except (OSError, TypeError, ValueError) as error:
                 show_windows_notification(
                     "保存窗口位置失败：{}".format(error),

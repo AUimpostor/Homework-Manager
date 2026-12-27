@@ -208,8 +208,10 @@ DESKTOP_INFO_POSITION_LABELS = {
     "bottom_left": "左下方",
     "bottom_right": "右下方",
 }
-DESKTOP_INFO_SIZES = {"小号": 16, "中号": 22, "大号": 30}
-DESKTOP_INFO_ALIGNMENTS = ("左侧", "中间", "右侧")
+DESKTOP_INFO_SIZES = {"small": 16, "medium": 22, "large": 30}
+DESKTOP_INFO_SIZE_LABELS = {"small": "小号", "medium": "中号", "large": "大号"}
+DESKTOP_INFO_ALIGNMENTS = ("left", "center", "right")
+DESKTOP_INFO_ALIGNMENT_LABELS = {"left": "左侧", "center": "中间", "right": "右侧"}
 DESKTOP_INFO_FIELDS = {
     "date": ("作业修改日期", "%value% 作业"),
     "modified": ("作业修改时间", "修改于 %value%"),
@@ -249,9 +251,9 @@ def desktop_info_items(value=None):
         if not isinstance(item.get("enabled"), bool):
             item["enabled"] = key == "date"
         if item.get("alignment") not in DESKTOP_INFO_ALIGNMENTS:
-            item["alignment"] = "左侧"
+            item["alignment"] = "left"
         if item.get("size") not in tuple(DESKTOP_INFO_SIZES):
-            item["size"] = "大号" if key == "date" else "中号"
+            item["size"] = "large" if key == "date" else "medium"
         if key == "custom" and not isinstance(item.get("text"), str):
             item["text"] = ""
         items[key] = item
@@ -299,8 +301,8 @@ DEFAULT_CONFIG = {
     "desktop_info_order": desktop_info_order(),
     "desktop_power_confirm": True,
     "desktop_hibernate_confirm": False,
-    "tray_click_action": "fluent_dashboard",
-    "open_action": "fluent_dashboard",
+    "tray_click_action": "dashboard",
+    "open_action": "dashboard",
     "school": "",
     "class": "",
     "assignment_marker": " - %n%",
@@ -312,11 +314,11 @@ DEFAULT_CONFIG = {
     "dashboard_accent": "preset",
     "dashboard_custom_accent": "#315E7D",
     "tray_menu_visible_actions": [
-        "fluent_dashboard", "assignment_edit", "assignment_preview", "desktop",
+        "dashboard", "assignment_edit", "assignment_preview", "desktop",
         "restart", "exit",
     ],
     "tray_menu_action_order": [
-        "fluent_dashboard", "assignment_edit",
+        "dashboard", "assignment_edit",
         "assignment_preview", "desktop", "restart", "exit",
     ],
     "display_range_left_percent": 35,
@@ -329,7 +331,7 @@ DEFAULT_CONFIG = {
     "desktop_sidebar_items": [dict(item) for item in DEFAULT_DESKTOP_SIDEBAR_ITEMS],
 }
 TRAY_MENU_ACTIONS = (
-    ("fluent_dashboard", "仪表盘"),
+    ("dashboard", "仪表盘"),
     ("assignment_edit", "编辑作业"),
     ("assignment_preview", "预览作业"),
     ("desktop", "桌面"),

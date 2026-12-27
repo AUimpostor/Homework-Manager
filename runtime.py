@@ -131,17 +131,17 @@ CONFIG_RELOAD_EVENTS = {
 SHUTDOWN_EVENTS = {
     "component_lifecycle": "Local\\HomeworkManagerComponentLifecycleShutdown",
     "display": "Local\\displayShutdown",
-    "fluent_dashboard": "Local\\fluentDashboardShutdown",
+    "dashboard": "Local\\dashboardShutdown",
     "assignment_preview": "Local\\previewShutdown",
     "desktop": "Local\\HomeworkManagerDesktopShutdown",
     "window_helper": "Local\\HomeworkManagerWindowHelperShutdown",
 }
 SPLASH_EVENTS = {
-    "fluent_dashboard": "Local\\fluentDashboardSplashShown",
+    "dashboard": "Local\\dashboardSplashShown",
 }
 INSTANCE_MUTEXES = {
     "desktop": "Local\\HomeworkManagerDesktopInstance",
-    "fluent_dashboard": "Local\\fluentDashboardInstance",
+    "dashboard": "Local\\dashboardInstance",
 }
 DISPLAY_ASSIGNMENT_MAPPING = "Local\\HomeworkManagerDisplayAssignments"
 DISPLAY_ASSIGNMENT_MUTEX = "Local\\HomeworkManagerDisplayAssignmentsMutex"
@@ -237,9 +237,9 @@ MAIN_CONTROL_EVENTS = {
     "desktop_started": "Local\\HomeworkManagerDesktopStarted",
 }
 DASHBOARD_PAGE_EVENTS = {
-    "assignment": "Local\\fluentDashboardPageAssignment",
-    "archive": "Local\\fluentDashboardPageArchive",
-    "route": "Local\\fluentDashboardPageRoute",
+    "assignment": "Local\\dashboardPageAssignment",
+    "archive": "Local\\dashboardPageArchive",
+    "route": "Local\\dashboardPageRoute",
 }
 
 def allow_foreground_window(process_id):
