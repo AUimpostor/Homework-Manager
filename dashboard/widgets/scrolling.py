@@ -17,19 +17,29 @@
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QScrollArea, QScroller
+from PySide6.QtWidgets import QScrollArea, QScroller, QScrollerProperties
 from config import DESKTOP_RESTART_KEYS
 from dashboard.theme import DARK_MODE, theme_color
 
 
-def enable_touch_scrolling(scroll_area):
+def enable_touch_scrolling(scroll_area, *, grab_gesture=True):
     """启用 QScrollArea 的触屏拖动及惯性滚动"""
     viewport = scroll_area.viewport()
-    QScroller.grabGesture(
-        viewport,
-        QScroller.ScrollerGestureType.TouchGesture,
-    )
+    if grab_gesture:
+        QScroller.grabGesture(
+            viewport,
+            QScroller.ScrollerGestureType.TouchGesture,
+        )
     scroller = QScroller.scroller(viewport)
+    properties = scroller.scrollerProperties()
+    metric = QScrollerProperties.ScrollMetric
+    # 只限制松手后的滑行，连续划动不再叠加速度
+    properties.setScrollMetric(metric.DecelerationFactor, 0.72)
+    properties.setScrollMetric(metric.MinimumVelocity, 0.08)
+    properties.setScrollMetric(metric.MaximumVelocity, 0.12)
+    properties.setScrollMetric(metric.AcceleratingFlickSpeedupFactor, 1.0)
+    properties.setScrollMetric(metric.AcceleratingFlickMaximumTime, 0.0)
+    scroller.setScrollerProperties(properties)
     for scrollbar in (
         scroll_area.verticalScrollBar(),
         scroll_area.horizontalScrollBar(),
@@ -38,6 +48,7 @@ def enable_touch_scrolling(scroll_area):
         scrollbar.actionTriggered.connect(
             lambda _action, active_scroller=scroller: active_scroller.stop()
         )
+    return scroller
 
 
 class _AutoHideScrollBars(QObject):

@@ -33,12 +33,14 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QRect, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal,
+    QAbstractAnimation, QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QPointF, QRect, QRectF, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
-    QLabel, QMenu, QScrollArea, QScroller, QWidget,
+    QLabel, QMenu, QScrollArea, QScroller, QStyle, QStyleOptionSlider, QWidget,
 )
 from shiboken6 import isValid
 from pypinyin import Style, lazy_pinyin
@@ -64,12 +66,13 @@ from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.widgets.layouts import _ActionFlowHost
+from dashboard.widgets.scrolling import enable_touch_scrolling
 from dashboard.window_effects import InputGuard
 from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     APPS_FOLDER, is_application,
-    CELL, SIZES, TILES_FILE, grid_columns, grid_positions, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
+    CELL, SIZES, SIZE_LABELS, TILES_FILE, grid_columns, grid_positions, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
     read_board, save_board, supported,
 )
 from desktop_tile_assets import (
@@ -257,7 +260,7 @@ def font(size, family="Microsoft YaHei UI"):
     return result
 
 
-def tween(owner, key, start, end, duration, update, finish=None, *, easing=QEasingCurve.Type.Linear):
+def tween(owner, key, start, end, duration, update, finish=None, *, easing=TILE_MOVE_EASING):
     previous = getattr(owner, key, None)
     if previous is not None:
         previous.stop()
@@ -273,6 +276,35 @@ def tween(owner, key, start, end, duration, update, finish=None, *, easing=QEasi
         animation.finished.connect(finish)
     update(start)
     animation.start()
+
+
+def page_swipe_threshold(screen, height):
+    """把越界滑动的物理距离换算成 Qt 逻辑像素，适配不同尺寸的显示器"""
+    if height <= 0:
+        return 0.
+    geometry = screen.geometry() if screen is not None else None
+    physical = screen.physicalSize() if screen is not None else None
+    mm_per_pixel = None
+    if geometry is not None and physical is not None and geometry.height() > 0:
+        millimeters = physical.height()
+        if millimeters <= 0 and geometry.width() > 0:
+            millimeters = physical.width() * geometry.height() / geometry.width()
+        if 40 <= millimeters <= 3000:
+            mm_per_pixel = millimeters / geometry.height()
+    if mm_per_pixel and .01 <= mm_per_pixel <= 10:
+        threshold = PAGE_SWIPE_CM * 10 / mm_per_pixel
+    else:
+        threshold = height * .18
+    return max(height * PAGE_SWIPE_MIN_RATIO,
+               min(height * PAGE_SWIPE_MAX_RATIO, threshold))
+
+
+def wheel_swipe_delta(event, height):
+    """把滚轮增量归一化为内容向底部移动的逻辑像素"""
+    delta = event.pixelDelta().y()
+    if not delta:
+        delta = -event.angleDelta().y() / 120 * height * PAGE_WHEEL_STEP_RATIO
+    return delta
 
 
 class Sidebar(QWidget):
@@ -356,12 +388,55 @@ class Sidebar(QWidget):
 
 
 class GridPreview(QWidget):
-    def __init__(self, canvas, desk):
+    def __init__(self, canvas, desk, opacity=0., primary=True):
         super().__init__(canvas)
+        self._initializing = True
         self.desk = desk
+        self.primary = primary
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setGeometry(canvas.rect())
+        self.opacity = opacity
+        self._fade_target = 1. if opacity else 0.
         self.hide()
+        self._initializing = False
+
+    def set_opacity(self, value):
+        self.opacity = value
+        self.update()
+
+    def setVisible(self, visible):
+        if getattr(self, "_initializing", False):
+            super().setVisible(visible)
+            return
+        target = 1. if visible else 0.
+        if visible:
+            super().setVisible(True)
+        elif self.isHidden() and self._fade_target == 0.:
+            return
+        # 常驻网格视图已显示时，临时预览层只负责目标框，不重复淡入淡出整套网格
+        if not self.primary and getattr(self.desk, "grid_view_enabled", False):
+            animation = getattr(self, "_grid_opacity", None)
+            if animation is not None:
+                animation.stop()
+                animation.deleteLater()
+                del self._grid_opacity
+            self._fade_target = target
+            self.set_opacity(target)
+            if not visible:
+                super().setVisible(False)
+            return
+        animation = getattr(self, "_grid_opacity", None)
+        if self._fade_target == target and (self.opacity == target
+                or animation is not None and animation.state() == QAbstractAnimation.State.Running):
+            return
+        self._fade_target = target
+        tween(self, "_grid_opacity", self.opacity, target, GRID_FADE_DURATION,
+              self.set_opacity, None if visible else self._finish_hide,
+              easing=TILE_MOVE_EASING)
+
+    def _finish_hide(self):
+        self.opacity = 0.
+        super().setVisible(False)
 
     def box(self, x, y, w, h):
         return QRect(self.desk.grid_left + x * CELL, 36 + y * CELL, w * CELL, h * CELL)
@@ -371,26 +446,30 @@ class GridPreview(QWidget):
         self.target, self.valid = target, valid
         self.boxes = boxes or self.desk.group_boxes
         self.raise_()
-        self.show()
+        self.setVisible(True)
         self.update()
 
     def paintEvent(self, event):
+        if self.opacity <= 0.:
+            return
         desk = self.desk
         painter = QPainter(self)
+        painter.setOpacity(self.opacity)
         ink = QColor(desk.ink)
         ink.setAlpha(48)
         painter.setPen(QPen(ink, 1))
-        left = desk.grid_left
-        right = left + desk.grid_count * CELL
-        clip = event.rect()
-        for x in range(left, right + 1, CELL):
-            painter.drawLine(x, 36, x, clip.bottom())
-        for y in range(36 + max(0, (clip.top() - 36) // CELL) * CELL, clip.bottom() + 1, CELL):
-            painter.drawLine(left, y, right, y)
-        ink.setAlpha(155)
-        painter.setPen(QPen(ink, 1))
-        for box in self.boxes:
-            painter.drawRect(self.box(*box).adjusted(0, 0, -1, -1))
+        if self.primary or not getattr(desk, "grid_view_enabled", False):
+            left = desk.grid_left
+            right = left + desk.grid_count * CELL
+            clip = event.rect()
+            for x in range(left, right + 1, CELL):
+                painter.drawLine(x, 36, x, clip.bottom())
+            for y in range(36 + max(0, (clip.top() - 36) // CELL) * CELL, clip.bottom() + 1, CELL):
+                painter.drawLine(left, y, right, y)
+            ink.setAlpha(155)
+            painter.setPen(QPen(ink, 1))
+            for box in self.boxes:
+                painter.drawRect(self.box(*box).adjusted(0, 0, -1, -1))
         if self.target is not None:
             color = QColor(desk.accent if self.valid else "#d94141")
             painter.setPen(QPen(color, 1))
@@ -471,7 +550,8 @@ class GroupHeader(QLabel):
                 group["width"] = w
             if self.mode in ("height", "both"):
                 group["height"] = h
-            self.desktop.commit(board, moved_group=self.group if self.mode == "move" else None)
+            self.desktop.commit(board, moved_group=self.group if self.mode == "move" else None,
+                                resized=self.mode != "move")
 
 
 class GroupNameEdit(SettingsLineEdit):
@@ -552,7 +632,12 @@ class Tile(QWidget):
         self.tile_foreground = None
         self.custom_color = None
         self.translucent = False
-        self.opacity = "清澈"
+        self.opacity = "clear"
+        self.subject = None
+        self.wipe_from = self.wipe_to = None
+        self.wipe_progress = 1.
+        self.fade_from = self.fade_to = None
+        self.fade_progress = 1.
         self.assets_ready.connect(self._set_assets)
         self.slot = self.path = None
         self._drag_opacity = 1.0
@@ -560,6 +645,7 @@ class Tile(QWidget):
         self._press_rising = False
         self._touch_feedback = False
         self.lines = []
+        self._content_revision = 0
         self.setAccessibleName(label)
         if action:
             self.setToolTip(label)
@@ -587,6 +673,7 @@ class Tile(QWidget):
     def _set_assets(self, future):
         if future is not self._asset_future:
             return
+        self._content_revision += 1
         self.assets_pending = False
         try:
             assets = future.result() if future else None
@@ -633,11 +720,11 @@ class Tile(QWidget):
 
     def enterEvent(self, event):
         if self.action:
-            tween(self, "_hover", self.hover, 1, 80, self.set_hover)
+            tween(self, "_hover", self.hover, 1, 110, self.set_hover)
 
     def leaveEvent(self, event):
         if self.action:
-            tween(self, "_hover", self.hover, 0, 80, self.set_hover)
+            tween(self, "_hover", self.hover, 0, 110, self.set_hover)
 
     def set_hover(self, value):
         self.hover = value
@@ -688,7 +775,7 @@ class Tile(QWidget):
         self._touch_feedback = active
         if active:
             self._press_rising = True
-            tween(self, "_press", self.press, 1, 80, self.set_press,
+            tween(self, "_press", self.press, 1, 110, self.set_press,
                   self.finish_press_rise)
         elif not self.pressed and not self._press_rising:
             tween(self, "_press", self.press, 0, 180, self.set_press)
@@ -699,35 +786,40 @@ class Tile(QWidget):
             self.origin = event.position().toPoint()
             if not self._touch_feedback:
                 self._press_rising = True
-                tween(self, "_press", self.press, 1, 80, self.set_press,
+                tween(self, "_press", self.press, 1, 110, self.set_press,
                       self.finish_press_rise)
 
     def mouseMoveEvent(self, event):
         if (self.pressed and self.slot is not None and
                 (event.position().toPoint() - self.origin).manhattanLength() >= QApplication.startDragDistance()):
-            self.pressed = False
-            self._press_rising = False
-            tween(self, "_press", self.press, 0, 100, self.set_press)
-            drag = QDrag(self)
-            mime = QMimeData()
-            mime.setData("application/x-hwm-tile", b"tile")
-            drag.setMimeData(mime)
-            drag.setPixmap(self._drag_pixmap())
-            drag.setHotSpot(self.origin)
-            others = [tile for tile in self.parentWidget().findChildren(Tile)
-                      if tile is not self and tile.slot is not None]
-            try:
-                self.desktop._dragging_tile = self
-                for tile in others:
-                    tile.set_drag_dimmed(True)
-                drag.exec(Qt.DropAction.MoveAction)
-            finally:
-                self.desktop._dragging_tile = None
-                for tile in others:
-                    if isValid(tile):
-                        tile.set_drag_dimmed(False)
-                self.desktop.grid_preview.hide()
-            drag.deleteLater()
+            self._start_drag()
+
+    def _start_drag(self):
+        self.desktop._stop_touch()
+        self.desktop._scroller.stop()
+        self.pressed = False
+        self._press_rising = False
+        tween(self, "_press", self.press, 0, 130, self.set_press)
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData("application/x-hwm-tile", b"tile")
+        drag.setMimeData(mime)
+        drag.setPixmap(self._drag_pixmap())
+        drag.setHotSpot(self.origin)
+        others = [tile for tile in self.parentWidget().findChildren(Tile)
+                  if tile is not self and tile.slot is not None]
+        try:
+            self.desktop._dragging_tile = self
+            for tile in others:
+                tile.set_drag_dimmed(True)
+            drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            self.desktop._dragging_tile = None
+            for tile in others:
+                if isValid(tile):
+                    tile.set_drag_dimmed(False)
+            self.desktop.grid_preview.hide()
+        drag.deleteLater()
 
     def mouseReleaseEvent(self, event):
         if self.pressed:
@@ -744,6 +836,7 @@ class Tile(QWidget):
             super().keyPressEvent(event)
 
     def prepare_subject(self, entries, width, scale=1., compact=False, *, info=False):
+        self._content_revision += 1
         config = self.desktop.config
         self.lines.clear()
         self.subject_scale = scale
@@ -801,8 +894,139 @@ class Tile(QWidget):
     def paintEvent(self, event):
         active = self.action and (self.underMouse() or self.hasFocus())
         painter = QPainter(self)
+        cache = getattr(self.desktop, "_scroll_tiles", None)
+        if (cache is not None and not self.glyph and not active and not self.press
+                and not self.hover and self._drag_opacity == 1.
+                and self.wipe_from is None and self.wipe_to is None
+                and self.fade_from is None and self.fade_to is None):
+            # 只复用本次滑动中的静态内容，动态反馈仍按原路径绘制
+            ratio = self.devicePixelRatioF()
+            key = (self._content_revision, self.size(), ratio, self.label,
+                   self.custom_color, self.translucent, self.opacity, self.desktop.ink)
+            cached = cache.get(self)
+            if cached is not None and cached[0] == key:
+                painter.drawPixmap(0, 0, cached[1])
+                return
+            pixels = round(self.width() * ratio) * round(self.height() * ratio)
+            if pixels <= SCROLL_CACHE_PIXELS:
+                if cached is not None:
+                    self.desktop._scroll_pixels_left += cache.pop(self)[2]
+                while pixels > self.desktop._scroll_pixels_left:
+                    self.desktop._scroll_pixels_left += cache.pop(next(iter(cache)))[2]
+                pixmap = self._tile_pixmap(0., 0., False)
+                cache[self] = (key, pixmap, pixels)
+                self.desktop._scroll_pixels_left -= pixels
+                painter.drawPixmap(0, 0, pixmap)
+                return
         painter.setOpacity(self._drag_opacity)
         self._paint_tile(painter, self.press, self.hover, active)
+
+    def start_color_wipe(self, old_color, new_color):
+        if old_color == new_color:
+            return
+        self.fade_from = self.fade_to = None
+        self.wipe_from = QColor(old_color) if old_color is not None else None
+        self.wipe_to = QColor(new_color) if new_color is not None else None
+
+        def set_progress(value):
+            self.wipe_progress = value
+            self.update()
+
+        def finish():
+            self.wipe_from = self.wipe_to = None
+            self.wipe_progress = 1.
+            self.update()
+
+        tween(self, "_color_wipe", 0, 1, TILE_WIPE_DURATION, set_progress, finish,
+              easing=TILE_WIPE_EASING)
+
+    def start_opacity_fade(self, old_opacity, new_opacity):
+        if old_opacity == new_opacity:
+            return
+        self.wipe_from = self.wipe_to = None
+        self.fade_from, self.fade_to = old_opacity, new_opacity
+
+        def set_progress(value):
+            self.fade_progress = value
+            self.update()
+
+        def finish():
+            self.fade_from = self.fade_to = None
+            self.fade_progress = 1.
+            self.update()
+
+        tween(self, "_opacity_fade", 0, 1, TILE_WIPE_DURATION, set_progress, finish,
+              easing=TILE_WIPE_EASING)
+
+    def _tile_background_colors(self, custom_color, press, hover, opacity=None, translucent=None):
+        desk = self.desktop
+        opacity = self.opacity if opacity is None else opacity
+        translucent = self.translucent if translucent is None else translucent
+        background = custom_color or self.tile_background
+        fill = QColor("white" if not self.glyph and background is None else desk.ink)
+        base = 0 if self.glyph else 38 if background is None else 26
+        if not self.glyph and background is None and (not translucent or opacity != "clear"):
+            base = TILE_OPACITY[opacity] if translucent else 255
+        hover_alpha = max(base, 38)
+        fill.setAlpha(min(255, round(base + (hover_alpha - base) * hover + (58 if self.glyph else 38) * press)))
+        if background is not None:
+            background = QColor(background)
+            if translucent:
+                background.setAlpha(round(TILE_OPACITY[opacity] + (255 - TILE_OPACITY[opacity]) * 0.115 * hover))
+                fill.setAlpha(max(0, fill.alpha() - base))
+        return background, fill
+
+    def _wipe_gradient(self, first, second, progress):
+        band = max(16, min(56, self.height() * .25))
+        edge = self.height() + band / 2 - progress * (self.height() + band)
+        gradient = QLinearGradient(0, edge - band / 2, 0, edge + band / 2)
+        gradient.setColorAt(0, QColor(first) if first is not None else QColor(Qt.GlobalColor.transparent))
+        gradient.setColorAt(1, QColor(second) if second is not None else QColor(Qt.GlobalColor.transparent))
+        return gradient
+
+    def _fade_gradient(self, first, second, progress):
+        cx, cy = self.width() / 2, self.height() / 2
+        radius = math.hypot(cx, cy)
+        band = max(16, min(56, radius * .25))
+        outer = max(.5, progress * (radius + band))
+        inner = max(0, outer - band)
+        old = QColor(first) if first is not None else QColor(Qt.GlobalColor.transparent)
+        new = QColor(second) if second is not None else QColor(Qt.GlobalColor.transparent)
+        start = new if inner > 0 else self._lerp_color(old, new, max(0, (outer - .5) / band))
+        gradient = QRadialGradient(cx, cy, outer)
+        gradient.setColorAt(0, start)
+        if inner > 0:
+            gradient.setColorAt(inner / outer, new)
+        gradient.setColorAt(1, old)
+        return gradient
+
+    def _tile_ink(self, custom_color, opacity=None, translucent=None):
+        desk = self.desktop
+        opacity = self.opacity if opacity is None else opacity
+        translucent = self.translucent if translucent is None else translucent
+        background = custom_color or self.tile_background
+        if self.action and not self.path:
+            if not translucent and background is not None:
+                return QColor("black" if background.lightness() > 145 else "white")
+            return QColor(desk.ink)
+        if self.action:
+            if custom_color is not None and not translucent:
+                return QColor("black" if custom_color.lightness() > 145 else "white")
+            if self.tile_foreground is not None:
+                return QColor(self.tile_foreground)
+            return QColor(desk.ink)
+        if custom_color is not None and not translucent:
+            return QColor("black" if custom_color.lightness() > 145 else "white")
+        if not self.glyph and background is None and opacity in ("dense", "opaque"):
+            return QColor("black")
+        return QColor(desk.ink)
+
+    @staticmethod
+    def _lerp_color(first, second, progress):
+        return QColor(round(first.red() + (second.red() - first.red()) * progress),
+                      round(first.green() + (second.green() - first.green()) * progress),
+                      round(first.blue() + (second.blue() - first.blue()) * progress),
+                      round(first.alpha() + (second.alpha() - first.alpha()) * progress))
 
     def _paint_tile(self, painter, press, hover, active):
         desk = self.desktop
@@ -810,27 +1034,42 @@ class Tile(QWidget):
         if press and not self.glyph:
             painter.translate(self.width() * .025 * press, self.height() * .025 * press)
             painter.scale(1 - .05 * press, 1 - .05 * press)
+        wiping = self.wipe_from is not None or self.wipe_to is not None
+        fading = self.fade_from is not None or self.fade_to is not None
         background = self.custom_color or self.tile_background
-        fill = QColor("white" if not self.glyph and background is None else desk.ink)
-        base = 0 if self.glyph else 38 if background is None else 26
-        if not self.glyph and background is None and (not self.translucent or self.opacity != "清澈"):
-            base = TILE_OPACITY[self.opacity] if self.translucent else 255
-        hover_alpha = max(base, 38)
-        fill.setAlpha(min(255, round(base + (hover_alpha - base) * hover + (58 if self.glyph else 38) * press)))
-        if background is not None:
-            background = QColor(background)
-            if self.translucent:
-                background.setAlpha(round(TILE_OPACITY[self.opacity] + (255 - TILE_OPACITY[self.opacity]) * 0.115 * hover))
-                fill.setAlpha(max(0, fill.alpha() - base))
-            painter.fillRect(self.rect(), background)
-        painter.fillRect(self.rect(), fill)
-        if not self.glyph and background is None and self.opacity in ("密实", "不透明"):
-            painter.setPen(QColor("black"))
+        if wiping or fading:
+            if wiping:
+                old_color, new_color = self.wipe_from, self.wipe_to
+                old_opacity = new_opacity = self.opacity
+                progress = self.wipe_progress
+                gradient = self._wipe_gradient
+            else:
+                old_color = new_color = self.custom_color
+                old_opacity, new_opacity = self.fade_from, self.fade_to
+                progress = self.fade_progress
+                gradient = self._fade_gradient
+            old_translucent, new_translucent = old_opacity != "opaque", new_opacity != "opaque"
+            old_bg, old_fill = self._tile_background_colors(old_color, press, hover, old_opacity, old_translucent)
+            new_bg, new_fill = self._tile_background_colors(new_color, press, hover, new_opacity, new_translucent)
+            if old_bg is not None or new_bg is not None:
+                painter.fillRect(self.rect(), gradient(old_bg, new_bg, progress))
+            painter.fillRect(self.rect(), gradient(old_fill, new_fill, progress))
+            old_ink = self._tile_ink(old_color, old_opacity, old_translucent)
+            new_ink = self._tile_ink(new_color, new_opacity, new_translucent)
+            painter.setPen(self._lerp_color(old_ink, new_ink, progress))
+        else:
+            background, fill = self._tile_background_colors(self.custom_color, press, hover)
+            if background is not None:
+                painter.fillRect(self.rect(), background)
+            painter.fillRect(self.rect(), fill)
+            if not self.glyph and background is None and self.opacity in ("dense", "opaque"):
+                painter.setPen(QColor("black"))
         if active and (not self.glyph or self.hasFocus()):
             painter.save()
-            painter.setPen(QPen(desk.accent if self.hasFocus() else desk.ink, 1))
+            scale = self.devicePixelRatioF()
+            painter.setPen(QPen(desk.accent if self.hasFocus() else desk.ink, 0))
             painter.setOpacity(painter.opacity() * (.8 if self.hasFocus() else .48))
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            painter.drawRect(QRectF(0, 0, self.width() - 1 / scale, self.height() - 1 / scale))
             painter.restore()
         if self.glyph:
             if self in desk.buttons[1:3]:
@@ -849,7 +1088,7 @@ class Tile(QWidget):
             if desk.sidebar.progress:
                 painter.drawText(self.rect().adjusted(self.height(), 0, 0, 0), ALIGN.AlignVCenter, self.label)
         elif self.action and not self.path:
-            if not self.translucent and background is not None:
+            if not wiping and not self.translucent and background is not None:
                 painter.setPen(QColor("black" if background.lightness() > 145 else "white"))
             painter.setFont(font(28, "Segoe UI Light"))
             if self.height() < 70:
@@ -882,10 +1121,11 @@ class Tile(QWidget):
                 painter.end()
                 return
             painter.setFont(font(12))
-            if self.custom_color is not None and not self.translucent:
-                painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
-            elif self.tile_foreground is not None:
-                painter.setPen(self.tile_foreground)
+            if not wiping:
+                if self.custom_color is not None and not self.translucent:
+                    painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
+                elif self.tile_foreground is not None:
+                    painter.setPen(self.tile_foreground)
             metrics = painter.fontMetrics()
             width = self.width() - 16
             label = self.label
@@ -899,8 +1139,8 @@ class Tile(QWidget):
             painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
         elif self.lines:
             painter.scale(self.subject_scale, self.subject_scale)
-            ink = desk.ink
-            if self.custom_color is not None and not self.translucent:
+            ink = painter.pen().color() if wiping else desk.ink
+            if not wiping and self.custom_color is not None and not self.translucent:
                 ink = QColor("black" if self.custom_color.lightness() > 145 else "white")
             painter.setPen(ink)
             if self.info:
@@ -1094,6 +1334,11 @@ class Desktop(PopupHost, QWidget):
         self.icons = QFileIconProvider()
         self.expanded = self.apps = False
         self._touch_tile = None
+        self._page_swipe_delta = 0.
+        self._page_swipe_direction = 0
+        self._touch_origin = None
+        self._dragging_tile = None
+        self._last_page_switch = 0.
         self.board = None
         self.grid_view_enabled = False
         self._app_canvas = self._app_layout = None
@@ -1124,7 +1369,13 @@ class Desktop(PopupHost, QWidget):
             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background: transparent}"
         )
         self.scroll.viewport().setAutoFillBackground(False)
-        QScroller.grabGesture(self.scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        self._scroll_tiles = None
+        self._scroll_canvas = None
+        # 触点移动直接驱动滚动条，QScroller 只负责松手后的短距离滑行
+        self.scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
+        self._scroller = enable_touch_scrolling(self.scroll, grab_gesture=False)
+        self._scroller.stateChanged.connect(self._scroll_state_changed)
+        self._watch_scrollbar()
         self.fade = QGraphicsOpacityEffect(self.scroll)
         self.fade.setOpacity(1)
         self.scroll.setGraphicsEffect(self.fade)
@@ -1429,44 +1680,283 @@ class Desktop(PopupHost, QWidget):
         self.expanded = not self.expanded
         self.sidebar.slide(self.expanded)
 
+    def _watch_scrollbar(self):
+        # 鼠标拖动、滚轮和翻页键不会触发 QScroller 的状态信号
+        bar = self.scroll.verticalScrollBar()
+        self._scroll_idle = QTimer(self)
+        self._scroll_idle.setSingleShot(True)
+        self._scroll_idle.setInterval(150)
+        self._scroll_idle.timeout.connect(self._finish_bar_scroll)
+        bar.sliderPressed.connect(self._begin_bar_scroll)
+        bar.sliderReleased.connect(self._finish_bar_scroll)
+        bar.actionTriggered.connect(self._begin_bar_scroll)
+        bar.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
+        self._bar_touch = None
+        self._touch_frame = QTimer(self)
+        self._touch_frame.setSingleShot(True)
+        self._touch_frame.setTimerType(Qt.TimerType.PreciseTimer)
+        self._touch_frame.timeout.connect(self._flush_touch_position)
+
+    def _begin_touch_frames(self, bar):
+        self._touch_frame.stop()
+        self._touch_target = bar.value()
+        self._next_touch_frame = 0.
+        rate = self.screen().refreshRate() or 60.
+        self._touch_interval = 1. / rate
+
+    def _queue_touch_position(self, bar, value):
+        # 每次输入都更新目标位置，每帧只移动一次透明画布
+        self._touch_target = max(bar.minimum(), min(bar.maximum(), value))
+        delay = round((self._next_touch_frame - time.monotonic()) * 1000)
+        if delay <= 0:
+            self._flush_touch_position()
+        elif not self._touch_frame.isActive():
+            self._touch_frame.start(delay)
+
+    def _flush_touch_position(self):
+        self._touch_frame.stop()
+        self._next_touch_frame = time.monotonic() + self._touch_interval
+        bar = self.scroll.verticalScrollBar()
+        if self._bar_touch is not None:
+            bar.setSliderPosition(self._touch_target)
+        else:
+            bar.setValue(self._touch_target)
+
+    def _scrollbar_touch(self, bar, event):
+        kind = event.type()
+        points = event.points()
+        if kind == QEvent.Type.TouchBegin:
+            if len(points) != 1 or self._touch_origin is not None or bar.isSliderDown():
+                return False
+            option = QStyleOptionSlider()
+            bar.initStyleOption(option)
+            style = bar.style()
+            control = QStyle.ComplexControl.CC_ScrollBar
+            handle = style.subControlRect(control, option, QStyle.SubControl.SC_ScrollBarSlider, bar)
+            groove = style.subControlRect(control, option, QStyle.SubControl.SC_ScrollBarGroove, bar)
+            span = groove.height() - handle.height()
+            if span <= 0 or not handle.contains(points[0].position().toPoint()):
+                return False
+            self._scroller.stop()
+            self._begin_touch_frames(bar)
+            scale = (bar.maximum() - bar.minimum()) / span
+            self._bar_touch = (points[0].globalPosition().y(), bar.value(),
+                               -scale if option.upsideDown else scale)
+            bar.setSliderDown(True)
+            return True
+        if self._bar_touch is None:
+            return False
+        if kind == QEvent.Type.TouchCancel or len(points) != 1:
+            self._stop_touch()
+            return True
+        start, value, scale = self._bar_touch
+        self._queue_touch_position(bar, value + round((points[0].globalPosition().y() - start) * scale))
+        if kind == QEvent.Type.TouchEnd:
+            self._flush_touch_position()
+            self._stop_touch()
+        return True
+
+    def _begin_bar_scroll(self):
+        if self._dragging_tile is not None:
+            return
+        self._scroll_state_changed(QScroller.State.Dragging)
+        if self.scroll.verticalScrollBar().isSliderDown():
+            self._scroll_idle.stop()
+        else:
+            self._scroll_idle.start()
+
+    def _finish_bar_scroll(self):
+        if (self._touch_origin is None and not self.scroll.verticalScrollBar().isSliderDown()
+                and self._scroller.state() == QScroller.State.Inactive):
+            self._scroll_state_changed(QScroller.State.Inactive)
+
+    def _scroll_state_changed(self, state):
+        if state in (QScroller.State.Dragging, QScroller.State.Scrolling):
+            if self._scroll_tiles is None:
+                self._scroll_tiles = {}
+                self._scroll_pixels_left = SCROLL_CACHE_PIXELS
+                # Qt 移动透明画布时会重绘整个矩形，滑动期间排除右侧空白
+                canvas = self.scroll.widget()
+                if canvas is not None:
+                    width = canvas.childrenRect().right() + 1
+                    if 0 < width < canvas.width():
+                        self._scroll_canvas = (canvas, canvas.width())
+                        canvas.resize(width, canvas.height())
+        else:
+            self._scroll_tiles = None
+            if self._scroll_canvas is not None:
+                canvas, width = self._scroll_canvas
+                self._scroll_canvas = None
+                if isValid(canvas):
+                    canvas.resize(width, canvas.height())
+
+    def _stop_touch(self, *, keep_cache=False):
+        self._touch_frame.stop()
+        if self._bar_touch is not None:
+            self._bar_touch = None
+            self.scroll.verticalScrollBar().setSliderDown(False)
+        tile = self._touch_tile
+        self._touch_tile = self._touch_origin = None
+        self._page_swipe_delta = 0.
+        self._page_swipe_direction = 0
+        if not keep_cache:
+            self._scroll_state_changed(QScroller.State.Inactive)
+        if tile is not None and isValid(tile):
+            tile.touch_feedback(False)
+
+    def _viewport_touch(self, event):
+        kind = event.type()
+        points = event.points()
+        if (kind == QEvent.Type.TouchCancel or len(points) != 1
+                or self._dragging_tile is not None):
+            self._stop_touch()
+            return True
+        point = points[0].globalPosition()
+        now = event.timestamp()
+        bar = self.scroll.verticalScrollBar()
+        if kind == QEvent.Type.TouchBegin:
+            if self._bar_touch is not None:
+                return True
+            self._stop_touch()
+            moving = self._scroller.state() != QScroller.State.Inactive
+            self._scroller.stop()
+            viewport = self.scroll.viewport()
+            target = viewport.childAt(viewport.mapFromGlobal(point.toPoint()))
+            if isinstance(target, (GroupHeader, GroupNameEdit)) or self.expanded:
+                return False
+            self._touch_origin = self._touch_last = point
+            self._begin_touch_frames(bar)
+            self._touch_started = self._touch_time = now
+            self._touch_velocity = self._touch_remainder = 0.
+            self._touch_scrolling = False
+            if not moving and isinstance(target, Tile) and target.action:
+                self._touch_tile = target
+                target.touch_feedback(True)
+            return True
+        if self._touch_origin is None:
+            return True
+        tile = self._touch_tile
+        if tile is not None and not isValid(tile):
+            self._stop_touch()
+            return True
+        elapsed = now - self._touch_time
+        if not self._touch_scrolling:
+            distance = (point - self._touch_origin).manhattanLength()
+            if distance < QApplication.startDragDistance():
+                if kind == QEvent.Type.TouchEnd:
+                    self._stop_touch()
+                    if tile and tile.rect().contains(tile.mapFromGlobal(point.toPoint())):
+                        tile.action()
+                return True
+            if (tile and tile.slot is not None and kind == QEvent.Type.TouchUpdate
+                    and now - self._touch_started >= QApplication.startDragTime()):
+                tile.origin = tile.mapFromGlobal(self._touch_origin.toPoint())
+                tile._start_drag()
+                return True
+            if tile:
+                tile.touch_feedback(False)
+                self._touch_tile = None
+            self._touch_scrolling = True
+            self._scroll_state_changed(QScroller.State.Dragging)
+
+        # 使用全局坐标，画布移动不会反向影响下一次触点位移
+        delta = self._touch_last.y() - point.y()
+        if delta:
+            self._touch_last = point
+            self._touch_time = now
+            speed = delta / max(1, elapsed)
+            self._touch_velocity = (speed if elapsed > 80 or speed * self._touch_velocity <= 0
+                                    else .6 * self._touch_velocity + .4 * speed)
+            total = self._touch_remainder + delta
+            step = round(total)
+            self._touch_remainder = total - step
+            self._track_page_swipe(delta, self._touch_target)
+            if self._touch_origin is None:
+                return True
+            self._queue_touch_position(bar, self._touch_target + step)
+        if kind == QEvent.Type.TouchEnd:
+            self._flush_touch_position()
+            velocity = self._touch_velocity if now - self._touch_time < 50 else 0.
+            # 速度单位为逻辑像素/毫秒，轻划不滑行，快划也只保留短尾程
+            if abs(velocity) > .35:
+                travel = max(-42., min(42., velocity * 18))
+                target = max(bar.minimum(), min(bar.maximum(), bar.value() + travel))
+                if target != bar.value():
+                    self._scroller.scrollTo(QPointF(0, target), 160)
+            self._stop_touch(keep_cache=self._scroller.state() == QScroller.State.Scrolling)
+        return True
+
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.TouchBegin and self.apps:
-            points = event.points()
-            if points:
-                position = points[0].globalPosition().toPoint()
-                tile = QApplication.widgetAt(position)
-                if isinstance(tile, Tile) and tile.desktop is self and not tile.glyph and tile.action:
-                    self._touch_tile = tile
-                    tile.touch_feedback(True)
-        elif event.type() in (QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
-            tile = self._touch_tile
-            self._touch_tile = None
-            if tile is not None:
-                try:
-                    tile.touch_feedback(False)
-                except RuntimeError:
-                    pass
+        event_type = event.type()
+        if event_type not in DESKTOP_INPUT_EVENTS:
+            return super().eventFilter(watched, event)
+        if event_type not in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress):
+            if ((watched is self.scroll.viewport() and self._viewport_touch(event))
+                    or (watched is self.scroll.verticalScrollBar()
+                        and self._scrollbar_touch(watched, event))):
+                event.accept()
+                return True
+        if (event_type == QEvent.Type.Wheel and self._touch_origin is None
+                and self._dragging_tile is None and isinstance(watched, QWidget)
+                and watched.window() is self):
+            self._track_page_swipe(wheel_swipe_delta(event, self.scroll.height()))
         if (self.expanded and self.isVisible()
-                and event.type() == QEvent.Type.MouseButtonPress
+                and event_type == QEvent.Type.MouseButtonPress
                 and isinstance(watched, QWidget) and watched.window() is self
                 and not self.sidebar.rect().contains(
                     self.sidebar.mapFromGlobal(event.globalPosition().toPoint()))):
             self.toggle_menu()
         return super().eventFilter(watched, event)
 
+    def _track_page_swipe(self, delta, position=None):
+        """在滚动边界累计同方向越界输入，超过物理距离阈值后切换页面"""
+        if delta == 0 or self.expanded or not self.isVisible():
+            return
+        direction = 1 if delta > 0 else -1
+        bar = self.scroll.verticalScrollBar()
+        if position is None:
+            position = bar.value()
+        at_edge = (position >= bar.maximum() if direction > 0
+                   else position <= bar.minimum())
+        if not at_edge:
+            self._page_swipe_delta = 0.
+            self._page_swipe_direction = 0
+            return
+        if self._page_swipe_direction != direction:
+            self._page_swipe_direction = direction
+            self._page_swipe_delta = 0.
+        self._page_swipe_delta += abs(delta)
+        threshold = page_swipe_threshold(
+            self.screen() or QApplication.primaryScreen(), self.scroll.height())
+        if self._page_swipe_delta < threshold:
+            return
+        self._page_swipe_delta = 0.
+        self._page_swipe_direction = 0
+        if time.monotonic() - self._last_page_switch < PAGE_SWIPE_COOLDOWN:
+            return
+        scroller = QScroller.scroller(self.scroll.viewport())
+        if scroller.state() != QScroller.State.Inactive:
+            scroller.stop()
+        self.change_page(not self.apps)
+
     def change_page(self, apps):
         if self.expanded:
             self.toggle_menu()
         if apps == self.apps and (not apps or self.board):
             return
+        self._stop_touch()
+        self._scroller.stop()
         self.apps = apps
+        self._page_swipe_delta = 0.
+        self._page_swipe_direction = 0
+        self._last_page_switch = time.monotonic()
         def move_indicator(value):
             self.sidebar.selection_position = value
             for button in self.buttons[1:3]:
                 button.update()
 
         tween(self.sidebar, "_selection", self.sidebar.selection_position,
-              2 if apps else 1, 200, move_indicator, easing=QEasingCurve.Type.OutCubic)
+              2 if apps else 1, 260, move_indicator, easing=QEasingCurve.Type.OutCubic)
         if apps and self.board is None:
             try:
                 self.board = read_board(TILES_FILE)
@@ -1474,7 +1964,7 @@ class Desktop(PopupHost, QWidget):
                 self.board = None
         self.arrange()
         self.scroll.verticalScrollBar().setValue(0)
-        tween(self, "_page", 0, 1, 180, self.page_frame,
+        tween(self, "_page", 0, 1, 260, self.page_frame,
               easing=QEasingCurve.Type.OutCubic)
 
     def page_frame(self, value):
@@ -1495,13 +1985,88 @@ class Desktop(PopupHost, QWidget):
             label = "应用" if isinstance(path, str) else path.stem
             show_windows_notification(f"无法打开 {label}", "桌面")
 
-    def commit(self, board, *, moves=(), removed=None, restored=None, moved_group=None):
+    def _tile_colors(self):
+        canvas = self.scroll.widget()
+        if canvas is None:
+            return {}
+        if self.apps:
+            return {tile.slot: tile.custom_color for tile in canvas.findChildren(Tile)
+                    if tile.slot is not None}
+        return {tile.subject: tile.custom_color for tile in canvas.findChildren(Tile)
+                if tile.subject is not None}
+
+    def _animate_tile_colors(self, before):
+        if not before:
+            return
+        canvas = self.scroll.widget()
+        for tile in canvas.findChildren(Tile):
+            key = tile.slot if self.apps else tile.subject
+            if key in before and before[key] != tile.custom_color:
+                tile.start_color_wipe(before[key], tile.custom_color)
+
+    def _tile_opacities(self):
+        canvas = self.scroll.widget()
+        if canvas is None:
+            return {}
+        if self.apps:
+            return {tile.slot: tile.opacity for tile in canvas.findChildren(Tile)
+                    if tile.slot is not None}
+        return {tile.subject: tile.opacity for tile in canvas.findChildren(Tile)
+                if tile.subject is not None}
+
+    def _animate_tile_opacities(self, before):
+        if not before:
+            return
+        canvas = self.scroll.widget()
+        for tile in canvas.findChildren(Tile):
+            key = tile.slot if self.apps else tile.subject
+            if key not in before or before[key] == tile.opacity:
+                continue
+            if tile.wipe_from is not None or tile.wipe_to is not None:
+                continue
+            tile.start_opacity_fade(before[key], tile.opacity)
+
+    def _canvas_geometries(self):
+        canvas = self.scroll.widget()
+        if canvas is None:
+            return {}
+        geometries = {tile.slot: tile.geometry() for tile in canvas.findChildren(Tile)
+                      if tile.slot is not None}
+        for handle in canvas.findChildren(GroupHeader):
+            geometries[("header", handle.group, handle.mode)] = handle.geometry()
+        return geometries
+
+    def _animate_geometries(self, before):
+        canvas = self.scroll.widget()
+        if canvas is None:
+            return
+        widgets = [(tile.slot, tile) for tile in canvas.findChildren(Tile)
+                   if tile.slot is not None and tile.slot in before]
+        widgets += [(("header", handle.group, handle.mode), handle)
+                    for handle in canvas.findChildren(GroupHeader)
+                    if ("header", handle.group, handle.mode) in before]
+        for key, widget in widgets:
+            start, end = before[key], widget.geometry()
+            if start == end:
+                continue
+            tween(widget, "_resize", 0, 1, TILE_RESIZE_DURATION,
+                  lambda t, item=widget, a=start, b=end: item.setGeometry(
+                      QRect(round(a.x() + (b.x() - a.x()) * t),
+                            round(a.y() + (b.y() - a.y()) * t),
+                            round(a.width() + (b.width() - a.width()) * t),
+                            round(a.height() + (b.height() - a.height()) * t))),
+                  easing=TILE_MOVE_EASING)
+
+    def commit(self, board, *, moves=(), removed=None, restored=None, moved_group=None, resized=False):
         group_layout(board["groups"], self.grid_count)
         try:
             save_board(TILES_FILE, board)
         except OSError as error:
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
             return
+        before_colors = self._tile_colors()
+        before_opacities = self._tile_opacities()
+        before_geometries = self._canvas_geometries() if resized else {}
         origins = {}
         snapshot = None
         group_origin = None
@@ -1526,6 +2091,10 @@ class Desktop(PopupHost, QWidget):
                     dim_levels[key] = tile._drag_opacity
         self.board = board
         self.arrange()
+        self._animate_tile_colors(before_colors)
+        self._animate_tile_opacities(before_opacities)
+        if resized:
+            self._animate_geometries(before_geometries)
         canvas = self.scroll.widget()
         if group_origin is not None:
             header = self.group_headers[moved_group]
@@ -1538,9 +2107,9 @@ class Desktop(PopupHost, QWidget):
                     if belongs:
                         end = widget.pos()
                         start = end + offset
-                        tween(widget, "_group_move", 0, 1, 220,
+                        tween(widget, "_group_move", 0, 1, TILE_MOVE_DURATION,
                               lambda t, item=widget, a=start, b=end: item.move(a + (b - a) * t),
-                              easing=QEasingCurve.Type.OutCubic)
+                              easing=TILE_MOVE_EASING)
         if dragging is not None:
             for tile in canvas.findChildren(Tile):
                 if tile.slot is None:
@@ -1555,9 +2124,9 @@ class Desktop(PopupHost, QWidget):
                     start = canvas.mapFrom(self, origins[tile.slot])
                     end = tile.pos()
                     tile.raise_()
-                    tween(tile, "_move", 0, 1, 220,
+                    tween(tile, "_move", 0, 1, TILE_MOVE_DURATION,
                           lambda t, widget=tile, a=start, b=end: widget.move(a + (b - a) * t),
-                          easing=QEasingCurve.Type.OutCubic)
+                          easing=TILE_MOVE_EASING)
         if snapshot:
             pixmap, origin = snapshot
             ghost = _FadingTile(canvas, pixmap)
@@ -1602,7 +2171,7 @@ class Desktop(PopupHost, QWidget):
         board = deepcopy(self.board)
         section = board["groups"][group]
         items = section["tiles"]
-        template = section.get("add_tile") or {"size": "中"}
+        template = section.get("add_tile") or {"size": "medium"}
         style = {key: template[key] for key in ("size", "color", "opacity") if key in template}
         existing = {item["path"] if is_application(item["path"]) else Path(item["path"]) for item in items}
         added = []
@@ -2000,7 +2569,7 @@ class Desktop(PopupHost, QWidget):
         styles[subject].pop("opacity", None)
         if color is not None:
             styles[subject]["color"] = color.name()
-        if opacity != "清澈":
+        if opacity != "clear":
             styles[subject]["opacity"] = opacity
         try:
             save_board(self.subject_file, styles)
@@ -2008,7 +2577,11 @@ class Desktop(PopupHost, QWidget):
             show_windows_notification(f"无法保存磁贴样式：{error}", "桌面")
             return
         self.subject_styles = styles
+        before_colors = self._tile_colors() if not self.apps else {}
+        before_opacities = self._tile_opacities() if not self.apps else {}
         self.arrange()
+        self._animate_tile_colors(before_colors)
+        self._animate_tile_opacities(before_opacities)
 
     def _add_archive_menu(self, menu):
         submenu = AnimatedActionMenu.for_dashboard(menu, 1.0)
@@ -2090,10 +2663,11 @@ class Desktop(PopupHost, QWidget):
             sizes.setTitle("调整大小")
             menu.addMenu(sizes)
             for size, (w, h) in SIZES.items():
-                action = sizes.addAction(f"{size}  {w} × {h}")
-                action.setCheckable(True)
-                action.setChecked(size == item["size"])
+                action = sizes.addAction(f"{SIZE_LABELS[size]}  {w} × {h}")
+                if size == item["size"]:
+                    _menu_icon(action, "\uE73E")
                 actions[action] = ("size", size)
+            _space_menu_labels(sizes)
             if index != -1 and len(groups) > 1:
                 move = AnimatedActionMenu.for_dashboard(menu, 1.0)
                 move.setTitle("移动到分组")
@@ -2233,7 +2807,7 @@ class Desktop(PopupHost, QWidget):
                 self.commit(board)
 
             return self.name_dialog("重命名磁贴", rename_tile, value["name"])
-        self.commit(board)
+        self.commit(board, resized=command == "size")
 
     def dragEnterEvent(self, event):
         if not self.apps or not self.board:
@@ -2278,7 +2852,7 @@ class Desktop(PopupHost, QWidget):
             board = deepcopy(self.board)
             section = board["groups"][group]
             position = self.drop_position(point, group, QPoint())
-            item = dict(size=(section.get("add_tile") or {}).get("size", "中"))
+            item = dict(size=(section.get("add_tile") or {}).get("size", "medium"))
             section["tiles"].append(item)
             self.place_dropped_tile(section, group, item, position)
             self.preview_tile(board, group, item)
@@ -2348,12 +2922,14 @@ class Desktop(PopupHost, QWidget):
         if self.desktop_layer:
             self.desktop_layer.schedule()
         if not event.spontaneous():
-            tween(self, "_window", 0, 1, 150, self.set_desktop_opacity)
+            tween(self, "_window", 0, 1, 180, self.set_desktop_opacity)
         if self.sidebar.isWindow():
             self.place_sidebar()
             self.sidebar.show()
 
     def hideEvent(self, event):
+        self._stop_touch()
+        self._scroller.stop()
         self.wallpaper.stop()
         if self.sidebar.isWindow():
             self.sidebar.hide()
@@ -2389,7 +2965,7 @@ class Desktop(PopupHost, QWidget):
         event.ignore()
         if self.expanded:
             self.toggle_menu()
-        tween(self, "_window", self.windowOpacity(), 0, 120, self.set_desktop_opacity, self.stop)
+        tween(self, "_window", self.windowOpacity(), 0, 160, self.set_desktop_opacity, self.stop)
 
     def background_color(self):
         return QColor(23, 23, 27, 172) if self.dark else QColor(222, 222, 226, 190)
@@ -2397,7 +2973,6 @@ class Desktop(PopupHost, QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         self.wallpaper.paint(painter)
-        painter.fillRect(self.rect(), self.background_color())
         painter.end()
 
     def moveEvent(self, event):
@@ -2612,7 +3187,7 @@ class Desktop(PopupHost, QWidget):
                     color = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
                     tile.custom_color = color if color.isValid() else None
                     tile.opacity = _tile_opacity(item)
-                    tile.translucent = tile.opacity != "不透明"
+                    tile.translucent = tile.opacity != "opaque"
                     tile.setGeometry(x + dx, y + dy, w, h)
                 self.group_rects.append((QRect(x, y, group_width, group_bottom - y - 4), group))
                 GroupHeader(canvas, self, group, "width").setGeometry(
@@ -2625,8 +3200,9 @@ class Desktop(PopupHost, QWidget):
             else:
                 tile = tiles[group]
                 subject = self.sections[group][2]
+                tile.subject = subject
                 tile.custom_color, tile.opacity = self.subject_style(subject)
-                tile.translucent = tile.opacity != "不透明"
+                tile.translucent = tile.opacity != "opaque"
                 tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 tile.customContextMenuRequested.connect(
                     lambda point, key=subject, widget=tile: self.subject_menu(key, widget.mapToGlobal(point), widget)
@@ -2647,12 +3223,12 @@ class Desktop(PopupHost, QWidget):
         if apps:
             for rect, _ in self.group_rects:
                 rect.translate(0, top)
-            self.grid_view = GridPreview(canvas, self)
+            self.grid_view = GridPreview(canvas, self, 1. if self.grid_view_enabled else 0.)
             self.grid_view.target = None
             self.grid_view.boxes = self.group_boxes
             self.grid_view.lower()
             self.grid_view.setVisible(self.grid_view_enabled)
-            self.grid_preview = GridPreview(canvas, self)
+            self.grid_preview = GridPreview(canvas, self, primary=False)
         return canvas
 
 

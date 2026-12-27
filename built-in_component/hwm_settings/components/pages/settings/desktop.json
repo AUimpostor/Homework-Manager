@@ -23,13 +23,7 @@
           "key": "desktop_hide_windows",
           "control_type": "switch",
           "label": "隐藏窗口",
-          "note": "启动 Homework Manager 桌面时自动隐藏"
-        },
-        {
-          "type": "link",
-          "label": "手动添加窗口规则",
-          "mode": "select",
-          "action": {"$binding": "new_window_rule"}
+          "note": "启动 Homework Manager 桌面时自动隐藏这些窗口"
         }
       ]
     },
@@ -39,16 +33,39 @@
       "schema": {
         "draggable": false,
         "key": "id",
-        "item": {"title": "title", "subtitle": "subtitle"},
-        "icon": {"field": "enabled", "enabled": "E73E", "disabled": "E711"},
+        "item": {
+          "title": "title",
+          "subtitle": "subtitle"
+        },
+        "icon": {
+          "field": "enabled",
+          "enabled": "E73E",
+          "disabled": "E711"
+        },
         "empty_text": "暂无窗口规则",
         "add_entry": true,
-        "add_title": "导入窗口规则",
+        "add_title": "添加规则",
         "add_icon": "E710",
-        "add_callback": {"$binding": "import_window_rules"},
-        "expandable": {"actions": {"$binding": "window_actions"}}
+        "add_callback": {
+          "$binding": "import_window_rules"
+        },
+        "expandable": {
+          "actions": {
+            "$binding": "window_actions"
+          }
+        }
       },
-      "data": {"$binding": "window_records"}
+      "data": {
+        "$binding": "window_records"
+      }
+    },
+    {
+      "type": "link",
+      "label": "手动添加窗口规则",
+      "mode": "select",
+      "action": {
+        "$binding": "new_window_rule"
+      }
     },
     {
       "type": "title",
@@ -113,36 +130,36 @@
       ]
     },
     {
-          "type": "list",
-          "id": "desktop_sidebar_items",
-          "schema": {
-            "key": "id",
-            "item": {
-              "title": "title",
-              "subtitle": "subtitle"
-            },
-            "icon": {
-              "$binding": "sidebar_icon"
-            },
-            "empty_text": "暂无操作或项目",
-            "add_entry": true,
-            "add_title": "添加操作或项目",
-            "add_icon": "E710",
-            "add_callback": {
-              "$binding": "add_sidebar_item"
-            },
-            "reorder_callback": {
-              "$binding": "reorder_sidebar_items"
-            },
-            "expandable": {
-              "actions": {
-                "$binding": "sidebar_actions"
-              }
-            }
-          },
-          "data": {
-            "$binding": "sidebar_items"
+      "type": "list",
+      "id": "desktop_sidebar_items",
+      "schema": {
+        "key": "id",
+        "item": {
+          "title": "title",
+          "subtitle": "subtitle"
+        },
+        "icon": {
+          "$binding": "sidebar_icon"
+        },
+        "empty_text": "暂无操作或项目",
+        "add_entry": true,
+        "add_title": "添加操作或项目",
+        "add_icon": "E710",
+        "add_callback": {
+          "$binding": "add_sidebar_item"
+        },
+        "reorder_callback": {
+          "$binding": "reorder_sidebar_items"
+        },
+        "expandable": {
+          "actions": {
+            "$binding": "sidebar_actions"
           }
+        }
+      },
+      "data": {
+        "$binding": "sidebar_items"
+      }
     }
   ]
 }

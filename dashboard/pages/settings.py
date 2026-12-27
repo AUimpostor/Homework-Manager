@@ -617,8 +617,7 @@ class DashboardSettingsPage(DashboardPage):
             self._windows_changed()
 
         self._window_popup("导入窗口规则", [{
-            "type": "item", "label": "WindowProbe 文件", "control": browse,
-            "note": "追加文件中的规则并跳过重复项，导入后请启用所需规则及“隐藏窗口”开关并保存",
+            "type": "item", "label": "WindowProbe 文件", "control": browse
         }, {
             "type": "item", "label": "保留尺寸和窗口属性限制", "control": strict,
             "note": "关闭时仅匹配进程名、窗口类名和标题，所有符合条件的窗口都会隐藏",

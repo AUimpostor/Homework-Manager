@@ -169,7 +169,8 @@ class Wallpaper(QObject):
         self.screen = QRect(geometry.topLeft(), geometry.size() * self.scale)
         self.stop_event = threading.Event()
         self.need_static = False
-        threading.Thread(target=self._run, args=(self.stop_event, self.screen), daemon=True).start()
+        args = self.stop_event, self.screen, self.window.background_color()
+        threading.Thread(target=self._run, args=args, daemon=True).start()
 
     def stop(self):
         if self.stop_event:
@@ -194,7 +195,7 @@ class Wallpaper(QObject):
             self.image = image
             self.window.update()
 
-    def _run(self, stop, screen):
+    def _run(self, stop, screen, tint):
         ole = ct.windll.ole32
         initialized = ole.CoInitializeEx(None, 2) >= 0
         key = None
@@ -226,6 +227,9 @@ class Wallpaper(QObject):
                 changed = current != key
                 if changed:
                     static = compose(QImage(path) if path else QImage(), color, mode, screen, virtual)
+                    # 静态壁纸仅在内容变化时合成一次，滚动时直接复制可见区域
+                    with QPainter(static) as painter:
+                        painter.fillRect(static.rect(), tint)
                     key = current
                 if changed or live or self.live or misses == 2:
                     if stop.is_set():
@@ -237,11 +241,18 @@ class Wallpaper(QObject):
                 ole.CoUninitialize()
 
     def paint(self, painter):
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if self.live:
+            painter.fillRect(self.window.rect(), self.window.background_color())
             return
-        painter.fillRect(self.window.rect(), QColor("black"))
+        source = QRect()
         if not self.image.isNull():
             offset = self.window.pos() - self.screen.topLeft()
-            painter.drawImage(self.window.rect(), self.image,
-                              QRect(offset * self.scale, self.window.size() * self.scale))
+            source = QRect(offset * self.scale, self.window.size() * self.scale)
+        if source.isEmpty() or not self.image.rect().contains(source):
+            painter.fillRect(self.window.rect(), QColor("black"))
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            painter.fillRect(self.window.rect(), self.window.background_color())
+        if not source.isEmpty():
+            painter.drawImage(self.window.rect(), self.image, source)
 
