@@ -46,8 +46,9 @@ from dashboard.constants import ACCENT
 from dashboard.popup import PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.scaling import _target_screen, compute_ui_scale
-from dashboard.widgets.inputs import SettingsLineEdit
+from dashboard.widgets.inputs import SettingsLineEdit, SettingsSwitch
 from dashboard.window_effects import InputGuard
+from runtime import update_display_startup
 
 
 class PromptHost(QWidget, PopupHost):
@@ -200,6 +201,8 @@ class StartupPrompt:
 
         school = SettingsLineEdit(str(config.get("school", "")))
         class_name = SettingsLineEdit(str(config.get("class", "")))
+        auto_start = SettingsSwitch()
+        auto_start.setChecked(bool(config.get("auto_start_display", False)))
 
         def save():
             school_name = school.text().strip()
@@ -207,11 +210,14 @@ class StartupPrompt:
             if not school_name or not class_value:
                 self.window.show_message_popup("信息不完整", "学校和班级均为必填项")
                 return
-            self._save_welcome(config, school_name, class_value)
+            self._save_welcome(
+                config, school_name, class_value, auto_start.isChecked()
+            )
 
         entries = _load_dashboard_entries("popup/welcome.json", {
             "school": school,
             "class_name": class_name,
+            "auto_start": auto_start,
             "exit": lambda: self._finish("exit"),
             "save": save,
             "accent": ACCENT,
@@ -219,7 +225,7 @@ class StartupPrompt:
         title = f"欢迎使用 {APP_NAME}"
         description = "坐和放宽，好东西就要来了，我们正在为你准备一切"
         width = round(720 * self.window._scale)
-        height = round(660 * self.window._scale)
+        height = round(760 * self.window._scale)
         layer = self.window._popup_layer
         if layer is not None and layer.isVisible():
             layer.replace_current_page(
@@ -237,10 +243,11 @@ class StartupPrompt:
         QTimer.singleShot(0, school.setFocus)
         return True
 
-    def _save_welcome(self, config, school, class_name):
+    def _save_welcome(self, config, school, class_name, auto_start):
         config = dict(config)
         config["school"] = school
         config["class"] = class_name
+        config["auto_start_display"] = bool(auto_start)
         try:
             save_config(CONFIG_FILE, config)
             initialize_custom_params(APPLICATION_DIR)
@@ -248,6 +255,7 @@ class StartupPrompt:
             if not assignment_file.is_file():
                 save_assignment_data(assignment_file, default_assignment_data(config))
             register_app()
+            update_display_startup(bool(auto_start))
         except OSError as error:
             self.window.show_message_popup("保存或应用注册失败", str(error))
             return
