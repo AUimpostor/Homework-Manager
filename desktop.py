@@ -113,7 +113,7 @@ GRID_FADE_DURATION = 140
 SCROLL_CACHE_PIXELS = 8 * 1024 * 1024  # 32 MiB at 32 bpp
 DESKTOP_INPUT_EVENTS = frozenset((
     QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd,
-    QEvent.Type.TouchCancel, QEvent.Type.Wheel, QEvent.Type.MouseButtonPress,
+    QEvent.Type.TouchCancel, QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.ContextMenu,
 ))
 PAGE_SWIPE_CM = 9.0
 PAGE_SWIPE_MIN_RATIO = .10
@@ -772,8 +772,11 @@ class Tile(QWidget):
             tween(self, "_press", self.press, 0, 180, self.set_press)
 
     def touch_feedback(self, active):
+        if self._touch_feedback == active:
+            return
         self._touch_feedback = active
         if active:
+            self.pressed = False
             self._press_rising = True
             tween(self, "_press", self.press, 1, 110, self.set_press,
                   self.finish_press_rise)
@@ -781,6 +784,9 @@ class Tile(QWidget):
             tween(self, "_press", self.press, 0, 180, self.set_press)
 
     def mousePressEvent(self, event):
+        if self.desktop._touch_origin is not None:
+            event.accept()
+            return
         if self.action and event.button() == Qt.MouseButton.LeftButton:
             self.pressed = True
             self.origin = event.position().toPoint()
@@ -806,20 +812,12 @@ class Tile(QWidget):
         drag.setMimeData(mime)
         drag.setPixmap(self._drag_pixmap())
         drag.setHotSpot(self.origin)
-        others = [tile for tile in self.parentWidget().findChildren(Tile)
-                  if tile is not self and tile.slot is not None]
+        self.desktop._begin_tile_drag(self)
         try:
-            self.desktop._dragging_tile = self
-            for tile in others:
-                tile.set_drag_dimmed(True)
             drag.exec(Qt.DropAction.MoveAction)
         finally:
-            self.desktop._dragging_tile = None
-            for tile in others:
-                if isValid(tile):
-                    tile.set_drag_dimmed(False)
-            self.desktop.grid_preview.hide()
-        drag.deleteLater()
+            self.desktop._end_tile_drag()
+            drag.deleteLater()
 
     def mouseReleaseEvent(self, event):
         if self.pressed:
@@ -863,13 +861,16 @@ class Tile(QWidget):
         self.percent = config["assignment_marker_size_percent"]
         self.columns = marker_widths(config, fonts, inner, len(entries))
         y = 7 if compact else 14
+        self.row_count = 0
         for number, entry in numbered_assignments(entries):
             face = fonts[bool(entry.get("secondary"))]
             text = assignment_text(entry, config, number)
             layout = wrapped_assignment_lines(text[1], face, inner - sum(self.columns), self.right)
             self.lines.append((y + QFontMetricsF(face).ascent(), face, text, layout))
             rows, height = layout
-            y += sum(count for _, count in rows) * height + (3 if compact else 7)
+            lines = sum(count for _, count in rows)
+            self.row_count += lines
+            y += lines * height + (3 if compact else 7)
         height = y + 5 if compact else max(88, y + 8)
         self.resize(width, math.ceil(height * scale))
 
@@ -1338,6 +1339,9 @@ class Desktop(PopupHost, QWidget):
         self._page_swipe_direction = 0
         self._touch_origin = None
         self._dragging_tile = None
+        self._touch_ghost = None
+        self._touch_menu_requested = False
+        self._last_tile_touch = None
         self._last_page_switch = 0.
         self.board = None
         self.grid_view_enabled = False
@@ -1359,6 +1363,7 @@ class Desktop(PopupHost, QWidget):
         self.archive_path = None
         self.archive_time = ""
         self.scroll = QScrollArea(self)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._position_info)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet(
@@ -1791,6 +1796,11 @@ class Desktop(PopupHost, QWidget):
                     canvas.resize(width, canvas.height())
 
     def _stop_touch(self, *, keep_cache=False):
+        if self._touch_ghost is not None:
+            self._touch_ghost.hide()
+            self._touch_ghost.deleteLater()
+            self._touch_ghost = None
+            self._end_tile_drag()
         self._touch_frame.stop()
         if self._bar_touch is not None:
             self._bar_touch = None
@@ -1808,7 +1818,7 @@ class Desktop(PopupHost, QWidget):
         kind = event.type()
         points = event.points()
         if (kind == QEvent.Type.TouchCancel or len(points) != 1
-                or self._dragging_tile is not None):
+                or (self._dragging_tile is not None and self._touch_ghost is None)):
             self._stop_touch()
             return True
         point = points[0].globalPosition()
@@ -1818,6 +1828,8 @@ class Desktop(PopupHost, QWidget):
             if self._bar_touch is not None:
                 return True
             self._stop_touch()
+            self._touch_menu_requested = False
+            self._last_tile_touch = None
             moving = self._scroller.state() != QScroller.State.Inactive
             self._scroller.stop()
             viewport = self.scroll.viewport()
@@ -1839,19 +1851,35 @@ class Desktop(PopupHost, QWidget):
         if tile is not None and not isValid(tile):
             self._stop_touch()
             return True
+        if tile and tile.slot is not None and kind == QEvent.Type.TouchEnd:
+            self._last_tile_touch = (time.monotonic(), self._touch_origin.toPoint(), point.toPoint())
+        if self._touch_ghost is not None:
+            self._update_touch_drag(point, kind == QEvent.Type.TouchEnd)
+            return True
         elapsed = now - self._touch_time
         if not self._touch_scrolling:
             distance = (point - self._touch_origin).manhattanLength()
+            held = now - self._touch_started
             if distance < QApplication.startDragDistance():
                 if kind == QEvent.Type.TouchEnd:
+                    long_press = self._touch_menu_requested or held >= QApplication.styleHints().mousePressAndHoldInterval()
                     self._stop_touch()
                     if tile and tile.rect().contains(tile.mapFromGlobal(point.toPoint())):
-                        tile.action()
+                        if tile.slot is not None and long_press:
+                            self.tile_menu(self.mapFromGlobal(point.toPoint()))
+                        else:
+                            QTimer.singleShot(0, tile, tile.action)
                 return True
             if (tile and tile.slot is not None and kind == QEvent.Type.TouchUpdate
-                    and now - self._touch_started >= QApplication.startDragTime()):
+                    and (self._touch_menu_requested or held >= QApplication.startDragTime())):
                 tile.origin = tile.mapFromGlobal(self._touch_origin.toPoint())
-                tile._start_drag()
+                # Keep touch capture and logical tile dimensions outside native QDrag.
+                tile.touch_feedback(False)
+                self._begin_tile_drag(tile)
+                self._touch_ghost = _FadingTile(self, tile._drag_pixmap())
+                self._touch_ghost.resize(tile.size())
+                self._update_touch_drag(point)
+                self._touch_ghost.show()
                 return True
             if tile:
                 tile.touch_feedback(False)
@@ -1886,11 +1914,41 @@ class Desktop(PopupHost, QWidget):
             self._stop_touch(keep_cache=self._scroller.state() == QScroller.State.Scrolling)
         return True
 
+    def _tile_touch_event(self, watched, event):
+        # Windows may deliver the long-press menu before or after TouchEnd.
+        viewport = self.scroll.viewport()
+        if not isinstance(watched, QWidget) or not (watched is viewport or viewport.isAncestorOf(watched)):
+            return False
+        menu = event.type() == QEvent.Type.ContextMenu
+        if menu and event.reason() == event.Reason.Keyboard:
+            return False
+        tile = self._touch_tile
+        if tile is not None and tile.slot is not None:
+            if menu or event.button() == Qt.MouseButton.RightButton:
+                self._touch_menu_requested = True
+                return True
+            return False
+        if self._last_tile_touch is None:
+            return False
+        ended, start, end = self._last_tile_touch
+        if (time.monotonic() - ended) * 1000 > QApplication.doubleClickInterval():
+            self._last_tile_touch = None
+            return False
+        if not menu and event.source() == Qt.MouseEventSource.MouseEventNotSynthesized:
+            self._last_tile_touch = None
+            return False
+        point = event.globalPos() if menu else event.globalPosition().toPoint()
+        return any((point - pos).manhattanLength() <= QApplication.startDragDistance() for pos in (start, end))
+
     def eventFilter(self, watched, event):
         event_type = event.type()
         if event_type not in DESKTOP_INPUT_EVENTS:
             return super().eventFilter(watched, event)
-        if event_type not in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress):
+        if event_type in (QEvent.Type.ContextMenu, QEvent.Type.MouseButtonPress):
+            if self._tile_touch_event(watched, event):
+                event.accept()
+                return True
+        elif event_type != QEvent.Type.Wheel:
             if ((watched is self.scroll.viewport() and self._viewport_touch(event))
                     or (watched is self.scroll.verticalScrollBar()
                         and self._scrollbar_touch(watched, event))):
@@ -2824,6 +2882,38 @@ class Desktop(PopupHost, QWidget):
             return
         event.accept()
 
+    def _begin_tile_drag(self, source):
+        self._dragging_tile = source
+        self._dimmed_tiles = [tile for tile in source.parentWidget().findChildren(Tile)
+                              if tile is not source and tile.slot is not None]
+        for tile in self._dimmed_tiles:
+            tile.set_drag_dimmed(True)
+
+    def _end_tile_drag(self):
+        self._dragging_tile = None
+        for tile in self._dimmed_tiles:
+            if isValid(tile):
+                tile.set_drag_dimmed(False)
+        self._dimmed_tiles.clear()
+        self.grid_preview.hide()
+
+    def _update_touch_drag(self, global_point, finished=False):
+        point = self.mapFromGlobal(global_point.toPoint())
+        source = self._dragging_tile
+        self._touch_ghost.move(point - source.origin)
+        inside = self.rect().contains(point) and self.apps and self.board
+        if finished:
+            try:
+                if inside:
+                    self._tile_drop(source, point)
+            finally:
+                self._stop_touch()
+        elif inside:
+            self._scroll_drag_edge(point.y())
+            self._tile_drop(source, point, preview=True)
+        else:
+            self.grid_preview.hide()
+
     def _tile_drop(self, source, point, preview=False):
         group, index = self.slot_at(point)
         if source.slot[0] != group and source.slot[1] == -1:
@@ -2835,11 +2925,13 @@ class Desktop(PopupHost, QWidget):
         return self.move_tile(source.slot, (group, index),
                               self.drop_position(point, group, source.origin), preview=preview)
 
-    def dragMoveEvent(self, event):
+    def _scroll_drag_edge(self, y):
         bar = self.scroll.verticalScrollBar()
-        y = event.position().y()
         if y < 32 or y > self.height() - 32:
             bar.setValue(bar.value() + (-18 if y < 32 else 18))
+
+    def dragMoveEvent(self, event):
+        self._scroll_drag_edge(event.position().y())
         self.dragEnterEvent(event)
         if not event.isAccepted() or not self.apps or not self.board:
             return
@@ -2884,6 +2976,9 @@ class Desktop(PopupHost, QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
+            if self._touch_ghost is not None:
+                self._stop_touch()
+                return
             if self.apps and not self.grid_preview.isHidden():
                 for handle in self.scroll.widget().findChildren(GroupHeader):
                     if handle.preview is not None:
@@ -3002,86 +3097,98 @@ class Desktop(PopupHost, QWidget):
             button.setGeometry(0, y, width, side)
             button.update()
 
-    def _fit_subjects(self, tiles, available, columns, width, gap):
-        # Measure with the same wrapped lines that the tiles will paint.
-        def layout(count, tile_width, spacing, scale=1., compact=False, *, force=False):
+    def _fit_subjects(self, tiles, sections, available):
+        screen = self.screen()
+        pixels = screen.geometry().height()
+        physical = screen.physicalSize()
+        mm = physical.height()
+        # Estimate viewing distance from the diagonal, keeping a desk-distance floor.
+        # Qt geometry already accounts for display scaling.
+        if 100 <= mm <= 3000 and 100 <= physical.width() <= 6000 and pixels > 0:
+            diagonal = math.hypot(mm, physical.width())
+            # Large shared displays are typically viewed from farther away.
+            distance = max(550, 1.1 * diagonal + .4 * max(0, diagonal - 700))
+            size = distance * .0125 * pixels / mm
+        else:
+            size = pixels / 36
+        anchor = max(26, min(64, round(size)))
+        scale = anchor / 22
+        preferred_width = round(18 * anchor * max(1., math.sqrt(available / (80 * anchor))))
+        limit = max(1, self.height() - 44)
+        indices = range(len(tiles))
+
+        def pack(order):
+            heights = [0] * count
+            positions = [None] * len(tiles)
+            for i in order:
+                column = heights.index(min(heights))
+                positions[i] = column, heights[column]
+                heights[column] += sizes[i] + gutter
+            return max(heights) - gutter, positions
+
+        def measure(i):
+            title, entries, _ = sections[i]
+            tile = tiles[i]
+            tile.prepare_subject(entries, width, levels[grades[i]] / 22, compact)
+            sizes[i] = tile.height() + (header if title else 0)
+            rows[i] = tile.row_count
+
+        levels = [anchor, round(anchor * .92), max(22, round(anchor * .85))]
+        best_score = None
+        for compact in (False, True):
             header = math.ceil((26 if compact else 36) * scale)
             gutter = math.ceil((8 if compact else 20) * scale)
-            sizes = []
-            remaining = count * (limit + gutter)
-            for tile, (title, entries, subject) in zip(tiles, self.sections):
-                tile.prepare_subject(entries, tile_width, scale, compact, info=subject == INFO_TILE)
-                sizes.append(tile.height() + (header if title else 0))
-                remaining -= sizes[-1] + gutter
-                if not force and (sizes[-1] > limit or remaining < 0):
-                    return None
+            gap = round((16 if compact else 32) * scale)
+            minimum = (220 if compact else 280) * scale
+            maximum = min(len(tiles), max(1, int((available + gap) / (minimum + gap))))
+            for count in range(1, maximum + 1):
+                width = min(2 * preferred_width, (available + gap) // count - gap)
+                grades = [0] * len(tiles)
+                rows = [0] * len(tiles)
+                sizes = [0] * len(tiles)
+                for i in indices:
+                    measure(i)
+                while True:
+                    height, positions = pack(indices)
+                    if height > limit and count > 1:
+                        balanced = pack(sorted(indices, key=sizes.__getitem__, reverse=True))
+                        if balanced[0] < height:
+                            height, positions = balanced
+                    # Prefer fewer wraps, then spread short subjects across the screen.
+                    score = (max(0, height - limit), compact, sum(grades), sum(rows),
+                             abs(width - preferred_width), -count)
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best = height, positions, header, width, gap, count, grades.copy(), compact
+                    if height <= limit or (best_score[0] == 0 and sum(grades) >= best_score[2]):
+                        break
+                    # Only reduce a long tile on the critical column, one step at a time.
+                    tallest = max(indices, key=lambda i: positions[i][1] + sizes[i])
+                    candidates = [i for i in indices if positions[i][0] == positions[tallest][0]
+                                  and rows[i] >= 5 and grades[i] + 1 < len(levels)]
+                    if not candidates:
+                        break
+                    index = max(candidates, key=lambda i: (sizes[i], -grades[i]))
+                    grades[index] += 1
+                    measure(index)
+            if best_score[0] == 0:
+                break
 
-            has_info = self.sections[0][2] == INFO_TILE
-            corner = self.config["desktop_info_position"]
+        height, positions, header, width, gap, count, grades, compact = best
+        for i, tile in enumerate(tiles):
+            tile.prepare_subject(sections[i][1], width, levels[grades[i]] / 22, compact)
+        return height, positions, header, scale, count, width, gap
 
-            def pack(order):
-                heights = [0] * count
-                positions = [None] * len(tiles)
-                if has_info:
-                    # Reserve the corner before packing, even during height-based reordering.
-                    target = count - 1 if corner.endswith("right") else 0
-                    positions[0] = (target, 0)
-                    heights[target] = sizes[0] + gutter
-                for index in order:
-                    column = heights.index(min(heights))
-                    positions[index] = (column, heights[column])
-                    heights[column] += sizes[index] + gutter
-                height = max(heights) - gutter
-                if has_info and corner.startswith("bottom"):
-                    for index, (column, y) in enumerate(positions):
-                        if index and column == target:
-                            positions[index] = (column, y - sizes[0] - gutter)
-                    positions[0] = (target, height - sizes[0])
-                return height, positions
-
-            indices = range(int(has_info), len(tiles))
-            height, positions = pack(indices)
-            if height > limit and count > 1:
-                balanced = pack(sorted(indices, key=sizes.__getitem__, reverse=True))
-                if balanced[0] < height:
-                    height, positions = balanced
-            if height <= limit or force:
-                return height, positions, header, scale, count, tile_width, spacing
-            return None
-
-        limit = max(1, self.height() - 44)
-        original = layout(columns, width, gap)
-        if original:
-            return original
-
-        # Keep the largest scale that fits, reflowing long lines as the font shrinks.
-        def try_scale(scale):
-            spacing = math.ceil(16 * scale)
-            maximum = min(len(tiles), max(1, int((available + spacing) / (180 * scale + spacing))))
-            for count in sorted(range(1, maximum + 1), key=lambda n: abs(n - columns)):
-                tile_width = (available + spacing) // count - spacing
-                result = layout(count, tile_width, spacing, scale, True)
-                if result:
-                    return result
-            return None
-
-        result = try_scale(1.)
-        if result:
-            return result
-        low, high = 0., 1.
-        # Below one pixel per row the physical display is the limiting factor.
-        while high - low > 1 / 64 or (not low and high > 1 / 4096):
-            scale = (low + high) / 2
-            candidate = try_scale(scale)
-            if candidate:
-                low = scale
-                result = candidate
-            else:
-                high = scale
-        # A failed trial also changes the prepared lines, so rebuild the winning layout.
-        if result:
-            return layout(*result[4:], low, True)
-        return layout(1, available, 0, high, True, force=True)
+    def _position_info(self):
+        canvas = self.scroll.widget()
+        if self.apps or canvas is None:
+            return
+        tile = canvas.findChild(Tile, "desktopInfoTile")
+        if tile is None:
+            return
+        corner = self.config["desktop_info_position"]
+        y = self.height() - tile.height() - 12 if corner.startswith("bottom") else 12
+        tile.move(tile.x(), self.scroll.verticalScrollBar().value() + max(0, y))
 
     def arrange(self):
         self.place_sidebar()
@@ -3102,27 +3209,28 @@ class Desktop(PopupHost, QWidget):
         self.scroll.setWidget(canvas)
         canvas.setAutoFillBackground(False)
         bar.setValue(position)
+        self._position_info()
 
     def _build_canvas(self, left, apps):
         width = max(160, self.width() - left - 14)
         available = max(120, self.width() - 2 * (left + min(32, width // 16)))
-        gap = min(70, available // 16)
-        columns = max(1, (available + gap) // (380 + gap))
-        group_width = min(412, (available - (columns - 1) * gap) // columns)
         if apps:
-            legacy_width = group_width
-            columns = 1
+            gap = min(70, available // 16)
+            columns = max(1, (available + gap) // (380 + gap))
+            legacy_width = min(412, (available - (columns - 1) * gap) // columns)
             self.grid_count = grid_columns(available)
             group_width = self.grid_count * CELL
             self.group_boxes = group_layout(self.board["groups"], self.grid_count, legacy_width) if self.board else []
-        margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
+            margin = (self.width() - group_width) // 2 - left
         canvas = QWidget(self)
         canvas.hide()
         if apps:
             self.group_rects = []
             self.group_headers = {}
         height = 0 if apps else 48
-        groups = [(title, items) for title, items, _ in self.sections]
+        has_info = bool(not apps and self.sections and self.sections[0][2] == INFO_TILE)
+        sections = self.sections[int(has_info):]
+        groups = [(title, items) for title, items, _ in sections]
         if apps:
             self.grid_left = margin
             groups = [(g["name"], group_tiles(g)) for g in self.board["groups"]] if self.board else []
@@ -3134,12 +3242,9 @@ class Desktop(PopupHost, QWidget):
                 lambda point: self.assignment_menu(canvas.mapToGlobal(point))
             )
             if groups:
-                tiles = [Tile(canvas, self, "信息磁贴" if key == INFO_TILE else title)
-                         for title, _, key in self.sections]
-                if self.sections[0][2] == INFO_TILE:
-                    tiles[0].setObjectName("desktopInfoTile")
+                tiles = [Tile(canvas, self, title) for title, _, _ in sections]
                 height, positions, header_height, scale, columns, group_width, gap = self._fit_subjects(
-                    tiles, available, columns, group_width, gap
+                    tiles, sections, available
                 )
                 margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
         if not groups:
@@ -3164,7 +3269,7 @@ class Desktop(PopupHost, QWidget):
                 if apps:
                     self.group_headers[group] = header
                 header.setTextFormat(Qt.TextFormat.PlainText)
-                header.setFont(font(16 if apps else max(1, round(16 * scale))))
+                header.setFont(font(16 if apps else max(20, round(16 * scale))))
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
                 header.setToolTip(f"{title}  拖动移动分组，单击重命名" if apps else title)
                 header.setStyleSheet(f"color: {self.ink.name()}")
@@ -3199,27 +3304,34 @@ class Desktop(PopupHost, QWidget):
                 height = max(group_bottom, height)
             else:
                 tile = tiles[group]
-                subject = self.sections[group][2]
-                tile.subject = subject
-                tile.custom_color, tile.opacity = self.subject_style(subject)
-                tile.translucent = tile.opacity != "opaque"
-                tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-                tile.customContextMenuRequested.connect(
-                    lambda point, key=subject, widget=tile: self.subject_menu(key, widget.mapToGlobal(point), widget)
-                )
+                self._style_subject(tile, sections[group][2])
                 tile.move(x, y)
         top = max(36, (self.height() - height) // 2 - (self.height() // 21 if groups else 0))
         if apps and groups:
             top = 36
+        bottom = 220 if apps else 8
+        if has_info:
+            bounds = canvas.childrenRect()
+            badge = Tile(canvas, self, "信息磁贴")
+            badge.setObjectName("desktopInfoTile")
+            self._style_subject(badge, INFO_TILE)
+            entries = self.sections[0][1]
+            natural = max(QFontMetricsF(font(size)).horizontalAdvance(text) for text, size, _ in entries)
+            badge_width = min(available, 320, math.ceil(natural) + 22)
+            badge.prepare_subject(entries, badge_width, compact=True, info=True)
+            # Leave enough scroll travel to uncover the first or last row under the badge.
+            corner = self.config["desktop_info_position"]
+            clearance = badge.height() + 20
+            badge.move(width - badge_width - 12 if corner.endswith("right") else 12, 0)
+            if bounds.right() >= badge.x() - 8 and bounds.left() <= badge.x() + badge_width + 8:
+                if corner.startswith("bottom"):
+                    bottom = clearance
+                    top = max(8, min(top, self.height() - height - bottom))
+                else:
+                    top = max(top, clearance)
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
-        if not apps and len(self.sections) == 1 and self.sections[0][2] == INFO_TILE:
-            label = QLabel("当前没有作业", canvas)
-            label.setFont(font(14))
-            label.setStyleSheet(f"color: {self.ink.name()}")
-            label.setGeometry(16, 8, max(1, width - 32), 24)
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        canvas.resize(width, max(self.height(), height + top + (220 if apps else 8)))
+        canvas.resize(width, max(self.height(), height + top + bottom))
         if apps:
             for rect, _ in self.group_rects:
                 rect.translate(0, top)
@@ -3230,6 +3342,15 @@ class Desktop(PopupHost, QWidget):
             self.grid_view.setVisible(self.grid_view_enabled)
             self.grid_preview = GridPreview(canvas, self, primary=False)
         return canvas
+
+    def _style_subject(self, tile, subject):
+        tile.subject = subject
+        tile.custom_color, tile.opacity = self.subject_style(subject)
+        tile.translucent = tile.opacity != "opaque"
+        tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        tile.customContextMenuRequested.connect(
+            lambda point: self.subject_menu(subject, tile.mapToGlobal(point), tile)
+        )
 
 
 def _load_desktop_config(startup=None):

@@ -85,27 +85,48 @@ def embed_builtin_components(module_directory: Path) -> None:
         output.write("}\n")
 
 
+def find_tk_library(name: str, version: str, script: str) -> Path:
+    """查找独立 ZIP、DLL 内嵌 ZIP 或已展开的脚本目录"""
+    for root in dict.fromkeys((Path(sys.prefix), Path(sys.base_prefix))):
+        directory = root / "tcl" / f"{name}{version}"
+        if (directory / script).is_file():
+            return directory
+        archives = sorted((root / "tcl").glob(f"lib{name}*.zip"))
+        # Python 3.15 can embed both libraries in Tcl/Tk DLLs with a ZIP trailer.
+        archives.extend(sorted((root / "DLLs").glob("tcl*.dll")))
+        for path in archives:
+            if zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as archive:
+                    if f"{name}_library/{script}" in archive.namelist():
+                        return path
+    fail(f"Cannot locate {name} {version} resource {script} for {sys.executable}")
+
+
 def prepare_tk_runtime(build_dir: Path) -> Path:
-    """准备 Tcl/Tk 运行时资源。"""
+    """准备 Tcl/Tk 运行时资源"""
+    try:
+        import _tkinter
+    except ImportError as exc:
+        fail(f"Cannot load _tkinter for {sys.executable}: {exc}")
+    libraries = {
+        "tcl": find_tk_library("tcl", _tkinter.TCL_VERSION, "init.tcl"),
+        "tk": find_tk_library("tk", _tkinter.TK_VERSION, "tk.tcl"),
+    }
     tk_runtime_dir = build_dir / "tk-runtime"
-    tcl_root = Path(sys.prefix) / "tcl"
-    tcl_zips = sorted(tcl_root.glob("libtcl*.zip"))
-    tk_zips = sorted(tcl_root.glob("libtk*.zip"))
-    if not tcl_zips or not tk_zips:
-        fail("Python Tcl/Tk zip resources were not found. Install Python with tkinter.")
 
     print("Preparing Tcl/Tk runtime resources...")
     shutil.rmtree(tk_runtime_dir, ignore_errors=True)
-    for name in ("tcl-temp", "tk-temp", "_tcl_data", "_tk_data"):
-        (tk_runtime_dir / name).mkdir(parents=True, exist_ok=True)
-
-    with zipfile.ZipFile(tcl_zips[0]) as archive:
-        archive.extractall(tk_runtime_dir / "tcl-temp")
-    with zipfile.ZipFile(tk_zips[0]) as archive:
-        archive.extractall(tk_runtime_dir / "tk-temp")
-
-    shutil.copytree(tk_runtime_dir / "tcl-temp" / "tcl_library", tk_runtime_dir / "_tcl_data", dirs_exist_ok=True)
-    shutil.copytree(tk_runtime_dir / "tk-temp" / "tk_library", tk_runtime_dir / "_tk_data", dirs_exist_ok=True)
+    tk_runtime_dir.mkdir(parents=True)
+    for name, source in libraries.items():
+        print(f"  {name}: {source}")
+        destination = tk_runtime_dir / f"_{name}_data"
+        if source.is_dir():
+            shutil.copytree(source, destination)
+            continue
+        with zipfile.ZipFile(source) as archive:
+            with tempfile.TemporaryDirectory(dir=build_dir) as temp:
+                archive.extractall(temp)
+                shutil.move(Path(temp) / f"{name}_library", destination)
     return tk_runtime_dir
 
 
