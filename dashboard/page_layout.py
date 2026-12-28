@@ -187,7 +187,7 @@ def standard_dashboard_menu_style(scale, *, custom_arrow=False):
         QMenu#settingsCancelMenu {{
             background: #f2f2f2;
             color: #242328;
-            border: 1px solid #7a7a7a;
+            border: 1px solid transparent;
             padding: {max(2, round(3 * scale))}px 0px;
         }}
         QMenu#settingsCancelMenu::item {{
@@ -196,6 +196,11 @@ def standard_dashboard_menu_style(scale, *, custom_arrow=False):
         }}
         QMenu#settingsCancelMenu::icon {{
             left: {max(14, round(20 * scale))}px;
+        }}
+        QMenu#settingsCancelMenu::separator {{
+            height: 1px;
+            background: transparent;
+            margin: {max(3, round(4 * scale))}px {max(9, round(12 * scale))}px;
         }}
         QMenu#settingsCancelMenu::item:selected {{
             background: #d8d8d8;

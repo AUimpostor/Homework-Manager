@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import math
+
 from PySide6.QtCore import (
     Property,
     QCoreApplication,
@@ -138,6 +140,7 @@ class AnimatedActionMenu(MarkdownMenu):
     @classmethod
     def for_dashboard(cls, parent, scale):
         menu = cls(parent)
+        menu._menu_scale = scale
         menu.setObjectName("settingsCancelMenu")
         font = QFont(parent.font())
         font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
@@ -156,6 +159,24 @@ class AnimatedActionMenu(MarkdownMenu):
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
+        ratio = self.devicePixelRatioF()
+        pixel = 1.0 / ratio
+        width = math.floor(self.width() * ratio + 0.5) / ratio
+        height = math.floor(self.height() * ratio + 0.5) / ratio
+        border = QColor(theme_color("#7a7a7a"))
+        painter.fillRect(QRectF(0, 0, width, pixel), border)
+        painter.fillRect(QRectF(0, height - pixel, width, pixel), border)
+        painter.fillRect(QRectF(0, 0, pixel, height), border)
+        painter.fillRect(QRectF(width - pixel, 0, pixel, height), border)
+        separator = QColor(theme_color("#909090"))
+        margin = max(9, round(12 * getattr(self, "_menu_scale", 1.0)))
+        for action in self.actions():
+            if action.isSeparator() and action.isVisible():
+                rect = self.actionGeometry(action)
+                y = round(rect.center().y() * ratio) / ratio
+                x1 = round(margin * ratio) / ratio
+                x2 = round((self.width() - margin) * ratio) / ratio
+                painter.fillRect(QRectF(x1, y, x2 - x1, pixel), separator)
         arrow_font = QFont("Segoe MDL2 Assets")
         arrow_font.setPixelSize(max(9, round(self.font().pixelSize() * 0.85)))
         painter.setFont(arrow_font)

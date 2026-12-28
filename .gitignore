@@ -17,6 +17,7 @@ temp*/
 
 # Agents
 .workbuddy/
+.workbuddy-ai/
 AGENTS.md
 
 # Other files
