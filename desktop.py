@@ -586,10 +586,35 @@ class _FadingTile(QWidget):
 
 
 class _TileHighlight(QWidget):
-    def __init__(self, tile):
-        super().__init__(tile)
+    def __init__(self, tile, *, editing=False):
+        super().__init__(tile.parentWidget() if editing else tile)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.level = 0.
+        self.tile = tile
+        self.level = 1. if editing else 0.
+        self.buttons = {}
+        if editing:
+            # 扩展到磁贴外侧，绘制和触摸命中共用同一组圆形区域
+            radius = 20
+            box = tile.geometry()
+            bounds = self.parentWidget().rect().adjusted(radius, radius, -radius, -radius)
+            x = min(box.right(), bounds.right())
+            self.setGeometry(box.adjusted(-radius, -radius, radius, radius))
+
+            def button(y):
+                rect = QRect(0, 0, radius * 2, radius * 2)
+                rect.moveCenter(self.mapFromParent(QPoint(x, y)))
+                return rect
+
+            if tile.slot[1] != -1:
+                self.buttons["remove"] = button(max(bounds.top(), box.top()))
+            self.buttons["more"] = button(min(bounds.bottom(), box.bottom()))
+
+    def button_at(self, global_point):
+        point = self.mapFromGlobal(global_point)
+        for name, rect in self.buttons.items():
+            delta = point - rect.center()
+            if QPoint.dotProduct(delta, delta) <= (rect.width() // 2) ** 2:
+                return name
 
     def set_level(self, level):
         self.level = level
@@ -597,15 +622,25 @@ class _TileHighlight(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.save()
+        if self.buttons:
+            painter.translate(self.mapFromParent(self.tile.pos()))
         self.paint_highlight(painter)
+        painter.restore()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(0, 0, 0, 48), 1))
+        painter.setBrush(QColor("white"))
+        for name, rect in self.buttons.items():
+            painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
+            paint_icon(painter, rect, "\uE77A" if name == "remove" else "\uE712", QColor("#25252a"), 18)
         painter.end()
 
     def paint_highlight(self, painter):
-        painter.fillRect(self.rect(), QColor(255, 255, 255, round(45 * self.level)))
+        rect = self.tile.rect()
+        painter.fillRect(rect, QColor(255, 255, 255, round(45 * self.level)))
         width = round(3 * self.level)
         if width:
-            color = self.parentWidget().desktop.accent
-            rect = self.rect()
+            color = self.tile.desktop.accent
             painter.fillRect(0, 0, rect.width(), width, color)
             painter.fillRect(0, rect.height() - width, rect.width(), width, color)
             painter.fillRect(0, 0, width, rect.height(), color)
@@ -1340,7 +1375,12 @@ class Desktop(PopupHost, QWidget):
         self._touch_origin = None
         self._dragging_tile = None
         self._touch_ghost = None
-        self._touch_menu_requested = False
+        self._touch_edit = None
+        self._touch_button = None
+        self._touch_hold = QTimer(self)
+        self._touch_hold.setSingleShot(True)
+        self._touch_hold.setTimerType(Qt.TimerType.PreciseTimer)
+        self._touch_hold.timeout.connect(self._edit_touch_tile)
         self._last_tile_touch = None
         self._last_page_switch = 0.
         self.board = None
@@ -1795,12 +1835,33 @@ class Desktop(PopupHost, QWidget):
                 if isValid(canvas):
                     canvas.resize(width, canvas.height())
 
+    def _edit_touch_tile(self):
+        tile = self._touch_tile
+        if (self._touch_edit is None and tile is not None and isValid(tile)
+                and tile.slot is not None and tile.parentWidget() is self.scroll.widget()):
+            tile.touch_feedback(False)
+            self._touch_edit = _TileHighlight(tile, editing=True)
+            self._touch_edit.show()
+            self._touch_edit.raise_()
+
+    def _finish_touch_edit(self):
+        edit = self._touch_edit
+        self._touch_edit = None
+        if edit is not None and isValid(edit):
+            edit.hide()
+            edit.deleteLater()
+
     def _stop_touch(self, *, keep_cache=False):
+        self._touch_hold.stop()
+        self._touch_button = None
         if self._touch_ghost is not None:
             self._touch_ghost.hide()
             self._touch_ghost.deleteLater()
             self._touch_ghost = None
             self._end_tile_drag()
+            if self._touch_edit is not None:
+                self._touch_edit.show()
+                self._touch_edit.raise_()
         self._touch_frame.stop()
         if self._bar_touch is not None:
             self._bar_touch = None
@@ -1828,22 +1889,33 @@ class Desktop(PopupHost, QWidget):
             if self._bar_touch is not None:
                 return True
             self._stop_touch()
-            self._touch_menu_requested = False
             self._last_tile_touch = None
             moving = self._scroller.state() != QScroller.State.Inactive
             self._scroller.stop()
             viewport = self.scroll.viewport()
             target = viewport.childAt(viewport.mapFromGlobal(point.toPoint()))
-            if isinstance(target, (GroupHeader, GroupNameEdit)) or self.expanded:
+            # 首次点到其他磁贴只取消编辑，仍允许从该位置开始滚动
+            editing = self._touch_edit is not None
+            if editing:
+                self._touch_button = self._touch_edit.button_at(point.toPoint())
+                if self._touch_button:
+                    target = self._touch_edit.tile
+                elif target is not self._touch_edit.tile:
+                    self._finish_touch_edit()
+                    target = None
+            elif isinstance(target, (GroupHeader, GroupNameEdit)) or self.expanded:
                 return False
             self._touch_origin = self._touch_last = point
             self._begin_touch_frames(bar)
             self._touch_started = self._touch_time = now
             self._touch_velocity = self._touch_remainder = 0.
             self._touch_scrolling = False
-            if not moving and isinstance(target, Tile) and target.action:
+            if (not moving or self._touch_button) and isinstance(target, Tile) and target.action:
                 self._touch_tile = target
-                target.touch_feedback(True)
+                if not editing:
+                    target.touch_feedback(True)
+                    if target.slot is not None:
+                        self._touch_hold.start(QApplication.styleHints().mousePressAndHoldInterval())
             return True
         if self._touch_origin is None:
             return True
@@ -1853,6 +1925,23 @@ class Desktop(PopupHost, QWidget):
             return True
         if tile and tile.slot is not None and kind == QEvent.Type.TouchEnd:
             self._last_tile_touch = (time.monotonic(), self._touch_origin.toPoint(), point.toPoint())
+        if self._touch_button:
+            if kind == QEvent.Type.TouchEnd:
+                edit, button = self._touch_edit, self._touch_button
+                self._stop_touch()
+                if edit and edit.button_at(point.toPoint()) == button:
+                    if button == "remove":
+                        self._unpin_tile(tile.slot)
+                    else:
+                        # 先让 Qt 完成 TouchEnd 分发，再进入菜单的嵌套事件循环
+                        anchor = self.mapFromGlobal(point.toPoint())
+
+                        def open_more():
+                            if self._touch_edit is edit and self._touch_origin is None:
+                                self.tile_menu(anchor, touch_tile=edit.tile)
+
+                        QTimer.singleShot(0, edit, open_more)
+            return True
         if self._touch_ghost is not None:
             self._update_touch_drag(point, kind == QEvent.Type.TouchEnd)
             return True
@@ -1860,18 +1949,18 @@ class Desktop(PopupHost, QWidget):
         if not self._touch_scrolling:
             distance = (point - self._touch_origin).manhattanLength()
             held = now - self._touch_started
+            if held >= QApplication.styleHints().mousePressAndHoldInterval():
+                self._edit_touch_tile()
             if distance < QApplication.startDragDistance():
                 if kind == QEvent.Type.TouchEnd:
-                    long_press = self._touch_menu_requested or held >= QApplication.styleHints().mousePressAndHoldInterval()
                     self._stop_touch()
-                    if tile and tile.rect().contains(tile.mapFromGlobal(point.toPoint())):
-                        if tile.slot is not None and long_press:
-                            self.tile_menu(self.mapFromGlobal(point.toPoint()))
-                        else:
-                            QTimer.singleShot(0, tile, tile.action)
+                    if (tile and self._touch_edit is None
+                            and tile.rect().contains(tile.mapFromGlobal(point.toPoint()))):
+                        QTimer.singleShot(0, tile, tile.action)
                 return True
-            if (tile and tile.slot is not None and kind == QEvent.Type.TouchUpdate
-                    and (self._touch_menu_requested or held >= QApplication.startDragTime())):
+            self._touch_hold.stop()
+            if tile and self._touch_edit is not None and kind == QEvent.Type.TouchUpdate:
+                self._touch_edit.hide()
                 tile.origin = tile.mapFromGlobal(self._touch_origin.toPoint())
                 # Keep touch capture and logical tile dimensions outside native QDrag.
                 tile.touch_feedback(False)
@@ -1925,9 +2014,9 @@ class Desktop(PopupHost, QWidget):
         tile = self._touch_tile
         if tile is not None and tile.slot is not None:
             if menu or event.button() == Qt.MouseButton.RightButton:
-                self._touch_menu_requested = True
+                self._edit_touch_tile()
                 return True
-            return False
+            return event.source() != Qt.MouseEventSource.MouseEventNotSynthesized
         if self._last_tile_touch is None:
             return False
         ended, start, end = self._last_tile_touch
@@ -1948,7 +2037,15 @@ class Desktop(PopupHost, QWidget):
             if self._tile_touch_event(watched, event):
                 event.accept()
                 return True
+            if (self._touch_edit is not None and isinstance(watched, QWidget)
+                    and watched.window() in (self, self.sidebar)):
+                self._finish_touch_edit()
         elif event_type != QEvent.Type.Wheel:
+            if (event_type == QEvent.Type.TouchBegin and self._touch_edit is not None
+                    and isinstance(watched, QWidget) and watched.window() in (self, self.sidebar)
+                    and watched is not self.scroll.viewport()
+                    and not self.scroll.viewport().isAncestorOf(watched)):
+                self._finish_touch_edit()
             if ((watched is self.scroll.viewport() and self._viewport_touch(event))
                     or (watched is self.scroll.verticalScrollBar()
                         and self._scrollbar_touch(watched, event))):
@@ -2003,6 +2100,7 @@ class Desktop(PopupHost, QWidget):
         if apps == self.apps and (not apps or self.board):
             return
         self._stop_touch()
+        self._finish_touch_edit()
         self._scroller.stop()
         self.apps = apps
         self._page_swipe_delta = 0.
@@ -2122,6 +2220,7 @@ class Desktop(PopupHost, QWidget):
         except OSError as error:
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
             return
+        self._finish_touch_edit()
         before_colors = self._tile_colors()
         before_opacities = self._tile_opacities()
         before_geometries = self._canvas_geometries() if resized else {}
@@ -2682,13 +2781,23 @@ class Desktop(PopupHost, QWidget):
         if selected in actions:
             self._select_archive(actions[selected])
 
-    def tile_menu(self, point):
+    def _unpin_tile(self, slot):
+        group, index = slot
+        board = deepcopy(self.board)
+        board["groups"][group]["tiles"].pop(index)
+        self.commit(board, removed=slot)
+
+    def tile_menu(self, point, *, touch_tile=None):
         if not self.apps or not self.board:
             return
-        canvas = self.scroll.widget()
-        target = canvas.childAt(canvas.mapFrom(self, point))
-        tile = target if isinstance(target, Tile) and target.slot is not None else None
-        group, index = self.slot_at(point)
+        if touch_tile is not None:
+            tile = touch_tile
+            group, index = tile.slot
+        else:
+            canvas = self.scroll.widget()
+            target = canvas.childAt(canvas.mapFrom(self, point))
+            tile = target if isinstance(target, Tile) and target.slot is not None else None
+            group, index = self.slot_at(point)
         board = deepcopy(self.board)
         groups = board["groups"]
         section = groups[group]
@@ -2733,11 +2842,29 @@ class Desktop(PopupHost, QWidget):
                 for i, other in enumerate(groups):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
-            if index != -1:
+            if index != -1 and touch_tile is None:
                 actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
-            else:
+            elif index == -1:
                 actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
-            menu.addSeparator()
+            if touch_tile is None:
+                menu.addSeparator()
+        if touch_tile is None:
+            self._add_group_actions(menu, actions, section, groups)
+        _space_menu_labels(menu)
+        menu_point = self.mapToGlobal(point)
+        if tile is not None and touch_tile is None:
+            selected = tile.exec_context_menu(menu, menu_point)
+        else:
+            selected = menu.exec_at(menu_point)
+        menu.deleteLater()
+        if selected not in actions:
+            return
+        command, value = actions[selected]
+        if command in {"open", "location", "properties", "open_with", "admin"}:
+            self._finish_touch_edit()
+        self._run_tile_command(command, value, board, group, index, tile)
+
+    def _add_group_actions(self, menu, actions, section, groups):
         add = AnimatedActionMenu.for_dashboard(menu, 1.0)
         add.setTitle("添加")
         menu.addMenu(add)
@@ -2754,13 +2881,12 @@ class Desktop(PopupHost, QWidget):
         actions[_menu_icon(menu.addAction("重命名分组"), "\uE8AC")] = ("rename_group", None)
         if not section["tiles"] and len(groups) > 1:
             actions[_menu_icon(menu.addAction("删除空分组"), "\uE74D")] = ("delete", None)
-        _space_menu_labels(menu)
-        menu_point = self.mapToGlobal(point)
-        selected = tile.exec_context_menu(menu, menu_point) if tile is not None else menu.exec_at(menu_point)
-        menu.deleteLater()
-        if selected not in actions:
-            return
-        command, value = actions[selected]
+
+    def _run_tile_command(self, command, value, board, group, index, tile):
+        groups = board["groups"]
+        section = groups[group]
+        if index is not None:
+            item = group_tiles(section)[index]
         if command == "open":
             return self.launch(item["path"] if is_application(item["path"]) else Path(item["path"]))
         if command == "grid_view":
@@ -2831,8 +2957,6 @@ class Desktop(PopupHost, QWidget):
         elif command == "color":
             initial = QColor(item.get("color") if isinstance(item.get("color"), str) else "")
             if not initial.isValid():
-                canvas = self.scroll.widget()
-                tile = canvas.childAt(canvas.mapFrom(self, point))
                 initial = (QColor(tile.tile_background) if isinstance(tile, Tile) and tile.tile_background is not None
                            else _default_tile_color(self.dark, _tile_opacity(item), self.ink))
             def set_color(color):
@@ -2843,8 +2967,7 @@ class Desktop(PopupHost, QWidget):
         elif command == "clear_color":
             item.pop("color", None)
         elif command == "remove":
-            section["tiles"].pop(index)
-            return self.commit(board, removed=(group, index))
+            return self._unpin_tile((group, index))
         elif command == "remove_add":
             section["add_tile"] = False
             return self.commit(board, removed=(group, -1))
@@ -2979,6 +3102,9 @@ class Desktop(PopupHost, QWidget):
             if self._touch_ghost is not None:
                 self._stop_touch()
                 return
+            if self._touch_edit is not None:
+                self._finish_touch_edit()
+                return
             if self.apps and not self.grid_preview.isHidden():
                 for handle in self.scroll.widget().findChildren(GroupHeader):
                     if handle.preview is not None:
@@ -3024,6 +3150,7 @@ class Desktop(PopupHost, QWidget):
 
     def hideEvent(self, event):
         self._stop_touch()
+        self._finish_touch_edit()
         self._scroller.stop()
         self.wallpaper.stop()
         if self.sidebar.isWindow():
@@ -3197,6 +3324,9 @@ class Desktop(PopupHost, QWidget):
         canvas = self._application_canvas(left) if self.apps else self._build_canvas(left, False)
         if self.scroll.widget() is canvas:
             return
+        if self._touch_tile is not None and self._touch_ghost is None:
+            self._stop_touch()
+        self._finish_touch_edit()
         bar = self.scroll.verticalScrollBar()
         position = bar.value()
         old = self.scroll.takeWidget()
