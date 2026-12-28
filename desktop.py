@@ -906,7 +906,7 @@ class Tile(QWidget):
             lines = sum(count for _, count in rows)
             self.row_count += lines
             y += lines * height + (3 if compact else 7)
-        height = y + 5 if compact else max(88, y + 8)
+        height = y + 5 if compact else y + 8
         self.resize(width, math.ceil(height * scale))
 
     def _drag_pixmap(self):
