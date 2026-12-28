@@ -185,6 +185,7 @@ class ColorPicker(QWidget):
         self.sampling = False
         self._sampling_overlays = []
         self._sampling_hidden_window = None
+        self._sampling_hidden_backdrop = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(round(12 * scale))
@@ -395,6 +396,10 @@ class ColorPicker(QWidget):
         if isinstance(window, DashboardPopupLayer):
             self._sampling_hidden_window = window
             window.setWindowOpacity(0)
+            backdrop = window._backdrop
+            if backdrop is not None and backdrop.isVisible():
+                self._sampling_hidden_backdrop = (backdrop, backdrop.windowOpacity())
+                backdrop.setWindowOpacity(0)
         overlays = [
             (screen, _SamplingOverlay(screen, self._pick_sample, self._stop_sampling))
             for screen in QGuiApplication.screens()
@@ -459,6 +464,10 @@ class ColorPicker(QWidget):
         self._sampling_overlays = []
 
     def _restore_sampling_window(self):
+        backdrop = self._sampling_hidden_backdrop
+        self._sampling_hidden_backdrop = None
+        if backdrop is not None:
+            backdrop[0].setWindowOpacity(backdrop[1])
         window = self._sampling_hidden_window
         self._sampling_hidden_window = None
         if window is not None:
