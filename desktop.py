@@ -469,17 +469,21 @@ class GridPreview(QWidget):
             for y in range(36 + max(0, (clip.top() - 36) // CELL) * CELL, clip.bottom() + 1, CELL):
                 painter.drawLine(left, y, right, y)
             ink.setAlpha(155)
-            painter.setPen(QPen(ink, 1))
+            border = QPen(ink, 1)
+            border.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(border)
             for box in self.boxes:
-                painter.drawRect(self.box(*box).adjusted(0, 0, -1, -1))
+                painter.drawRect(QRectF(self.box(*box)))
         if self.target is not None:
             color = QColor(desk.accent if self.valid else "#d94141")
-            painter.setPen(QPen(color, 1))
+            border = QPen(color, 1)
+            border.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(border)
             color.setAlpha(75)
             painter.setBrush(color)
-            painter.drawRect(self.target.adjusted(0, 0, -1, -1))
+            painter.drawRect(QRectF(self.target))
             if self.exchange is not None:
-                painter.drawRect(self.exchange.adjusted(0, 0, -1, -1))
+                painter.drawRect(QRectF(self.exchange))
                 painter.setPen(desk.ink)
                 painter.drawText(self.target, ALIGN.AlignCenter, "交换" if self.valid else "空间不足")
         painter.end()
@@ -1178,7 +1182,9 @@ class Tile(QWidget):
         if (active and self.hasFocus()) or (not self.glyph and hover):
             painter.save()
             scale = self.devicePixelRatioF()
-            painter.setPen(QPen(desk.accent if self.hasFocus() else desk.ink, 0))
+            border = QPen(desk.accent if self.hasFocus() else desk.ink, 0)
+            border.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(border)
             painter.setOpacity(painter.opacity() * (.8 if self.hasFocus() else .48 * hover))
             painter.drawRect(QRectF(0, 0, self.width() - 1 / scale, self.height() - 1 / scale))
             painter.restore()
@@ -2034,6 +2040,8 @@ class Desktop(PopupHost, QWidget):
                 if kind == QEvent.Type.TouchEnd:
                     self._stop_touch()
                     if (tile and self._touch_edit is None
+                            and (tile.slot is None
+                                 or held < QApplication.styleHints().mousePressAndHoldInterval() / 2)
                             and tile.rect().contains(tile.mapFromGlobal(point.toPoint()))):
                         QTimer.singleShot(0, tile, tile.action)
                 return True
@@ -2642,7 +2650,7 @@ class Desktop(PopupHost, QWidget):
             def box(group, x, y, item):
                 left, top, width, _ = self.group_boxes[group]
                 w, h = SIZES[item["size"]]
-                return self.grid_preview.box(left + x, top + 1 + y, min(width, w), h).adjusted(0, 0, -4, -4)
+                return self.grid_preview.box(left + x, top + 1 + y, min(width, w), h)
 
             self.grid_preview.display(box(b, x2, y2, first), valid, exchange=box(a, x1, y1, second))
         elif valid:
@@ -2677,7 +2685,7 @@ class Desktop(PopupHost, QWidget):
         x, y, width, _ = boxes[group]
         w, h = SIZES[item["size"]]
         rect = self.grid_preview.box(x + item["x"], y + 1 + item["y"], min(w, width), h)
-        self.grid_preview.display(rect.adjusted(0, 0, -4, -4), boxes=boxes)
+        self.grid_preview.display(rect, boxes=boxes)
 
     def name_dialog(self, title, on_selected, value=""):
         field = SettingsLineEdit(value)
