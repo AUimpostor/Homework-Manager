@@ -39,7 +39,7 @@ from PySide6.QtGui import (
     QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFileIconProvider, QGraphicsOpacityEffect,
+    QApplication, QFileDialog, QFileIconProvider, QGraphicsEffect, QGraphicsOpacityEffect,
     QLabel, QMenu, QScrollArea, QScroller, QStyle, QStyleOptionSlider, QWidget,
 )
 from shiboken6 import isValid
@@ -618,29 +618,102 @@ class _FadingTile(QWidget):
         painter.end()
 
 
-class _TileHighlight(QWidget):
-    def __init__(self, tile, *, editing=False):
-        super().__init__(tile.parentWidget() if editing else tile)
+class _TileEffect(QGraphicsEffect):
+    # 按中心缩放、整体不透明度、强调色边框进度
+    REST = (1., 1., 0.)
+    ZOOM = 1.06
+
+    def __init__(self, widget, accent):
+        super().__init__(widget)
+        self.accent = accent
+        self.state = self.REST
+        widget.setGraphicsEffect(self)
+
+    def boundingRectFor(self, rect):
+        return rect.adjusted(-.04 * rect.width(), -.04 * rect.height(),
+                             .04 * rect.width(), .04 * rect.height())
+
+    def animate(self, target, duration=180, finish=None):
+        start = self.state
+        self.setEnabled(True)
+
+        def frame(t):
+            self.state = target if t >= 1 else tuple(a + (b - a) * t for a, b in zip(start, target))
+            tile = self.parent()
+            if isinstance(tile, Tile) and tile.subject_header is not None:
+                header = tile.subject_header
+                inset = (1 - self.state[0]) / 2
+                header.move(tile.x() + round(tile.width() * inset),
+                            tile.y() - tile.header_offset + round(tile.height() * inset))
+            self.update()
+            if t >= 1 and target == self.REST:
+                self.setEnabled(False)
+
+        tween(self, "_transition", 0, 1, duration, frame, finish, easing=QEasingCurve.Type.OutCubic)
+
+    def draw(self, painter):
+        tile = self.parent()
+        if isinstance(tile, Tile) and tile.desktop.fade.isEnabled():
+            # 页面淡入期间 Qt 嵌套图形效果无法可靠地获取子控件的源图
+            active = tile.action and (tile.underMouse() or tile.hasFocus())
+            pixmap = tile._tile_pixmap(tile.press, tile.hover, active)
+        else:
+            pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, QPoint(),
+                                       self.PixmapPadMode.NoPad)
+        scale, opacity, _ = self.state
+        rect = self.sourceBoundingRect()
+        center = rect.center()
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.translate(center)
+        painter.scale(scale, scale)
+        painter.translate(-center)
+        painter.setOpacity(opacity * painter.opacity())
+        painter.drawPixmap(rect.topLeft(), pixmap)
+        if isinstance(tile, Tile) and tile.press:
+            tile.apply_press(painter, tile.press)
+        self.paint_border(painter, rect)
+        painter.restore()
+
+    def paint_border(self, painter, rect):
+        level = self.state[2]
+        if level:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setOpacity(painter.opacity() * level)
+            painter.fillRect(rect, QColor(255, 255, 255, 45))
+            inset = 1.5 * level
+            pen = QPen(self.accent, 2 * inset)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
+
+
+class _TileEditButtons(QWidget):
+    def __init__(self, tile):
+        super().__init__(tile.parentWidget())
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.tile = tile
-        self.level = 1. if editing else 0.
+        self.level = 0.
         self.buttons = {}
-        if editing:
-            # 扩展到磁贴外侧，绘制和触摸命中共用同一组圆形区域
-            radius = 20
-            box = tile.geometry()
-            bounds = self.parentWidget().rect().adjusted(radius, radius, -radius, -radius)
-            x = min(box.right(), bounds.right())
-            self.setGeometry(box.adjusted(-radius, -radius, radius, radius))
+        # 扩展到磁贴外侧，绘制和触摸命中共用同一组圆形区域
+        radius = 20
+        box = tile.geometry()
+        center = box.center()
+        box.setSize(box.size() * _TileEffect.ZOOM)
+        box.moveCenter(center)
+        bounds = self.parentWidget().rect().adjusted(radius, radius, -radius, -radius)
+        x = min(box.right(), bounds.right())
+        self.setGeometry(box.adjusted(-radius, -radius, radius, radius))
 
-            def button(y):
-                rect = QRect(0, 0, radius * 2, radius * 2)
-                rect.moveCenter(self.mapFromParent(QPoint(x, y)))
-                return rect
+        def button(y):
+            rect = QRect(0, 0, radius * 2, radius * 2)
+            rect.moveCenter(self.mapFromParent(QPoint(x, y)))
+            return rect
 
-            if tile.slot[1] != -1:
-                self.buttons["remove"] = button(max(bounds.top(), box.top()))
-            self.buttons["more"] = button(min(bounds.bottom(), box.bottom()))
+        if tile.slot[1] != -1:
+            self.buttons["remove"] = button(max(bounds.top(), box.top()))
+        self.buttons["more"] = button(min(bounds.bottom(), box.bottom()))
 
     def button_at(self, global_point):
         point = self.mapFromGlobal(global_point)
@@ -655,11 +728,7 @@ class _TileHighlight(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.save()
-        if self.buttons:
-            painter.translate(self.mapFromParent(self.tile.pos()))
-        self.paint_highlight(painter)
-        painter.restore()
+        painter.setOpacity(self.level)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(0, 0, 0, 48), 1))
         painter.setBrush(QColor("white"))
@@ -667,17 +736,6 @@ class _TileHighlight(QWidget):
             painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
             paint_icon(painter, rect, "\uE77A" if name == "remove" else "\uE712", QColor("#25252a"), 18)
         painter.end()
-
-    def paint_highlight(self, painter):
-        rect = self.tile.rect()
-        painter.fillRect(rect, QColor(255, 255, 255, round(45 * self.level)))
-        width = round(3 * self.level)
-        if width:
-            color = self.tile.desktop.accent
-            painter.fillRect(0, 0, rect.width(), width, color)
-            painter.fillRect(0, rect.height() - width, rect.width(), width, color)
-            painter.fillRect(0, 0, width, rect.height(), color)
-            painter.fillRect(rect.width() - width, 0, width, rect.height(), color)
 
 
 class Tile(QWidget):
@@ -690,7 +748,7 @@ class Tile(QWidget):
         self.action = action
         self.glyph = glyph
         self.selected = self.pressed = False
-        self._context_outline = None
+        self._effect = None
         self.icon = None
         self.icon_source = None
         self.assets_pending = False
@@ -702,13 +760,13 @@ class Tile(QWidget):
         self.translucent = False
         self.opacity = "clear"
         self.subject = None
+        self.subject_header = None
         self.wipe_from = self.wipe_to = None
         self.wipe_progress = 1.
         self.fade_from = self.fade_to = None
         self.fade_progress = 1.
         self.assets_ready.connect(self._set_assets)
         self.slot = self.path = None
-        self._drag_opacity = 1.0
         self.hover = self.press = 0.
         self._press_rising = False
         self._touch_feedback = False
@@ -798,37 +856,20 @@ class Tile(QWidget):
         self.hover = value
         self.update()
 
-    def set_drag_dimmed(self, dimmed):
-        def set_opacity(value):
-            self._drag_opacity = value
-            self.update()
-
-        tween(self, "_drag_opacity_animation", self._drag_opacity,
-              .45 if dimmed else 1., 180 if dimmed else 90, set_opacity,
-              easing=QEasingCurve.Type.OutCubic)
+    def animate_tile(self, target, start=None):
+        if self._effect is None:
+            self._effect = _TileEffect(self, self.desktop.accent)
+        if start is not None:
+            self._effect.state = start
+        self._effect.animate(target)
 
     def exec_context_menu(self, menu, point):
-        outline = self._context_outline
-        if outline is None:
-            outline = _TileHighlight(self)
-            self._context_outline = outline
-        outline.setGeometry(self.rect())
-        outline.show()
-        outline.raise_()
-        tween(outline, "_transition", outline.level, 1, 160, outline.set_level,
-              easing=QEasingCurve.Type.OutCubic)
+        self.desktop._focus_tiles(self)
         try:
             return menu.exec_at(point)
         finally:
-            if isValid(outline):
-                tween(outline, "_transition", outline.level, 0, 90, outline.set_level,
-                      self._finish_context_outline, easing=QEasingCurve.Type.OutCubic)
-
-    def _finish_context_outline(self):
-        if self._context_outline is not None:
-            self._context_outline.hide()
-            self._context_outline.deleteLater()
-            self._context_outline = None
+            if isValid(self):
+                self.desktop._focus_tiles(self, restore=True)
 
     def set_press(self, value):
         self.press = value
@@ -878,8 +919,9 @@ class Tile(QWidget):
         mime = QMimeData()
         mime.setData("application/x-hwm-tile", b"tile")
         drag.setMimeData(mime)
-        drag.setPixmap(self._drag_pixmap())
-        drag.setHotSpot(self.origin)
+        blank = QPixmap(1, 1)
+        blank.fill(Qt.GlobalColor.transparent)
+        drag.setPixmap(blank)
         self.desktop._begin_tile_drag(self)
         try:
             drag.exec(Qt.DropAction.MoveAction)
@@ -951,12 +993,10 @@ class Tile(QWidget):
         pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
-        painter.setOpacity(self._drag_opacity)
         self._paint_tile(painter, press, hover, active)
-        outline = self._context_outline
-        if include_highlight and outline is not None and isValid(outline) and outline.isVisible():
+        if include_highlight and self._effect is not None:
             painter = QPainter(pixmap)
-            outline.paint_highlight(painter)
+            self._effect.paint_border(painter, QRectF(self.rect()))
             painter.end()
         return pixmap
 
@@ -965,7 +1005,7 @@ class Tile(QWidget):
         painter = QPainter(self)
         cache = getattr(self.desktop, "_scroll_tiles", None)
         if (cache is not None and not self.glyph and not active and not self.press
-                and not self.hover and self._drag_opacity == 1.
+                and not self.hover
                 and self.wipe_from is None and self.wipe_to is None
                 and self.fade_from is None and self.fade_to is None):
             # 只复用本次滑动中的静态内容，动态反馈仍按原路径绘制
@@ -987,7 +1027,6 @@ class Tile(QWidget):
                 self.desktop._scroll_pixels_left -= pixels
                 painter.drawPixmap(0, 0, pixmap)
                 return
-        painter.setOpacity(self._drag_opacity)
         self._paint_tile(painter, self.press, self.hover, active)
 
     def start_color_wipe(self, old_color, new_color):
@@ -1097,12 +1136,15 @@ class Tile(QWidget):
                       round(first.blue() + (second.blue() - first.blue()) * progress),
                       round(first.alpha() + (second.alpha() - first.alpha()) * progress))
 
-    def _paint_tile(self, painter, press, hover, active):
-        desk = self.desktop
-        painter.setPen(desk.ink)
+    def apply_press(self, painter, press):
         if press and not self.glyph:
             painter.translate(self.width() * .025 * press, self.height() * .025 * press)
             painter.scale(1 - .05 * press, 1 - .05 * press)
+
+    def _paint_tile(self, painter, press, hover, active):
+        desk = self.desktop
+        painter.setPen(desk.ink)
+        self.apply_press(painter, press)
         wiping = self.wipe_from is not None or self.wipe_to is not None
         fading = self.fade_from is not None or self.fade_to is not None
         background = self.custom_color or self.tile_background
@@ -1133,11 +1175,11 @@ class Tile(QWidget):
             painter.fillRect(self.rect(), fill)
             if not self.glyph and background is None and self.opacity in ("dense", "opaque"):
                 painter.setPen(QColor("black"))
-        if active and (not self.glyph or self.hasFocus()):
+        if (active and self.hasFocus()) or (not self.glyph and hover):
             painter.save()
             scale = self.devicePixelRatioF()
             painter.setPen(QPen(desk.accent if self.hasFocus() else desk.ink, 0))
-            painter.setOpacity(painter.opacity() * (.8 if self.hasFocus() else .48))
+            painter.setOpacity(painter.opacity() * (.8 if self.hasFocus() else .48 * hover))
             painter.drawRect(QRectF(0, 0, self.width() - 1 / scale, self.height() - 1 / scale))
             painter.restore()
         if self.glyph:
@@ -1407,6 +1449,7 @@ class Desktop(PopupHost, QWidget):
         self._page_swipe_direction = 0
         self._touch_origin = None
         self._dragging_tile = None
+        self._drag_ghost = None
         self._touch_ghost = None
         self._touch_edit = None
         self._touch_button = None
@@ -1456,6 +1499,7 @@ class Desktop(PopupHost, QWidget):
         self._watch_scrollbar()
         self.fade = QGraphicsOpacityEffect(self.scroll)
         self.fade.setOpacity(1)
+        self.fade.setEnabled(False)
         self.scroll.setGraphicsEffect(self.fade)
         self.sidebar = Sidebar(self)
         self.desktop_layer = DesktopLayer(self) if QApplication.platformName() == "windows" else None
@@ -1873,7 +1917,9 @@ class Desktop(PopupHost, QWidget):
         if (self._touch_edit is None and tile is not None and isValid(tile)
                 and tile.slot is not None and tile.parentWidget() is self.scroll.widget()):
             tile.touch_feedback(False)
-            self._touch_edit = _TileHighlight(tile, editing=True)
+            self._focus_tiles(tile)
+            self._touch_edit = _TileEditButtons(tile)
+            tween(self._touch_edit, "_transition", 0, 1, 160, self._touch_edit.set_level)
             self._touch_edit.show()
             self._touch_edit.raise_()
 
@@ -1881,19 +1927,19 @@ class Desktop(PopupHost, QWidget):
         edit = self._touch_edit
         self._touch_edit = None
         if edit is not None and isValid(edit):
-            edit.hide()
-            edit.deleteLater()
+            if self._dragging_tile is None:
+                self._focus_tiles(edit.tile, restore=True)
+            tween(edit, "_transition", edit.level, 0, 140, edit.set_level, edit.deleteLater)
 
     def _stop_touch(self, *, keep_cache=False):
         self._touch_hold.stop()
         self._touch_button = None
         if self._touch_ghost is not None:
-            self._touch_ghost.hide()
-            self._touch_ghost.deleteLater()
             self._touch_ghost = None
             self._end_tile_drag()
             if self._touch_edit is not None:
-                self._touch_edit.show()
+                edit = self._touch_edit
+                tween(edit, "_transition", edit.level, 1, 160, edit.set_level)
                 self._touch_edit.raise_()
         self._touch_frame.stop()
         if self._bar_touch is not None:
@@ -1993,15 +2039,14 @@ class Desktop(PopupHost, QWidget):
                 return True
             self._touch_hold.stop()
             if tile and self._touch_edit is not None and kind == QEvent.Type.TouchUpdate:
-                self._touch_edit.hide()
+                edit = self._touch_edit
+                tween(edit, "_transition", edit.level, 0, 140, edit.set_level)
                 tile.origin = tile.mapFromGlobal(self._touch_origin.toPoint())
                 # Keep touch capture and logical tile dimensions outside native QDrag.
                 tile.touch_feedback(False)
-                self._begin_tile_drag(tile)
-                self._touch_ghost = _FadingTile(self, tile._drag_pixmap())
-                self._touch_ghost.resize(tile.size())
+                self._begin_tile_drag(tile, point.toPoint())
+                self._touch_ghost = self._drag_ghost
                 self._update_touch_drag(point)
-                self._touch_ghost.show()
                 return True
             if tile:
                 tile.touch_feedback(False)
@@ -2157,6 +2202,7 @@ class Desktop(PopupHost, QWidget):
               easing=QEasingCurve.Type.OutCubic)
 
     def page_frame(self, value):
+        self.fade.setEnabled(value < 1.)
         self.fade.setOpacity(value)
         self.scroll.move(self.scroll.x(), round(self.scroll.height() * 0.04 * (1 - value)))
 
@@ -2272,17 +2318,21 @@ class Desktop(PopupHost, QWidget):
                 active = tile.action and (tile.underMouse() or tile.hasFocus())
                 snapshot = (tile._tile_pixmap(tile.press, tile.hover, active, include_highlight=True),
                             tile.mapTo(self, QPoint()))
-        dragging = getattr(self, "_dragging_tile", None)
-        dim_levels = {}
-        if dragging is not None:
-            for tile in self.scroll.widget().findChildren(Tile):
-                if tile is not dragging and tile.slot is not None:
-                    key = ("path", str(tile.path)) if tile.path else ("add", tile.slot[0])
-                    dim_levels[key] = tile._drag_opacity
+        states = {}
+        moved_states = {}
+        destinations = dict(moves)
+        for tile in self.scroll.widget().findChildren(Tile):
+            if tile._effect is not None and tile._effect.isEnabled():
+                if tile.slot in destinations:
+                    moved_states[destinations[tile.slot]] = tile._effect.state
+                else:
+                    states[tile.path or tile.slot] = tile._effect.state
         self.board = board
         self.arrange()
-        self._animate_tile_colors(before_colors)
-        self._animate_tile_opacities(before_opacities)
+        # 移动后同一槽位可能属于另一块磁贴，不能沿用该槽位的旧样式
+        if not moves:
+            self._animate_tile_colors(before_colors)
+            self._animate_tile_opacities(before_opacities)
         if resized:
             self._animate_geometries(before_geometries)
         canvas = self.scroll.widget()
@@ -2300,14 +2350,11 @@ class Desktop(PopupHost, QWidget):
                         tween(widget, "_group_move", 0, 1, TILE_MOVE_DURATION,
                               lambda t, item=widget, a=start, b=end: item.move(a + (b - a) * t),
                               easing=TILE_MOVE_EASING)
-        if dragging is not None:
+        if states or moved_states:
             for tile in canvas.findChildren(Tile):
-                if tile.slot is None:
-                    continue
-                key = ("path", str(tile.path)) if tile.path else ("add", tile.slot[0])
-                if key in dim_levels:
-                    tile._drag_opacity = dim_levels[key]
-                    tile.set_drag_dimmed(False)
+                state = moved_states.get(tile.slot, states.get(tile.path or tile.slot))
+                if state is not None:
+                    tile.animate_tile(_TileEffect.REST, state)
         if origins:
             for tile in canvas.findChildren(Tile):
                 if tile.slot in origins:
@@ -2843,7 +2890,8 @@ class Desktop(PopupHost, QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
-            if index != -1:
+                if touch_tile is None:
+                    actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
                 more = AnimatedActionMenu.for_dashboard(menu, 1.0)
                 more.setTitle("更多")
                 menu.addMenu(more)
@@ -2856,6 +2904,7 @@ class Desktop(PopupHost, QWidget):
                 except (OSError, TypeError, ValueError):
                     pass
                 actions[_menu_icon(more.addAction("以管理员身份运行"), "\uE7EF")] = ("admin", None)
+                menu.addSeparator()
             for action, opacity in _opacity_menu(menu, _tile_opacity(item)).items():
                 actions[action] = ("opacity", opacity)
             actions[_menu_icon(menu.addAction("颜色"), "\uE790")] = ("color", None)
@@ -2877,9 +2926,7 @@ class Desktop(PopupHost, QWidget):
                 for i, other in enumerate(groups):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
-            if index != -1 and touch_tile is None:
-                actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
-            elif index == -1:
+            if index == -1:
                 actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
         if index is None and group is not None:
             self._add_group_actions(menu, actions, section, groups)
@@ -3029,6 +3076,12 @@ class Desktop(PopupHost, QWidget):
         self.commit(board, resized=command == "size")
 
     def dragEnterEvent(self, event):
+        self._accept_drag(event)
+        if event.isAccepted() and self._drag_ghost is not None and event.source() is self._dragging_tile:
+            self._drag_ghost.move(event.position().toPoint() - self._dragging_tile.origin)
+            self._drag_ghost.effect.animate((_TileEffect.ZOOM, 1., 0.), 150)
+
+    def _accept_drag(self, event):
         if not self.apps or not self.board:
             return
         source = event.source()
@@ -3043,19 +3096,43 @@ class Desktop(PopupHost, QWidget):
             return
         event.accept()
 
-    def _begin_tile_drag(self, source):
+    def _focus_tiles(self, source, *, moving=False, restore=False):
+        if not restore:
+            source.raise_()
+        tiles = source.parentWidget().findChildren(Tile)
+        zoom, shrink = _TileEffect.ZOOM, .96
+        if source.subject is not None:
+            # 作业磁贴高度差异大，用最长边限制整页缩放幅度，给上下标题留出空间
+            longest = max(max(tile.width(), tile.height()) for tile in tiles)
+            delta = min(.025, 8 / max(1, longest))
+            zoom, shrink = 1 + delta, 1 - delta / 2
+        for tile in tiles:
+            if restore:
+                target = _TileEffect.REST
+            elif tile is source:
+                target = (zoom, .35, 0.) if moving else (zoom, 1., 1.)
+            else:
+                target = (shrink, .45 if moving else 1., 0.)
+            tile.animate_tile(target)
+
+    def _begin_tile_drag(self, source, global_point=None):
         self._dragging_tile = source
-        self._dimmed_tiles = [tile for tile in source.parentWidget().findChildren(Tile)
-                              if tile is not source and tile.slot is not None]
-        for tile in self._dimmed_tiles:
-            tile.set_drag_dimmed(True)
+        self._focus_tiles(source, moving=True)
+        ghost = self._drag_ghost = _FadingTile(self, source._drag_pixmap())
+        ghost.resize(source.size())
+        ghost.move(self.mapFromGlobal(QCursor.pos() if global_point is None else global_point) - source.origin)
+        ghost.effect = _TileEffect(ghost, self.accent)
+        ghost.effect.state = (source._effect.state[0], 0., 0.)
+        ghost.effect.animate((_TileEffect.ZOOM, 1., 0.), 150)
+        ghost.show()
+        ghost.raise_()
 
     def _end_tile_drag(self):
-        self._dragging_tile = None
-        for tile in self._dimmed_tiles:
-            if isValid(tile):
-                tile.set_drag_dimmed(False)
-        self._dimmed_tiles.clear()
+        source, ghost = self._dragging_tile, self._drag_ghost
+        self._dragging_tile = self._drag_ghost = None
+        if isValid(source) and source.parentWidget() is self.scroll.widget():
+            self._focus_tiles(source, restore=self._touch_edit is None)
+        ghost.effect.animate((1., 0., 0.), 150, ghost.deleteLater)
         self.grid_preview.hide()
 
     def _update_touch_drag(self, global_point, finished=False):
@@ -3093,12 +3170,14 @@ class Desktop(PopupHost, QWidget):
 
     def dragMoveEvent(self, event):
         self._scroll_drag_edge(event.position().y())
-        self.dragEnterEvent(event)
+        self._accept_drag(event)
         if not event.isAccepted() or not self.apps or not self.board:
             return
         point = event.position().toPoint()
         source = event.source()
         if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
+            if self._drag_ghost is not None:
+                self._drag_ghost.move(point - source.origin)
             self._tile_drop(source, point, preview=True)
         else:
             group, _ = self.slot_at(point)
@@ -3111,6 +3190,8 @@ class Desktop(PopupHost, QWidget):
             self.preview_tile(board, group, item)
 
     def dragLeaveEvent(self, event):
+        if self._drag_ghost is not None:
+            self._drag_ghost.effect.animate((_TileEffect.ZOOM, 0., 0.), 120)
         self.grid_preview.hide()
         event.accept()
 
@@ -3484,6 +3565,9 @@ class Desktop(PopupHost, QWidget):
                 height = max(group_bottom, height)
             else:
                 tile = tiles[group]
+                if title:
+                    tile.subject_header = header
+                    tile.header_offset = header_height
                 self._style_subject(tile, sections[group][2])
                 tile.move(x, y)
         top = max(36, (self.height() - height) // 2 - (self.height() // 21 if groups else 0))
