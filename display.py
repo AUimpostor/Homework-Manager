@@ -185,7 +185,7 @@ RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
-SUBJECT_NAMES = {key: name for key, name in ASSIGNMENT_SUBJECT_NAMES.items() if key != "music"}
+SUBJECT_NAMES = dict(ASSIGNMENT_SUBJECT_NAMES)
 
 FONT_FAMILY = "Microsoft YaHei UI"
 # 该颜色仅用于计算标题描边颜色的混色基准，窗口中不绘制任何不透明底色。
