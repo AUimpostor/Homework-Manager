@@ -239,6 +239,24 @@ def registered_app_version():
         return None
 
 
+def registered_install_location():
+    """Return the installation directory recorded for the current user."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_PATH) as key:
+            location = winreg.QueryValueEx(key, "InstallLocation")[0]
+    except FileNotFoundError:
+        return None
+    return location if isinstance(location, str) and location.strip() else None
+
+
+def registered_install_location_differs():
+    location = registered_install_location()
+    if location is None:
+        return False
+    normalize = lambda path: os.path.normcase(os.path.realpath(os.path.expandvars(path)))
+    return normalize(location) != normalize(str(application_dir()))
+
+
 def registered_uninstall_command():
     """Return the uninstall command recorded for the current user's installation."""
     try:

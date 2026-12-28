@@ -82,6 +82,7 @@ from appIdentity import (
     register_uninstall_entry,
     remove_app_registration,
     registered_app_version,
+    registered_install_location_differs,
 )
 from appInfo import APP_NAME, APP_VERSION
 from app_icon import application_icon_path
@@ -625,7 +626,9 @@ def startup_prompt_needed():
         for key in ("school", "class")
     ):
         return False
-    return not is_app_registered()
+    return not is_app_registered() or (
+        registered_version == APP_VERSION and registered_install_location_differs()
+    )
 
 
 def _startup_prompt_result(result_file):

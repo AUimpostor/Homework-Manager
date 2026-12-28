@@ -30,6 +30,8 @@ from appIdentity import (
     register_app,
     register_uninstall_entry,
     registered_app_version,
+    registered_install_location,
+    registered_install_location_differs,
     registered_uninstall_command,
 )
 from appInfo import APP_NAME, APP_VERSION
@@ -111,6 +113,15 @@ class StartupPrompt:
         ):
             self._show_registry_mismatch(registered_version)
             return
+        config = load_config(CONFIG_FILE)
+        missing_information = not all(
+            isinstance(config.get(key), str) and config[key].strip()
+            for key in ("school", "class")
+        )
+        if (registered_version == APP_VERSION and is_app_registered()
+                and missing_information and registered_install_location_differs()):
+            self._show_registry_mismatch(registered_version, same_version=True)
+            return
         if not self._show_welcome(force=False):
             self._finish("continue")
 
@@ -122,20 +133,28 @@ class StartupPrompt:
         if self.result is None:
             self._finish("exit")
 
-    def _show_registry_mismatch(self, registered_version):
-        entries = _load_dashboard_entries("popup/registry_mismatch.json", {
-            "message": (
+    def _show_registry_mismatch(self, registered_version, same_version=False):
+        if same_version:
+            message = (
+                f"此电脑已注册另一个相同版本的 {APP_NAME}\n\n"
+                "已注册位置：{}\n当前位置：{}\n\n"
+                "请选择卸载之前的版本、覆写注册表数据或退出"
+            ).format(registered_install_location(), APPLICATION_DIR)
+        else:
+            message = (
                 f"此电脑已注册的 {APP_NAME} 版本与当前程序不同\n\n"
                 "已注册版本：{}\n当前程序版本：{}\n\n"
                 "请选择卸载之前的版本、覆写注册表数据或退出"
-            ).format(registered_version or "未知（注册表版本值缺失）", APP_VERSION),
+            ).format(registered_version or "未知（注册表版本值缺失）", APP_VERSION)
+        entries = _load_dashboard_entries("popup/registry_mismatch.json", {
+            "message": message,
             "exit": lambda: self._finish("exit"),
             "uninstall": self._uninstall_previous,
             "overwrite": self._overwrite_registry,
             "accent": ACCENT,
         })
         popup = self.window.show_top_level_popup(
-            f"{APP_NAME} 版本不一致",
+            f"{APP_NAME} 有另一个相同版本" if same_version else f"{APP_NAME} 版本不一致",
             entries=entries,
             fullscreen=True,
             width=round(620 * self.window._scale),

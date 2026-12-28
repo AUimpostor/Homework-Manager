@@ -173,14 +173,14 @@ def prepare_license_bundle(build_dir: Path, tk_runtime_dir: Path) -> Path:
 
 
 def normalize_output(output_dir: Path) -> None:
-    """清除产物上的沙箱权限痕迹：重置 ACL、恢复 Medium 完整性级别、删除 Internet 标记。"""
+    """重置产物的访问控制列表并删除 Internet 标记"""
     if not output_dir.exists():
         return
     print("Normalizing output permissions...")
+    # 强制标记为 Medium 会让高完整性级别的资源管理器拒绝托盘注册
     for arguments in (
         ["icacls", str(output_dir), "/inheritance:e", "/T", "/C", "/Q"],
         ["icacls", str(output_dir), "/reset", "/T", "/C", "/Q"],
-        ["icacls", str(output_dir), "/setintegritylevel", "(OI)(CI)M", "/T", "/C", "/Q"],
     ):
         subprocess.run(arguments, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
