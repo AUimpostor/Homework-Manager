@@ -2694,16 +2694,11 @@ class Desktop(PopupHost, QWidget):
         opacity_actions = _opacity_menu(menu, opacity)
         choose = _menu_icon(menu.addAction("颜色"), "\uE790")
         clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C") if color is not None else None
-        menu.addSeparator()
-        archives = self._add_archive_menu(menu)
         _space_menu_labels(menu)
         selected = tile.exec_context_menu(menu, point) if tile is not None else menu.exec_at(point)
         menu.deleteLater()
         if edit is not None and selected == edit:
             self.open_dashboard_page("hwm:assignment/subject:" + subject)
-            return
-        if selected in archives:
-            self._select_archive(archives[selected])
             return
         if selected in opacity_actions:
             opacity = opacity_actions[selected]
@@ -2769,9 +2764,10 @@ class Desktop(PopupHost, QWidget):
     def assignment_menu(self, point, subject=None, tile=None):
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
         edit = _menu_icon(menu.addAction("在编辑中打开"), "\uE70F") if subject is not None else None
-        if edit:
-            menu.addSeparator()
-        actions = self._add_archive_menu(menu)
+        actions = self._add_archive_menu(menu) if tile is None else {}
+        if not edit and not actions:
+            menu.deleteLater()
+            return
         _space_menu_labels(menu)
         selected = tile.exec_context_menu(menu, point) if tile is not None else menu.exec_at(point)
         menu.deleteLater()
@@ -2797,10 +2793,16 @@ class Desktop(PopupHost, QWidget):
             canvas = self.scroll.widget()
             target = canvas.childAt(canvas.mapFrom(self, point))
             tile = target if isinstance(target, Tile) and target.slot is not None else None
-            group, index = self.slot_at(point)
+            if tile is not None:
+                group, index = tile.slot
+            else:
+                local = canvas.mapFrom(self, point)
+                group = next((group for rect, group in self.group_rects
+                              if rect.adjusted(0, -CELL, 4, 4).contains(local)), None)
+                index = None
         board = deepcopy(self.board)
         groups = board["groups"]
-        section = groups[group]
+        section = groups[group] if group is not None else None
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
         actions = {}
         if index is not None:
@@ -2846,10 +2848,11 @@ class Desktop(PopupHost, QWidget):
                 actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
             elif index == -1:
                 actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
-            if touch_tile is None:
-                menu.addSeparator()
-        if touch_tile is None:
+        if index is None and group is not None:
             self._add_group_actions(menu, actions, section, groups)
+        elif group is None:
+            actions[_menu_icon(menu.addAction("新建分组"), "\uE710")] = ("new", None)
+            self._add_grid_action(menu, actions)
         _space_menu_labels(menu)
         menu_point = self.mapToGlobal(point)
         if tile is not None and touch_tile is None:
@@ -2871,20 +2874,22 @@ class Desktop(PopupHost, QWidget):
         actions[_menu_icon(add.addAction("文件"), "\uE7C3")] = ("add", None)
         actions[_menu_icon(add.addAction("文件夹"), "\uE8B7")] = ("add_folder", None)
         actions[_menu_icon(add.addAction("应用"), "\uECAA")] = ("add_application", None)
+        if section.get("add_tile") is False:
+            actions[_menu_icon(menu.addAction("恢复“添加”"), "\uE777")] = ("restore_add", None)
+        actions[_menu_icon(menu.addAction("重命名分组"), "\uE8AC")] = ("rename_group", None)
+        if not section["tiles"] and len(groups) > 1:
+            actions[_menu_icon(menu.addAction("删除空分组"), "\uE74D")] = ("delete", None)
+        self._add_grid_action(menu, actions)
+
+    def _add_grid_action(self, menu, actions):
         grid_view = menu.addAction("网格和边界视图")
         if self.grid_view_enabled:
             _menu_icon(grid_view, "\uE73E")
         actions[grid_view] = ("grid_view", None)
-        if section.get("add_tile") is False:
-            actions[_menu_icon(menu.addAction("恢复“添加”"), "\uE777")] = ("restore_add", None)
-        actions[_menu_icon(menu.addAction("新建分组"), "\uE710")] = ("new", None)
-        actions[_menu_icon(menu.addAction("重命名分组"), "\uE8AC")] = ("rename_group", None)
-        if not section["tiles"] and len(groups) > 1:
-            actions[_menu_icon(menu.addAction("删除空分组"), "\uE74D")] = ("delete", None)
 
     def _run_tile_command(self, command, value, board, group, index, tile):
         groups = board["groups"]
-        section = groups[group]
+        section = groups[group] if group is not None else None
         if index is not None:
             item = group_tiles(section)[index]
         if command == "open":
