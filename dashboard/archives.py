@@ -103,9 +103,8 @@ def _read_uaf_archive(path, *, existing_subjects=(), config=None):
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
         from pypdf.generic import NullObject, TextStringObject
-        import pymupdf
     except ImportError as error:
-        raise ValueError("导入 UAF PDF 需要 pypdf 和 PyMuPDF") from error
+        raise ValueError("导入 UAF PDF 需要 pypdf") from error
 
     try:
         with path.open("rb") as source:
@@ -124,15 +123,13 @@ def _read_uaf_archive(path, *, existing_subjects=(), config=None):
             records = _parse_uaf_payload(payloads[0].content)
             # A visible watermark can be drawn without extractable text.
             try:
-                source.seek(0)
-                with pymupdf.open(stream=source.read(), filetype="pdf") as document:
-                    watermark_found = len(document) == len(pdf.pages) and all(
-                        _UAF_WATERMARK in re.sub(
-                            r"\s+", "", unicodedata.normalize("NFKC", page.get_text())
-                        )
-                        for page in document
+                watermark_found = all(
+                    _UAF_WATERMARK in re.sub(
+                        r"\s+", "", unicodedata.normalize("NFKC", page.extract_text())
                     )
-            except (RuntimeError, ValueError):
+                    for page in pdf.pages
+                )
+            except (PyPdfError, LookupError, AttributeError, TypeError, RuntimeError, ValueError):
                 watermark_found = False
     except (PyPdfError, KeyError, IndexError, AttributeError, TypeError, RuntimeError, csv.Error) as error:
         raise ValueError(f"无法读取 UAF PDF：{error}") from error

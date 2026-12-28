@@ -284,7 +284,6 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "inline_markdown",
         "--hidden-import", "_hwm_builtin_components",
         "--hidden-import", "PySide6.QtSvg",
-        "--hidden-import", "pymupdf",
         "--hidden-import", "pypdf",
         "--hidden-import", "appIdentity",
         "--hidden-import", "appInfo",

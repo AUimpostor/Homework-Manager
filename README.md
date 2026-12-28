@@ -62,7 +62,7 @@
 | --- | --- |
 | 应用逻辑 | Python |
 | 界面 | 从托盘新开仪表盘时，Tkinter（Tcl/Tk）先显示等待窗，随后由 PySide6（Qt）接管启动画面并显示主窗口。作业浮窗、预览和全屏桌面也使用 Qt |
-| UAF PDF 导入与导出 | PyMuPDF、pypdf |
+| UAF PDF 导入与导出 | pypdf |
 | 系统托盘和图像 | pystray、Pillow |
 | Windows 通知 | winotify 与 Windows 通知 API |
 | Windows 可执行程序打包 | PyInstaller |
@@ -150,7 +150,7 @@ You can enable a component without granting permissions. To allow external progr
 | --- | --- |
 | Application logic | Python |
 | UI | When opening a new dashboard from the tray, Tkinter (Tcl/Tk) shows a waiting window first. PySide6 (Qt) then takes over the splash screen and displays the main window. The floating homework window, preview and full-screen desktop also use Qt. |
-| UAF PDF import and export | PyMuPDF, pypdf |
+| UAF PDF import and export | pypdf |
 | System tray and images | pystray, Pillow |
 | Windows notifications | winotify and the Windows notification API |
 | Windows executable packaging | PyInstaller |
