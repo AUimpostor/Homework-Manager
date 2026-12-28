@@ -3610,7 +3610,7 @@ class Desktop(PopupHost, QWidget):
 
     def place_sidebar(self):
         total = len(self.buttons)
-        lowered = bool(self.config.get("desktop_lower_start_sidebar", False))
+        lowered = bool(self.config.get("desktop_lower_start_sidebar", True))
         gap = min(12, max(0, self.height() - 4 - total)) if lowered else 0
         side = max(1, min(RAIL, (self.height() - 4 - gap) // max(5, total)))
         width = self.sidebar.visible_width(side, self.sidebar.progress)

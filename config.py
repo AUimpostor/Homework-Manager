@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import copy
 import hashlib
 import ctypes
 import json
@@ -148,9 +149,18 @@ DESKTOP_SIDEBAR_TYPES = (
     ("file", "任意文件（选中）"),
     ("directory", "任意目录"),
 )
+DEFAULT_DESKTOP_EXIT_ACTIONS = ("close", "restart", "shutdown", "reboot")
 DEFAULT_DESKTOP_SIDEBAR_ITEMS = (
+    {"id": "explorer", "type": "explorer"},
+    {"id": "edit_page", "type": "dashboard_page", "page": "assignment"},
     {"id": "dashboard", "type": "dashboard"},
-    {"id": "exit", "type": "exit"},
+    {
+        "id": "exit",
+        "type": "exit",
+        "order": list(DESKTOP_EXIT_ACTIONS),
+        "actions": list(DEFAULT_DESKTOP_EXIT_ACTIONS),
+        "confirmations": {"shutdown": True, "reboot": True},
+    },
 )
 
 
@@ -168,7 +178,7 @@ def normalize_desktop_sidebar_items(items):
         kind = raw.get("type")
         if kind not in type_ids:
             continue
-        item = dict(raw)
+        item = copy.deepcopy(raw)
         if kind == "exit":
             if has_exit:
                 continue
@@ -227,6 +237,8 @@ DESKTOP_INFO_VALUE_FORMATS = {
 }
 DESKTOP_DATE_TOKENS = ("%YY%", "%MM%", "%DD%")
 DESKTOP_TIME_TOKENS = ("%hh%", "%mm%", "%ss%")
+DEFAULT_DESKTOP_INFO_ORDER = ("clock", "date", "modified", "custom")
+DEFAULT_DESKTOP_INFO_ENABLED = ("clock", "date")
 
 
 def desktop_info_order(value=None):
@@ -235,7 +247,7 @@ def desktop_info_order(value=None):
         for key in value:
             if isinstance(key, str) and key in DESKTOP_INFO_FIELDS and key not in order:
                 order.append(key)
-    return order + [key for key in DESKTOP_INFO_FIELDS if key not in order]
+    return order + [key for key in DEFAULT_DESKTOP_INFO_ORDER if key not in order]
 
 
 def desktop_info_items(value=None):
@@ -249,11 +261,11 @@ def desktop_info_items(value=None):
         if not isinstance(item.get("format"), str) or not item["format"].strip():
             item["format"] = DESKTOP_INFO_FIELDS[key][1]
         if not isinstance(item.get("enabled"), bool):
-            item["enabled"] = key == "date"
+            item["enabled"] = key in DEFAULT_DESKTOP_INFO_ENABLED
         if item.get("alignment") not in DESKTOP_INFO_ALIGNMENTS:
             item["alignment"] = "left"
         if item.get("size") not in tuple(DESKTOP_INFO_SIZES):
-            item["size"] = "large" if key == "date" else "medium"
+            item["size"] = "large" if key == "clock" else "medium"
         if key == "custom" and not isinstance(item.get("text"), str):
             item["text"] = ""
         items[key] = item
@@ -303,7 +315,7 @@ DEFAULT_CONFIG = {
             "enabled": True,
         }
     ],
-    "desktop_lower_start_sidebar": False,
+    "desktop_lower_start_sidebar": True,
     "desktop_info_enabled": True,
     "desktop_info_position": "top_left",
     "desktop_info_items": desktop_info_items(),
@@ -337,7 +349,9 @@ DEFAULT_CONFIG = {
     "window_alpha": 90,
     "section_spacing_permill": 24,
     "display_animation": "fade-out",
-    "desktop_sidebar_items": [dict(item) for item in DEFAULT_DESKTOP_SIDEBAR_ITEMS],
+    "desktop_sidebar_items": [
+        copy.deepcopy(item) for item in DEFAULT_DESKTOP_SIDEBAR_ITEMS
+    ],
 }
 TRAY_MENU_ACTIONS = (
     ("dashboard", "仪表盘"),
