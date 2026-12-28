@@ -110,6 +110,8 @@ TILE_MOVE_EASING = QEasingCurve(QEasingCurve.Type.BezierSpline)
 TILE_MOVE_EASING.addCubicBezierSegment(QPointF(.42, 0), QPointF(.22, 1), QPointF(1, 1))
 TILE_RESIZE_DURATION = 240
 GRID_FADE_DURATION = 140
+GROUP_HANDLE_EDGE = 8
+GROUP_HANDLE_CORNER = 16
 SCROLL_CACHE_PIXELS = 8 * 1024 * 1024  # 32 MiB at 32 bpp
 DESKTOP_INPUT_EVENTS = frozenset((
     QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd,
@@ -484,12 +486,35 @@ class GridPreview(QWidget):
 
 
 class GroupHeader(QLabel):
+    EDGES = {
+        "move": (),
+        "width": ("right",),
+        "height": ("bottom",),
+        "both": ("right", "bottom"),
+        "left": ("left",),
+        "top": ("top",),
+        "top-left": ("left", "top"),
+        "top-right": ("right", "top"),
+        "bottom-left": ("left", "bottom"),
+    }
+    CURSORS = {
+        frozenset(): Qt.CursorShape.SizeAllCursor,
+        frozenset(("left",)): Qt.CursorShape.SizeHorCursor,
+        frozenset(("right",)): Qt.CursorShape.SizeHorCursor,
+        frozenset(("top",)): Qt.CursorShape.SizeVerCursor,
+        frozenset(("bottom",)): Qt.CursorShape.SizeVerCursor,
+        frozenset(("left", "top")): Qt.CursorShape.SizeFDiagCursor,
+        frozenset(("right", "bottom")): Qt.CursorShape.SizeFDiagCursor,
+        frozenset(("right", "top")): Qt.CursorShape.SizeBDiagCursor,
+        frozenset(("left", "bottom")): Qt.CursorShape.SizeBDiagCursor,
+    }
+
     def __init__(self, parent, desktop, group, mode="move"):
         super().__init__(parent)
         self.desktop, self.group, self.mode = desktop, group, mode
+        self.edges = self.EDGES[mode]
         self.origin = self.preview = None
-        self.setCursor({"move": Qt.CursorShape.SizeAllCursor, "width": Qt.CursorShape.SizeHorCursor,
-                        "height": Qt.CursorShape.SizeVerCursor, "both": Qt.CursorShape.SizeFDiagCursor}[mode])
+        self.setCursor(self.CURSORS[frozenset(self.edges)])
         if mode != "move":
             self.setToolTip("拖动调整分组大小")
 
@@ -521,10 +546,18 @@ class GroupHeader(QLabel):
             y = max(0, y + dy)
         else:
             mw, mh = group_extent(desk.board["groups"][self.group])
-            if self.mode != "height":
+            if "right" in self.edges:
                 w = min(desk.grid_count - x, max(mw, w + dx))
-            if self.mode != "width":
+            elif "left" in self.edges:
+                right = x + w
+                x = max(0, min(right - mw, x + dx))
+                w = right - x
+            if "bottom" in self.edges:
                 h = max(mh, h + dy)
+            elif "top" in self.edges:
+                bottom = y + h
+                y = max(0, min(bottom - mh, y + dy))
+                h = bottom - y
         box = QRect(x, y, w, h)
         valid = not any(i != self.group and box.intersects(QRect(*other))
                         for i, other in enumerate(desk.group_boxes))
@@ -546,9 +579,9 @@ class GroupHeader(QLabel):
             group = board["groups"][self.group]
             x, y, w, h = self.target.getRect()
             group.update(x=x, y=y)
-            if self.mode in ("width", "both"):
+            if "left" in self.edges or "right" in self.edges:
                 group["width"] = w
-            if self.mode in ("height", "both"):
+            if "top" in self.edges or "bottom" in self.edges:
                 group["height"] = h
             self.desktop.commit(board, moved_group=self.group if self.mode == "move" else None,
                                 resized=self.mode != "move")
@@ -3408,7 +3441,7 @@ class Desktop(PopupHost, QWidget):
                 header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
                 header.setToolTip(f"{title}  拖动移动分组，单击重命名" if apps else title)
                 header.setStyleSheet(f"color: {self.ink.name()}")
-                header.setGeometry(x, y + (CELL - 24 if apps else 0), group_width,
+                header.setGeometry(x, y + ((CELL - 24) // 2 if apps else 0), group_width,
                                    24 if apps else math.ceil(24 * scale))
                 y += CELL if apps else header_height
             if apps:
@@ -3430,12 +3463,24 @@ class Desktop(PopupHost, QWidget):
                     tile.translucent = tile.opacity != "opaque"
                     tile.setGeometry(x + dx, y + dy, w, h)
                 self.group_rects.append((QRect(x, y, group_width, group_bottom - y - 4), group))
+                group_top = y - CELL
+                edge, corner = GROUP_HANDLE_EDGE, GROUP_HANDLE_CORNER
                 GroupHeader(canvas, self, group, "width").setGeometry(
-                    x + group_width, y - CELL, 4, gh * CELL - 12)
+                    x + group_width + 4 - edge, group_top, edge, gh * CELL)
                 GroupHeader(canvas, self, group, "height").setGeometry(
-                    x, group_bottom - 4, group_width - 8, 4)
+                    x, group_bottom - edge, group_width - 8, edge)
                 GroupHeader(canvas, self, group, "both").setGeometry(
-                    x + group_width - 8, group_bottom - 12, 12, 12)
+                    x + group_width + 4 - corner, group_bottom - corner, corner, corner)
+                GroupHeader(canvas, self, group, "left").setGeometry(
+                    x, group_top, edge, gh * CELL)
+                GroupHeader(canvas, self, group, "top").setGeometry(
+                    x, group_top, group_width - 8, edge)
+                GroupHeader(canvas, self, group, "top-left").setGeometry(
+                    x, group_top, corner, corner)
+                GroupHeader(canvas, self, group, "top-right").setGeometry(
+                    x + group_width + 4 - corner, group_top, corner, corner)
+                GroupHeader(canvas, self, group, "bottom-left").setGeometry(
+                    x, group_bottom - corner, corner, corner)
                 height = max(group_bottom, height)
             else:
                 tile = tiles[group]
