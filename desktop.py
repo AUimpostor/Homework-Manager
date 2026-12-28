@@ -36,7 +36,7 @@ from PySide6.QtCore import (
     QAbstractAnimation, QEasingCurve, QEvent, QFileInfo, QFileSystemWatcher, QMimeData, QPoint, QPointF, QRect, QRectF, QStandardPaths, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+    QColor, QCursor, QDrag, QFont, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient, QTextOption,
 )
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFileIconProvider, QGraphicsEffect, QGraphicsOpacityEffect,
@@ -84,6 +84,7 @@ from display import (
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
     wrapped_assignment_lines,
 )
+from inline_markdown import draw_inline_text, formatted_text_layout, inline_html, inline_layout, inline_tooltip
 from runtime import (
     acquire_single_instance, activate_window, close_shutdown_event,
     close_config_reload_event, create_config_reload_event,
@@ -188,6 +189,80 @@ def _space_menu_labels(menu):
     for action in menu.actions():
         if not action.isSeparator():
             action.setText("\u00a0\u00a0" + action.text())
+
+
+def _text_advance(text, face):
+    """Measure visible inline text without style markers."""
+    if inline_html(text) is None:
+        return QFontMetricsF(face).horizontalAdvance(text)
+    _, line = inline_layout(text.replace("\n", " "), face)
+    return line.horizontalAdvance() if line.isValid() else 0.
+
+
+def _paint_tile_label(painter, rect, text, face, max_lines):
+    """Draw bottom-aligned inline text, wrapping to max_lines and eliding overflow."""
+    layout = formatted_text_layout(text.replace("\n", " "), face)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spacing = round(QFontMetricsF(face).height())
+    lines = []
+    while len(lines) < max_lines:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max(1.0, rect.width()))
+        lines.append(line)
+    if not lines:
+        layout.endLayout()
+        return
+    top = rect.bottom() - spacing * len(lines)
+    for index, line in enumerate(lines):
+        line.setPosition(QPointF(rect.left(), top + index * spacing))
+    layout.endLayout()
+    overflow = bool(layout.text()[lines[-1].textStart() + lines[-1].textLength():].strip())
+    painter.save()
+    if not overflow:
+        painter.setClipRect(rect)
+        layout.draw(painter, QPointF(0, 0))
+        painter.restore()
+        return
+    ellipsis = "…"
+    ellipsis_width = QFontMetricsF(face).horizontalAdvance(ellipsis)
+    if ellipsis_width >= rect.width():
+        painter.restore()
+        return
+    last_top = top + (len(lines) - 1) * spacing
+    if len(lines) > 1:
+        painter.setClipRect(QRectF(rect.left(), top, rect.width(), last_top - top))
+        layout.draw(painter, QPointF(0, 0))
+    painter.setClipRect(QRectF(rect.left(), last_top, rect.width() - ellipsis_width, spacing))
+    layout.draw(painter, QPointF(0, 0))
+    painter.setClipRect(rect)
+    painter.drawText(QPointF(rect.right() - ellipsis_width, last_top + QFontMetricsF(face).ascent()), ellipsis)
+    painter.restore()
+
+
+def _info_text_layout(text, face, width, alignment):
+    """Wrap inline text anywhere for an info tile entry."""
+    layout = formatted_text_layout(text.replace("\n", " "), face)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+    option.setAlignment(alignment)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spacing = round(QFontMetricsF(face).height())
+    height = 0
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max(1.0, width))
+        line.setPosition(QPointF(0, height))
+        height += spacing
+    layout.endLayout()
+    return layout, height
 
 
 class TileAssetCache:
@@ -778,7 +853,7 @@ class Tile(QWidget):
         self._content_revision = 0
         self.setAccessibleName(label)
         if action:
-            self.setToolTip(label)
+            self.setToolTip(inline_tooltip(label))
             self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -961,12 +1036,17 @@ class Tile(QWidget):
             y = self.padding
             for text, size, alignment in entries:
                 face = font(size)
-                flags = Qt.TextFlag.TextWrapAnywhere | INFO_ALIGNMENT[alignment]
-                height = QFontMetricsF(face).boundingRect(
-                    QRect(0, 0, inner, 0).toRectF(), flags, text
-                ).height()
-                rect = QRect(self.padding, y, inner, math.ceil(height))
-                self.lines.append((rect, face, flags, text))
+                if inline_html(text) is None:
+                    flags = Qt.TextFlag.TextWrapAnywhere | INFO_ALIGNMENT[alignment]
+                    height = QFontMetricsF(face).boundingRect(
+                        QRect(0, 0, inner, 0).toRectF(), flags, text
+                    ).height()
+                    rect = QRect(self.padding, y, inner, math.ceil(height))
+                    self.lines.append((rect, face, flags, text, None))
+                else:
+                    layout, height = _info_text_layout(text, face, inner, INFO_ALIGNMENT[alignment])
+                    rect = QRect(self.padding, y, inner, math.ceil(height))
+                    self.lines.append((rect, face, None, text, layout))
                 y += rect.height() + self.padding // 2
             self.resize(width, math.ceil((y + self.padding // 2) * scale))
             return
@@ -1203,7 +1283,8 @@ class Tile(QWidget):
             face.setBold(self is desk.buttons[0])
             painter.setFont(face)
             if desk.sidebar.progress:
-                painter.drawText(self.rect().adjusted(self.height(), 0, 0, 0), ALIGN.AlignVCenter, self.label)
+                draw_inline_text(painter, self.rect().adjusted(self.height(), 0, 0, 0),
+                                 ALIGN.AlignLeft | ALIGN.AlignVCenter, self.label)
         elif self.action and not self.path:
             if not wiping and not self.translucent and background is not None:
                 painter.setPen(QColor("black" if background.lightness() > 145 else "white"))
@@ -1214,7 +1295,8 @@ class Tile(QWidget):
                 return
             painter.drawText(self.rect().adjusted(0, 0, 0, -12), ALIGN.AlignCenter, "+")
             painter.setFont(font(12))
-            painter.drawText(self.rect().adjusted(0, 0, 0, -6), ALIGN.AlignHCenter | ALIGN.AlignBottom, self.label)
+            draw_inline_text(painter, self.rect().adjusted(0, 0, 0, -6),
+                             ALIGN.AlignHCenter | ALIGN.AlignBottom, self.label)
         elif self.action:
             if self.tile_art is not None:
                 side = min(self.width(), self.height())
@@ -1243,17 +1325,22 @@ class Tile(QWidget):
                     painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
                 elif self.tile_foreground is not None:
                     painter.setPen(self.tile_foreground)
+            face = painter.font()
             metrics = painter.fontMetrics()
             width = self.width() - 16
             label = self.label
-            if self.height() >= 96 and metrics.horizontalAdvance(label) > width:
-                split = max((i for i, char in enumerate(label) if char == " "
-                             and metrics.horizontalAdvance(label[:i]) <= width), default=0)
-                if split:
-                    painter.drawText(8, self.height() - 6 - metrics.descent() - metrics.height(), label[:split])
-                    label = label[split + 1:]
-            label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
-            painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
+            if inline_html(label) is None:
+                if self.height() >= 96 and metrics.horizontalAdvance(label) > width:
+                    split = max((i for i, char in enumerate(label) if char == " "
+                                 and metrics.horizontalAdvance(label[:i]) <= width), default=0)
+                    if split:
+                        painter.drawText(8, self.height() - 6 - metrics.descent() - metrics.height(), label[:split])
+                        label = label[split + 1:]
+                label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
+                painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
+            else:
+                _paint_tile_label(painter, QRectF(8, 0, width, self.height() - 7), label, face,
+                                  2 if self.height() >= 96 else 1)
         elif self.lines:
             painter.scale(self.subject_scale, self.subject_scale)
             ink = painter.pen().color() if wiping else desk.ink
@@ -1261,9 +1348,12 @@ class Tile(QWidget):
                 ink = QColor("black" if self.custom_color.lightness() > 145 else "white")
             painter.setPen(ink)
             if self.info:
-                for rect, face, flags, text in self.lines:
+                for rect, face, flags, text, layout in self.lines:
                     painter.setFont(face)
-                    painter.drawText(rect, flags, text)
+                    if layout is None:
+                        painter.drawText(rect, flags, text)
+                    else:
+                        layout.draw(painter, QPointF(rect.left(), rect.top()))
                 painter.end()
                 return
             x = self.subject_width - self.padding if self.right else self.padding
@@ -3525,10 +3615,15 @@ class Desktop(PopupHost, QWidget):
                 header = GroupHeader(canvas, self, group) if apps else QLabel(canvas)
                 if apps:
                     self.group_headers[group] = header
-                header.setTextFormat(Qt.TextFormat.PlainText)
                 header.setFont(font(16 if apps else max(20, round(16 * scale))))
-                header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
-                header.setToolTip(f"{title}  拖动移动分组，单击重命名" if apps else title)
+                rich = inline_html(title)
+                if rich is None:
+                    header.setTextFormat(Qt.TextFormat.PlainText)
+                    header.setText(header.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, group_width))
+                else:
+                    header.setTextFormat(Qt.TextFormat.RichText)
+                    header.setText(rich)
+                header.setToolTip(inline_tooltip(f"{title}  拖动移动分组，单击重命名" if apps else title))
                 header.setStyleSheet(f"color: {self.ink.name()}")
                 header.setGeometry(x, y + ((CELL - 24) // 2 if apps else 0), group_width,
                                    24 if apps else math.ceil(24 * scale))
@@ -3588,7 +3683,7 @@ class Desktop(PopupHost, QWidget):
             badge.setObjectName("desktopInfoTile")
             self._style_subject(badge, INFO_TILE)
             entries = self.sections[0][1]
-            natural = max(QFontMetricsF(font(size)).horizontalAdvance(text) for text, size, _ in entries)
+            natural = max(_text_advance(text, font(size)) for text, size, _ in entries)
             badge_width = min(available, 320, math.ceil(natural) + 22)
             badge.prepare_subject(entries, badge_width, compact=True, info=True)
             # Leave enough scroll travel to uncover the first or last row under the badge.
