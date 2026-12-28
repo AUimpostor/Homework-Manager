@@ -180,6 +180,119 @@ def _opacity_menu(menu, current):
     return actions
 
 
+class _ShellFileOperation(ct.Structure):
+    if ct.sizeof(ct.c_void_p) == 4:
+        _pack_ = 1
+    _fields_ = [
+        ("owner", wt.HWND), ("operation", wt.UINT),
+        ("sources", wt.LPCWSTR), ("destination", wt.LPCWSTR),
+        ("flags", wt.WORD), ("aborted", wt.BOOL),
+        ("mappings", ct.c_void_p), ("title", wt.LPCWSTR),
+    ]
+
+
+def _transfer_to_folder(owner, paths, destination, move):
+    try:
+        target = destination.resolve(strict=True)
+        if not target.is_dir():
+            raise NotADirectoryError(str(destination))
+        for path in paths:
+            source = path.resolve(strict=True)
+            if source == target or source in target.parents:
+                raise ValueError(f"不能将文件夹放入自身或其子目录：{path}")
+            if path.parent.resolve(strict=True) == target:
+                raise ValueError(f"项目已在目标目录中：{path.name}")
+
+        # SHFileOperationW expects double-NUL terminated lists, including the destination
+        sources = ct.create_unicode_buffer("\0".join(map(str, paths)) + "\0")
+        folder = ct.create_unicode_buffer(str(target) + "\0")
+        request = _ShellFileOperation(
+            owner, 1 if move else 2, ct.cast(sources, wt.LPCWSTR),
+            ct.cast(folder, wt.LPCWSTR), 0x0040,  # FOF_ALLOWUNDO
+        )
+        result = ct.windll.shell32.SHFileOperationW(ct.byref(request))
+        if result and not request.aborted:
+            raise OSError(f"Windows 文件操作错误 0x{result:X}")
+    except (OSError, ValueError, RuntimeError) as error:
+        show_windows_notification(f"无法将项目放入 {destination}：{error}", "桌面")
+
+
+def _transfer_size_check(paths):
+    size = count = 0
+    pending = [path for path in paths if path.is_dir()]
+    try:
+        pending = [path.resolve(strict=True) for path in pending]
+        while pending:
+            path = pending.pop()
+            stat = path.lstat()
+            if path.is_dir() and not path.is_symlink():
+                with os.scandir(path) as entries:
+                    pending.extend(Path(entry.path) for entry in entries)
+            else:
+                count += 1
+                size += stat.st_size
+            if size >= 400 * 1024 * 1024 or count >= 10:
+                return True, False
+        return False, False
+    except OSError:
+        return True, True
+
+
+def _create_folder_shortcuts(paths, destination):
+    try:
+        target = destination.resolve(strict=True)
+        if not target.is_dir():
+            raise NotADirectoryError(str(destination))
+        sources = [str(path.absolute()) for path in paths]
+        for source in sources:
+            if not Path(source).exists():
+                raise FileNotFoundError(source)
+        script = r'''
+$ErrorActionPreference = 'Stop'
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$shell = New-Object -ComObject WScript.Shell
+foreach ($source in $request.sources) {
+    $name = [System.IO.Path]::GetFileName($source.TrimEnd('\'))
+    if ($name.EndsWith(':')) { $name = $name.TrimEnd(':') }
+    if (-not $name) { $name = '快捷方式' }
+    if ($name.EndsWith('.lnk', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($name)
+    }
+    $base = "$name - 快捷方式"
+    $number = 1
+    while ($true) {
+        $suffix = if ($number -eq 1) { '' } else { " ($number)" }
+        $link = [System.IO.Path]::Combine($request.destination, "$base$suffix.lnk")
+        try {
+            $stream = [System.IO.File]::Open($link, [System.IO.FileMode]::CreateNew)
+            $stream.Close()
+            break
+        } catch [System.IO.IOException] {
+            if (-not [System.IO.File]::Exists($link)) { throw }
+            $number++
+        }
+    }
+    try {
+        $shortcut = $shell.CreateShortcut($link)
+        $shortcut.TargetPath = $source
+        $shortcut.Save()
+    } catch {
+        [System.IO.File]::Delete($link)
+        throw
+    }
+}
+'''
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            input=json.dumps({"sources": sources, "destination": str(target)}, ensure_ascii=True).encode("ascii"),
+            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode:
+            raise OSError(result.stderr.decode("gbk", errors="replace").strip() or "创建快捷方式失败")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        show_windows_notification(f"无法在 {destination} 创建快捷方式：{error}", "桌面")
+
+
 def _menu_icon(action, icon):
     action.setIcon(make_icon(icon, "#25252a", 16))
     return action
@@ -1515,6 +1628,7 @@ class DesktopLayer:
 
 class Desktop(PopupHost, QWidget):
     property_ready = Signal(object)
+    transfer_checked = Signal(object)
     shutdown = Signal()
     config_changed = Signal()
 
@@ -1611,6 +1725,7 @@ class Desktop(PopupHost, QWidget):
         self.buttons.extend(self._sidebar_tile(item) for item in config["desktop_sidebar_items"])
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
         self.property_ready.connect(self._show_application_properties, Qt.ConnectionType.QueuedConnection)
+        self.transfer_checked.connect(self._finish_transfer_check, Qt.ConnectionType.QueuedConnection)
         self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -3266,6 +3381,63 @@ class Desktop(PopupHost, QWidget):
         if y < 32 or y > self.height() - 32:
             bar.setValue(bar.value() + (-18 if y < 32 else 18))
 
+    def _folder_at(self, point):
+        canvas = self.scroll.widget()
+        tile = canvas.childAt(canvas.mapFrom(self, point))
+        if isinstance(tile, Tile) and tile.slot and tile.slot[1] >= 0:
+            group, index = tile.slot
+            item = self.board["groups"][group]["tiles"][index]
+            if item.get("type") == "folder":
+                return tile, Path(item["path"])
+        return None
+
+    def _choose_transfer(self, point, paths, destination, can_move):
+        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        folder_name = destination.name or str(destination)
+        copy = _menu_icon(menu.addAction(f"复制到“{folder_name}”"), "\uE8C8")
+        move = _menu_icon(menu.addAction(f"移动到“{folder_name}”"), "\uE8DE")
+        move.setEnabled(can_move)
+        shortcut = _menu_icon(menu.addAction(f"在“{folder_name}”创建快捷方式"), "\uE71B")
+        menu.addSeparator()
+        _menu_icon(menu.addAction("取消"), "\uE711")
+        selected = menu.exec_at(point)
+        menu.deleteLater()
+        if selected in (copy, move):
+            move_selected = selected == move
+            def check():
+                self.transfer_checked.emit((paths, destination, move_selected, _transfer_size_check(paths)))
+            threading.Thread(target=check, daemon=True).start()
+        elif selected == shortcut:
+            threading.Thread(target=_create_folder_shortcuts, args=(paths, destination)).start()
+
+    def _finish_transfer_check(self, result):
+        paths, destination, move, (confirm, incomplete) = result
+        def start():
+            threading.Thread(target=_transfer_to_folder,
+                             args=(int(self.winId()), paths, destination, move)).start()
+        if not confirm:
+            start()
+            return
+        operation = "移动" if move else "复制"
+        detail = ("无法完整检查所选文件夹的体积和文件数量" if incomplete else
+                  "所选文件夹达到 400 MiB 或包含至少 10 个文件")
+        names = "、".join(f"“{path.name or str(path)}”" for path in paths if path.is_dir())
+        def accept():
+            self.close_popup_page()
+            start()
+        self.show_top_level_popup(
+            f"确认{operation}", fullscreen=True, width=560, height=320, entries=[
+                {"type": "text", "text": (
+                    f"{detail}，这可能是误操作\n\n"
+                    f"整个 {names} 下的**所有内容**将会被{operation}到“{destination}”！\n\n"
+                    "你确定吗？"
+                )},
+                {"type": "actions", "footer": True, "buttons": [
+                    {"label": "继续", "callback": accept},
+                    {"label": "取消", "color": self.accent, "callback": self.close_popup_page},
+                ]},
+            ])
+
     def dragMoveEvent(self, event):
         self._scroll_drag_edge(event.position().y())
         self._accept_drag(event)
@@ -3277,6 +3449,8 @@ class Desktop(PopupHost, QWidget):
             if self._drag_ghost is not None:
                 self._drag_ghost.move(point - source.origin)
             self._tile_drop(source, point, preview=True)
+        elif folder := self._folder_at(point):
+            self.grid_preview.display(folder[0].geometry())
         else:
             group, _ = self.slot_at(point)
             board = deepcopy(self.board)
@@ -3305,9 +3479,22 @@ class Desktop(PopupHost, QWidget):
                 return
             event.setDropAction(Qt.DropAction.MoveAction)
         elif event.possibleActions() & Qt.DropAction.CopyAction:
-            group, _ = self.slot_at(point)
-            paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
-            self.pin(group, paths, self.drop_position(point, group, QPoint()))
+            urls = event.mimeData().urls()
+            paths = [Path(url.toLocalFile()) for url in urls if url.isLocalFile()]
+            folder = self._folder_at(point)
+            if folder:
+                if not paths or len(paths) != len(urls) or not all(map(supported, paths)):
+                    event.ignore()
+                    return
+                destination = folder[1]
+                position = self.mapToGlobal(point)
+                can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
+                # Finish the source drag first. Only the shell operation may remove originals.
+                QTimer.singleShot(0, self, lambda: self._choose_transfer(
+                    position, paths, destination, can_move))
+            else:
+                group, _ = self.slot_at(point)
+                self.pin(group, paths, self.drop_position(point, group, QPoint()))
             event.setDropAction(Qt.DropAction.CopyAction)
         else:
             event.ignore()

@@ -178,7 +178,9 @@ class MarkdownMenu(QMenu):
             role = (QPalette.ColorRole.HighlightedText
                     if option.state & QStyle.StateFlag.State_Selected else QPalette.ColorRole.Text)
             painter.setFont(option.font)
-            painter.setPen(option.palette.color(role))
+            group = (QPalette.ColorGroup.Normal if option.state & QStyle.StateFlag.State_Enabled
+                     else QPalette.ColorGroup.Disabled)
+            painter.setPen(option.palette.color(group, role))
             icon_column = (
                 max(option.maxIconWidth, 20)
                 if option.menuHasCheckableItems or option.maxIconWidth else 0

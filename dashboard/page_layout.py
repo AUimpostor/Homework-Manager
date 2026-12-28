@@ -206,6 +206,9 @@ def standard_dashboard_menu_style(scale, *, custom_arrow=False):
             background: #d8d8d8;
             color: #242328;
         }}
+        QMenu#settingsCancelMenu::item:disabled {{
+            color: #858585;
+        }}
     """
     if custom_arrow:
         style += """
