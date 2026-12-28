@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from appIdentity import (
     is_app_registered,
     register_app,
+    register_uninstall_entry,
     registered_app_version,
     registered_uninstall_command,
 )
@@ -143,6 +144,11 @@ class StartupPrompt:
         self._attach(popup)
 
     def _overwrite_registry(self):
+        try:
+            register_uninstall_entry()
+        except OSError as error:
+            self._show_exit_error("注册表更新失败", str(error))
+            return
         if not self._show_welcome(force=True):
             self._finish("continue")
 
