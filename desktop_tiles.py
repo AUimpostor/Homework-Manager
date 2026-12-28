@@ -97,8 +97,13 @@ def group_extent(group):
 
 
 def group_layout(groups, columns, legacy_width=None):
+    return board_layout(groups, columns, legacy_width)[0]
+
+
+def board_layout(groups, columns, legacy_width=None):
     """Resolve group footprints without overwriting saved positions on narrow screens."""
     boxes = []
+    tile_positions = []
     for group in groups:
         def number(key, default):
             value = group.get(key)
@@ -107,6 +112,7 @@ def group_layout(groups, columns, legacy_width=None):
         minimum, _ = group_extent(group)
         width = min(columns, max(minimum, number("width", 8)))
         positions = layout_group(group, width * CELL - 4, legacy_width=legacy_width)
+        tile_positions.append(positions)
         rows = max((y + SIZES[t["size"]][1] for (_, y), t in zip(positions, group_tiles(group))),
                    default=1)
         height = max(rows + 1, number("height", 0))
@@ -124,7 +130,7 @@ def group_layout(groups, columns, legacy_width=None):
         boxes.append((x, y, width, height))
         if any(type(group.get(k)) is not int or not 0 <= group[k] <= 100000 for k in ("x", "y")):
             group.update(x=x, y=y)
-    return boxes
+    return boxes, tile_positions
 
 
 def grid_positions(tiles, columns, moving=None):

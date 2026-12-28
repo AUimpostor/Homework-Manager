@@ -29,7 +29,7 @@ import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -72,7 +72,8 @@ from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     APPS_FOLDER, is_application,
-    CELL, SIZES, SIZE_LABELS, TILES_FILE, grid_columns, grid_positions, group_extent, group_layout, group_tiles, layout_group, pack_tiles,
+    CELL, SIZES, SIZE_LABELS, TILES_FILE, board_layout, grid_columns, grid_positions,
+    group_extent, group_layout, group_tiles, layout_group, pack_tiles,
     read_board, save_board, supported,
 )
 from desktop_tile_assets import (
@@ -1683,6 +1684,9 @@ class Desktop(PopupHost, QWidget):
         except (OSError, ValueError):
             self.subject_styles = None
         self.data = []
+        self._checked_at = None
+        self._check_at = None
+        self._assignments = []
         self.sections = []
         self.error = ""
         self.stamp = None
@@ -1733,7 +1737,6 @@ class Desktop(PopupHost, QWidget):
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self.refresh)
         self.file_watcher.directoryChanged.connect(self.refresh)
-        self._watch_data_files()
         self.refresh()
         QTimer.singleShot(0, self._prepare_apps)
 
@@ -1948,12 +1951,27 @@ class Desktop(PopupHost, QWidget):
     def reload_config(self):
         self.refresh(reload_config=True)
 
+    def _assignment_sections(self, now, changed):
+        # Clock ticks must not postpone the next schedule check. Recheck on clock rollback.
+        if (changed or self.error or self._checked_at is None or now < self._checked_at
+                or (self._check_at is not None and now >= self._check_at)):
+            sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
+            _, delay = schedule_snapshot(self.data, now)
+            self._check_at = now + timedelta(milliseconds=delay) if delay is not None else None
+            self._assignments = sections
+        self._checked_at = now
+        delay = None if self._check_at is None else math.ceil((self._check_at - now).total_seconds() * 1000)
+        return self._assignments, delay
+
     def refresh(self, *_args, reload_config=False):
         self._watch_data_files()
         acrylic_enabled = bool(self.config.get("dashboard_full_acrylic", True))
         try:
             source = self.archive_path or ASSIGNMENTS
-            stamp = (str(source), source.stat().st_mtime_ns) if source.exists() else (str(source), 0)
+            try:
+                stamp = (str(source), source.stat().st_mtime_ns)
+            except FileNotFoundError:
+                stamp = (str(source), 0)
             changed = stamp != self.stamp or reload_config
             if reload_config:
                 previous = self.config
@@ -1970,11 +1988,10 @@ class Desktop(PopupHost, QWidget):
                 self.archive_time = backup_modified_time(source) if stamp[1] else ""
                 self.stamp = stamp
             now = datetime.now()
-            sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
-            _, delay = schedule_snapshot(self.data, now)
+            sections, delay = self._assignment_sections(now, changed)
             lines = info_lines(self.config, self.archive_time, now)
             if lines:
-                sections.insert(0, ("", lines, INFO_TILE))
+                sections = [("", lines, INFO_TILE), *sections]
                 clock = self.config["desktop_info_items"]["clock"]
                 if clock["enabled"] and "%value%" in clock["format"]:
                     seconds = 1 if "%ss%" in clock["value_format"] else 60 - now.second
@@ -2433,15 +2450,17 @@ class Desktop(PopupHost, QWidget):
             label = "应用" if isinstance(path, str) else path.stem
             show_windows_notification(f"无法打开 {label}", "桌面")
 
-    def _tile_colors(self):
+    def _tile_styles(self):
         canvas = self.scroll.widget()
+        colors, opacities = {}, {}
         if canvas is None:
-            return {}
-        if self.apps:
-            return {tile.slot: tile.custom_color for tile in canvas.findChildren(Tile)
-                    if tile.slot is not None}
-        return {tile.subject: tile.custom_color for tile in canvas.findChildren(Tile)
-                if tile.subject is not None}
+            return colors, opacities
+        for tile in canvas.findChildren(Tile):
+            key = tile.slot if self.apps else tile.subject
+            if key is not None:
+                colors[key] = tile.custom_color
+                opacities[key] = tile.opacity
+        return colors, opacities
 
     def _animate_tile_colors(self, before):
         if not before:
@@ -2451,16 +2470,6 @@ class Desktop(PopupHost, QWidget):
             key = tile.slot if self.apps else tile.subject
             if key in before and before[key] != tile.custom_color:
                 tile.start_color_wipe(before[key], tile.custom_color)
-
-    def _tile_opacities(self):
-        canvas = self.scroll.widget()
-        if canvas is None:
-            return {}
-        if self.apps:
-            return {tile.slot: tile.opacity for tile in canvas.findChildren(Tile)
-                    if tile.slot is not None}
-        return {tile.subject: tile.opacity for tile in canvas.findChildren(Tile)
-                if tile.subject is not None}
 
     def _animate_tile_opacities(self, before):
         if not before:
@@ -2513,8 +2522,7 @@ class Desktop(PopupHost, QWidget):
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
             return
         self._finish_touch_edit()
-        before_colors = self._tile_colors()
-        before_opacities = self._tile_opacities()
+        before_colors, before_opacities = self._tile_styles()
         before_geometries = self._canvas_geometries() if resized else {}
         origins = {}
         snapshot = None
@@ -3022,8 +3030,7 @@ class Desktop(PopupHost, QWidget):
             show_windows_notification(f"无法保存磁贴样式：{error}", "桌面")
             return
         self.subject_styles = styles
-        before_colors = self._tile_colors() if not self.apps else {}
-        before_opacities = self._tile_opacities() if not self.apps else {}
+        before_colors, before_opacities = self._tile_styles() if not self.apps else ({}, {})
         self.arrange()
         self._animate_tile_colors(before_colors)
         self._animate_tile_opacities(before_opacities)
@@ -3647,6 +3654,7 @@ class Desktop(PopupHost, QWidget):
         preferred_width = round(18 * anchor * max(1., math.sqrt(available / (80 * anchor))))
         limit = max(1, self.height() - 44)
         indices = range(len(tiles))
+        measured = [None] * len(tiles)
 
         def pack(order):
             heights = [0] * count
@@ -3657,11 +3665,17 @@ class Desktop(PopupHost, QWidget):
                 heights[column] += sizes[i] + gutter
             return max(heights) - gutter, positions
 
-        def measure(i):
-            title, entries, _ = sections[i]
+        def prepare(i):
             tile = tiles[i]
-            tile.prepare_subject(entries, width, levels[grades[i]] / 22, compact)
-            sizes[i] = tile.height() + (header if title else 0)
+            key = width, levels[grades[i]] / 22, compact
+            if measured[i] != key:
+                tile.prepare_subject(sections[i][1], *key)
+                measured[i] = key
+            return tile
+
+        def measure(i):
+            tile = prepare(i)
+            sizes[i] = tile.height() + (header if sections[i][0] else 0)
             rows[i] = tile.row_count
 
         levels = [anchor, round(anchor * .92), max(22, round(anchor * .85))]
@@ -3706,8 +3720,8 @@ class Desktop(PopupHost, QWidget):
                 break
 
         height, positions, header, width, gap, count, grades, compact = best
-        for i, tile in enumerate(tiles):
-            tile.prepare_subject(sections[i][1], width, levels[grades[i]] / 22, compact)
+        for i in indices:
+            prepare(i)
         return height, positions, header, scale, count, width, gap
 
     def _position_info(self):
@@ -3754,24 +3768,24 @@ class Desktop(PopupHost, QWidget):
             legacy_width = min(412, (available - (columns - 1) * gap) // columns)
             self.grid_count = grid_columns(available)
             group_width = self.grid_count * CELL
-            self.group_boxes = group_layout(self.board["groups"], self.grid_count, legacy_width) if self.board else []
+            board_groups = self.board["groups"] if self.board else []
+            self.group_boxes, tile_positions = board_layout(board_groups, self.grid_count, legacy_width)
             margin = (self.width() - group_width) // 2 - left
         canvas = QWidget(self)
         canvas.hide()
+        canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         if apps:
             self.group_rects = []
             self.group_headers = {}
         height = 0 if apps else 48
         has_info = bool(not apps and self.sections and self.sections[0][2] == INFO_TILE)
-        sections = self.sections[int(has_info):]
-        groups = [(title, items) for title, items, _ in sections]
         if apps:
             self.grid_left = margin
-            groups = [(g["name"], group_tiles(g)) for g in self.board["groups"]] if self.board else []
-            canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            groups = [(g["name"], group_tiles(g)) for g in board_groups]
             canvas.customContextMenuRequested.connect(lambda point: self.tile_menu(canvas.mapTo(self, point)))
         else:
-            canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            sections = self.sections[int(has_info):]
+            groups = [(title, items) for title, items, _ in sections]
             canvas.customContextMenuRequested.connect(
                 lambda point: self.assignment_menu(canvas.mapToGlobal(point))
             )
@@ -3816,8 +3830,7 @@ class Desktop(PopupHost, QWidget):
                                    24 if apps else math.ceil(24 * scale))
                 y += CELL if apps else header_height
             if apps:
-                positions = layout_group(self.board["groups"][group], group_width)
-                for index, (dx, dy, w, h) in enumerate(pack_tiles(items, group_width, positions)):
+                for index, (dx, dy, w, h) in enumerate(pack_tiles(items, group_width, tile_positions[group])):
                     item = items[index]
                     if item is self.board["groups"][group].get("add_tile"):
                         tile = Tile(canvas, self, "添加", lambda: None)
