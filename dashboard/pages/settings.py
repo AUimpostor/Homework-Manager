@@ -592,8 +592,8 @@ class DashboardSettingsPage(DashboardPage):
 
     def _import_window_rules(self, *_):
         browse = SettingsBrowseEdit("JSON (*.json)", title="选择窗口规则")
-        strict = SettingsSwitch()
-        strict.setChecked(False)
+        ignore = SettingsSwitch()
+        ignore.setChecked(False)
 
         def commit():
             try:
@@ -604,7 +604,7 @@ class DashboardSettingsPage(DashboardPage):
             matches = [rule["match"] for rule in self._window_rules]
             before = len(matches)
             for rule in rules:
-                if not strict.isChecked():
+                if ignore.isChecked():
                     for key in OPTIONAL_FIELDS:
                         rule["match"].pop(key, None)
                 if rule["match"] not in matches:
@@ -619,8 +619,8 @@ class DashboardSettingsPage(DashboardPage):
         self._window_popup("导入窗口规则", [{
             "type": "item", "label": "WindowProbe 文件", "control": browse
         }, {
-            "type": "item", "label": "保留尺寸和窗口属性限制", "control": strict,
-            "note": "关闭时仅匹配进程名、窗口类名和标题，所有符合条件的窗口都会隐藏",
+            "type": "item", "label": "忽略窗口尺寸和窗口属性", "control": ignore,
+            "note": "启用时，不会匹配窗口尺寸和窗口属性",
         }], commit)
 
     def _edit_window_rule(self, index=None):
