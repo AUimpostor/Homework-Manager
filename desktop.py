@@ -915,8 +915,8 @@ class _TileEditButtons(QWidget):
             rect.moveCenter(self.mapFromParent(QPoint(x, y)))
             return rect
 
-        if tile.slot[1] != -1:
-            self.buttons["remove"] = button(max(bounds.top(), box.top()))
+        self.buttons["remove_add" if tile.slot[1] == -1 else "remove"] = button(
+            max(bounds.top(), box.top()))
         self.buttons["more"] = button(min(bounds.bottom(), box.bottom()))
 
     def button_at(self, global_point):
@@ -938,7 +938,8 @@ class _TileEditButtons(QWidget):
         painter.setBrush(QColor("white"))
         for name, rect in self.buttons.items():
             painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
-            paint_icon(painter, rect, "\uE77A" if name == "remove" else "\uE712", QColor("#25252a"), 18)
+            icon = {"remove": "\uE77A", "remove_add": "\uE74D"}.get(name, "\uE712")
+            paint_icon(painter, rect, icon, QColor("#25252a"), 18)
         painter.end()
 
 
@@ -2250,6 +2251,8 @@ class Desktop(PopupHost, QWidget):
                 if edit and edit.button_at(point.toPoint()) == button:
                     if button == "remove":
                         self._unpin_tile(tile.slot)
+                    elif button == "remove_add":
+                        self._remove_add_tile(tile.slot[0])
                     else:
                         # 先让 Qt 完成 TouchEnd 分发，再进入菜单的嵌套事件循环
                         anchor = self.mapFromGlobal(point.toPoint())
@@ -3112,6 +3115,11 @@ class Desktop(PopupHost, QWidget):
         board["groups"][group]["tiles"].pop(index)
         self.commit(board, removed=slot)
 
+    def _remove_add_tile(self, group):
+        board = deepcopy(self.board)
+        board["groups"][group]["add_tile"] = False
+        self.commit(board, removed=(group, -1))
+
     def tile_menu(self, point, *, touch_tile=None):
         if not self.apps or not self.board:
             return
@@ -3175,7 +3183,7 @@ class Desktop(PopupHost, QWidget):
                 for i, other in enumerate(groups):
                     if i != group:
                         actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
-            if index == -1:
+            if index == -1 and touch_tile is None:
                 actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
         if index is None and group is not None:
             self._add_group_actions(menu, actions, section, groups)
@@ -3309,8 +3317,7 @@ class Desktop(PopupHost, QWidget):
         elif command == "remove":
             return self._unpin_tile((group, index))
         elif command == "remove_add":
-            section["add_tile"] = False
-            return self.commit(board, removed=(group, -1))
+            return self._remove_add_tile(group)
         elif command == "restore_add":
             section.pop("add_tile")
             return self.commit(board, restored=(group, -1))
