@@ -29,6 +29,20 @@
           "text_template": "推送总数：{push_count} 次成功推送，共 {push_email_count} 封邮件、{push_dingtalk_count} 个接收群组"
         }
       ]
+    },
+    {
+      "type": "title",
+      "label": "维护",
+      "children": [
+        {
+          "type": "link",
+          "label": "移除所有数据",
+          "mode": "goto",
+          "action": {
+            "$binding": "reset_config"
+          }
+        }
+      ]
     }
   ]
 }

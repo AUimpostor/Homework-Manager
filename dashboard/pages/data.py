@@ -291,6 +291,7 @@ class DashboardDataPage(DashboardPage):
         page, _ = self._new_category()
         entries = _load_dashboard_entries("data/overview.json", {
             "stats": self._overview_stats,
+            "reset_config": self._reset_config,
         })
         return self._render_schema(page, entries)
 
@@ -330,7 +331,6 @@ class DashboardDataPage(DashboardPage):
             "export_backup": self._export_backup,
             "restore_backup": self._restore_backup,
             "delete_backup": self._delete_backup,
-            "reset_config": self._reset_config,
         })
         self._render_schema(page, entries)
         components = self._category_components[page]

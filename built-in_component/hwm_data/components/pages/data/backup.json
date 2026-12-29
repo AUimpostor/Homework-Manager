@@ -58,20 +58,6 @@
         }
       },
       "object_name": ""
-    },
-    {
-      "type": "title",
-      "label": "维护",
-      "children": [
-        {
-          "type": "link",
-          "label": "移除所有数据",
-          "mode": "goto",
-          "action": {
-            "$binding": "reset_config"
-          }
-        }
-      ]
     }
   ]
 }
