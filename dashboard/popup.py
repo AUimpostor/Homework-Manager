@@ -651,6 +651,7 @@ class DashboardPopupLayer(QWidget):
 
     def start(self):
         self.dashboard._input_guard.acquire("popup_open")
+        self._fit_page_editors(self.stack.currentWidget())
         if self._backdrop is not None:
             self._backdrop.shadeOpacity = 0.0
             self._backdrop.show()
@@ -670,6 +671,7 @@ class DashboardPopupLayer(QWidget):
         self._stack_previous = previous
         self._stack_replace = replace
         self.dashboard._input_guard.acquire("popup_page")
+        self._fit_page_editors(self.stack.currentWidget())
         if self._backdrop is not None and not self._backdrop.isVisible():
             self._backdrop.shadeOpacity = 1.0
             self._backdrop.show()
@@ -848,11 +850,19 @@ class DashboardPopupLayer(QWidget):
         return self
 
     def _fit_page_editors(self, page):
+        # 先按浮窗的目标尺寸完成布局，避免初始尺寸产生的临时滚动范围进入首帧
+        for widget in (self, self.panel, self.stack, page):
+            if widget.layout() is not None:
+                widget.layout().activate()
         for editor in page.findChildren(LongTextEdit):
             viewport_width = editor.viewport().width()
             self._fit_editor_layout(editor)
             if editor.viewport().width() != viewport_width:
                 self._fit_editor_layout(editor)
+        for widget in (page, *page.findChildren(QWidget)):
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+            if widget.layout() is not None:
+                widget.layout().activate()
 
     def _fit_editor_layout(self, editor):
         editor.fit_document_height()
