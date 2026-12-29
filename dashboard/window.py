@@ -29,7 +29,6 @@ from PySide6.QtCore import (
     QObject,
     QPropertyAnimation,
     QSize,
-    QThreadPool,
     QTimer,
     Qt,
     Signal,
@@ -121,10 +120,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         super().__init__()
         self._page_registry = {}
         self._page_instances = {}
-        # 档案恢复会重建编辑页，所有页面共用同一个串行发送队列
-        self._assignment_sync_pool = QThreadPool(self)
-        self._assignment_sync_pool.setMaxThreadCount(1)
-        QApplication.instance().aboutToQuit.connect(self._assignment_sync_pool.waitForDone)
         self._builtin_packages = builtin_packages()
         config = load_config(CONFIG_FILE)
         self._active_component_ids = {key for key in self._builtin_packages if active_builtin_enabled(config, key)}

@@ -25,7 +25,7 @@ import time
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from config import component_custom_directory
+from config import component_custom_directory, read_shared_bytes, replace_with_retry
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.navigation import DashboardPageRegistration
 from dashboard.resources import APPLICATION_DIR
@@ -87,7 +87,7 @@ class DashboardComponentHost:
 
     def _read_component_permission_grants(self):
         try:
-            raw = self._component_grants_path.read_bytes()
+            raw = read_shared_bytes(self._component_grants_path, 256 * 1024 + 1)
         except FileNotFoundError:
             return {}
         if len(raw) > 256 * 1024:
@@ -159,7 +159,7 @@ class DashboardComponentHost:
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self._component_grants_path)
+            replace_with_retry(temporary, self._component_grants_path)
         finally:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)

@@ -87,6 +87,7 @@ class ScheduleWakeup:
         if not self._stop:
             raise ctypes.WinError()
         self._watch = ComponentDirectoryWatch(directory, recursive=False)
+        self.directory_changed = True
 
     def set(self):
         _set_event_handle(self._stop)
@@ -109,17 +110,20 @@ class ScheduleWakeup:
         if self._watch.handle:
             handles.append(self._watch.handle)
         else:
-            seconds = min(seconds, 1)
+            seconds = 1 if seconds is None else min(seconds, 1)
         if extra_handle:
             handles.append(extra_handle)
         try:
-            result = _wait_for_any(handles, max(1, math.ceil(seconds * 1000)))
+            timeout = 0xFFFFFFFF if seconds is None else max(1, math.ceil(seconds * 1000))
+            result = _wait_for_any(handles, timeout)
         except OSError:
             self._watch.close()
             _wait_for_event(self._stop, 1000)
             result = None
         # Re-arm before the caller checks timestamps to avoid missing a write.
-        self._watch.changed()
+        self.directory_changed = result != 258 or not self._watch.handle
+        if self.directory_changed:
+            self._watch.changed()
         return bool(reload_event and result == 1)
 
 
@@ -143,10 +147,10 @@ INSTANCE_MUTEXES = {
     "desktop": "Local\\HomeworkManagerDesktopInstance",
     "dashboard": "Local\\dashboardInstance",
 }
-DISPLAY_ASSIGNMENT_MAPPING = "Local\\HomeworkManagerDisplayAssignments"
-DISPLAY_ASSIGNMENT_MUTEX = "Local\\HomeworkManagerDisplayAssignmentsMutex"
-DISPLAY_ASSIGNMENT_CAPACITY = 8 * 1024 * 1024
-DISPLAY_ASSIGNMENT_HEADER_SIZE = 12
+ASSIGNMENT_EVENTS = {
+    "display": "Local\\HomeworkManagerDisplayAssignmentsChanged",
+    "desktop": "Local\\HomeworkManagerDesktopAssignmentsChanged",
+}
 
 _INSTANCE_MUTEX_HANDLES = []
 
@@ -509,157 +513,19 @@ def notify_config_saved():
             _signal_event(name)
 
 
-def notify_display_refresh():
-    if sys.platform == "win32":
-        _signal_event(CONFIG_RELOAD_EVENTS["display"])
-
-
-def create_display_assignment_channel():
-    """Create the shared-memory channel owned by the display process."""
+def notify_document_saved(filename):
     if sys.platform != "win32":
-        return None
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateFileMappingW.restype = ctypes.c_void_p
-    kernel32.CreateFileMappingW.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
-        ctypes.c_ulong, ctypes.c_ulong, ctypes.c_wchar_p,
-    ]
-    kernel32.MapViewOfFile.restype = ctypes.c_void_p
-    kernel32.MapViewOfFile.argtypes = [
-        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
-        ctypes.c_ulong, ctypes.c_size_t,
-    ]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.CreateFileMappingW(
-        ctypes.c_void_p(-1), None, 0x04, 0,
-        DISPLAY_ASSIGNMENT_CAPACITY, DISPLAY_ASSIGNMENT_MAPPING,
-    )
-    if not handle:
-        raise ctypes.WinError()
-    view = kernel32.MapViewOfFile(
-        handle, 0x000F001F, 0, 0, DISPLAY_ASSIGNMENT_CAPACITY
-    )
-    if not view:
-        error = ctypes.WinError()
-        kernel32.CloseHandle(handle)
-        raise error
-    ctypes.memset(view, 0, DISPLAY_ASSIGNMENT_HEADER_SIZE)
-    return handle, view
-
-
-def close_display_assignment_channel(channel):
-    if channel is None or sys.platform != "win32":
         return
-    handle, view = channel
-    kernel32 = ctypes.windll.kernel32
-    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.UnmapViewOfFile(view)
-    kernel32.CloseHandle(handle)
+    if filename == "config.json":
+        notify_config_saved()
+    elif filename == "assignment.json":
+        for name in ASSIGNMENT_EVENTS.values():
+            _signal_event(name)
 
 
-def _lock_display_assignment_channel():
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    kernel32.CreateMutexW.argtypes = [
-        ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.CreateMutexW(
-        None, False, DISPLAY_ASSIGNMENT_MUTEX
-    )
-    if not handle:
-        raise ctypes.WinError()
-    result = kernel32.WaitForSingleObject(handle, 5000)
-    if result not in (0, 0x80):
-        kernel32.CloseHandle(handle)
-        raise TimeoutError("等待显示器作业 IPC 锁超时")
-    return handle
-
-
-def notify_display_assignments_updated(data, *, saved_file=None):
-    """Publish a complete assignment snapshot without making the display reread its file."""
-    if sys.platform != "win32":
-        return False
-    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-    if len(payload) > DISPLAY_ASSIGNMENT_CAPACITY - DISPLAY_ASSIGNMENT_HEADER_SIZE:
-        raise ValueError("作业数据超过显示器 IPC 大小限制")
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenFileMappingW.restype = ctypes.c_void_p
-    kernel32.OpenFileMappingW.argtypes = [
-        ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p
-    ]
-    kernel32.MapViewOfFile.restype = ctypes.c_void_p
-    kernel32.MapViewOfFile.argtypes = [
-        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
-        ctypes.c_ulong, ctypes.c_size_t,
-    ]
-    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
-    lock = _lock_display_assignment_channel()
-    mapping = None
-    view = None
-    try:
-        # 在锁内检查，避免排队期间发生的档案恢复或新编辑被旧快照覆盖
-        if saved_file is not None:
-            path, original = saved_file
-            current = path.stat()
-            if (not os.path.samestat(original, current)
-                    or original.st_mtime_ns != current.st_mtime_ns
-                    or original.st_size != current.st_size):
-                return False
-        mapping = kernel32.OpenFileMappingW(
-            0x0006, False, DISPLAY_ASSIGNMENT_MAPPING
-        )
-        if not mapping:
-            return False
-        view = kernel32.MapViewOfFile(
-            mapping, 0x0006, 0, 0, DISPLAY_ASSIGNMENT_CAPACITY
-        )
-        if not view:
-            raise ctypes.WinError()
-        generation = ctypes.c_ulonglong.from_address(view).value
-        ctypes.memmove(view + DISPLAY_ASSIGNMENT_HEADER_SIZE, payload, len(payload))
-        ctypes.c_ulong.from_address(view + 8).value = len(payload)
-        ctypes.c_ulonglong.from_address(view).value = generation + 1
-    finally:
-        if view:
-            kernel32.UnmapViewOfFile(view)
-        if mapping:
-            kernel32.CloseHandle(mapping)
-        kernel32.ReleaseMutex(lock)
-        kernel32.CloseHandle(lock)
-    notify_display_refresh()
-    return True
-
-
-def read_display_assignment_snapshot(channel, *, after_generation=0):
-    """Read the latest snapshot while holding the cross-process IPC mutex."""
-    if channel is None or sys.platform != "win32":
-        return None
-    _handle, view = channel
-    kernel32 = ctypes.windll.kernel32
-    lock = _lock_display_assignment_channel()
-    try:
-        generation = ctypes.c_ulonglong.from_address(view).value
-        length = ctypes.c_ulong.from_address(view + 8).value
-        if generation <= after_generation:
-            return None
-        if length > DISPLAY_ASSIGNMENT_CAPACITY - DISPLAY_ASSIGNMENT_HEADER_SIZE:
-            raise ValueError("显示器 IPC 作业数据长度无效")
-        payload = ctypes.string_at(view + DISPLAY_ASSIGNMENT_HEADER_SIZE, length)
-    finally:
-        kernel32.ReleaseMutex(lock)
-        kernel32.CloseHandle(lock)
-    try:
-        return generation, json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("显示器 IPC 作业数据无效") from error
+def create_assignment_event(component):
+    if sys.platform == "win32":
+        return _create_event(ASSIGNMENT_EVENTS[component])
 
 
 def show_windows_notification(message, title="提醒"):
@@ -973,9 +839,9 @@ def wait_for_config_reload(event):
     return _wait_for_event(event)
 
 
-def wait_for_display_event(shutdown_event, reload_event):
-    """Wait on both events with shutdown taking precedence."""
-    handles = [handle for handle in (shutdown_event, reload_event) if handle]
+def wait_for_display_event(shutdown_event, reload_event, assignment_event=None):
+    """Wait for shutdown or document changes with shutdown taking precedence."""
+    handles = [handle for handle in (shutdown_event, reload_event, assignment_event) if handle]
     if not handles:
         return None
     return handles[_wait_for_any(handles)]

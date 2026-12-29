@@ -89,7 +89,6 @@ from dashboard.widgets.scrolling import (
     TITLE_THEME_PARAMETER_UI,
 )
 from runtime import (
-    notify_config_saved,
     show_restart_notification,
     show_windows_notification,
     show_archive_notice,
@@ -1556,7 +1555,6 @@ class DashboardSettingsPage(DashboardPage):
             # Dictionary equality ignores subject order, which both editor views use.
             subjects_changed = self._subjects is not None and self._subjects != self._saved_subjects
             self._save_editing_config(updated)
-            notify_config_saved()
             if subjects_changed or any(
                 updated[key] != self._config.get(key)
                 for key in ("assignment_subjects", "assignment_subjects_empty", "assignment_overview")

@@ -19,15 +19,19 @@ import copy
 import hashlib
 import ctypes
 import json
+import mmap
 import ntpath
+import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
@@ -519,8 +523,7 @@ def load_custom_params(application_dir, directory, defaults_table, name, label):
             "加载{}自定义数据时出现错误".format(label),
         )
 
-    with path.open("r", encoding="utf-8") as source:
-        loaded = json.load(source)
+    loaded = read_json_file(path)
     if not isinstance(loaded, dict):
         raise ValueError("{}自定义数据文件必须是 JSON 对象".format(label))
     return {key: loaded.get(key, value) for key, value in defaults.items()}
@@ -556,8 +559,7 @@ def save_custom_params(application_dir, directory, defaults_table, name, params)
     target_dir.mkdir(parents=True, exist_ok=True)
     path = target_dir / "{}.json".format(name)
     if path.is_file():
-        with path.open("r", encoding="utf-8") as source:
-            existing = json.load(source)
+        existing = read_json_file(path)
         if isinstance(existing, dict):
             normalized = {**existing, **normalized}
     _save_json(path, normalized)
@@ -607,11 +609,107 @@ def default_assignment_data(config=None):
     return [{subject: []} for subject in subject_names(config or {}, DEFAULT_SUBJECTS)]
 
 
+def _open_shared_handle(path, access):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong,
+                                  ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    # FILE_SHARE_READ | WRITE | DELETE, OPEN_EXISTING
+    handle = kernel.CreateFileW(str(path), access, 7, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return kernel, handle
+
+
+def read_shared_bytes(path, limit=-1):
+    """Allow atomic replacement while a reader holds the previous version."""
+    if sys.platform != "win32":
+        with Path(path).open("rb") as stream:
+            return stream.read(limit)
+    import msvcrt
+
+    kernel, handle = _open_shared_handle(path, 0x80000000)  # GENERIC_READ
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        return stream.read(limit)
+
+
+def read_json_file(path):
+    return json.loads(read_shared_bytes(path).decode("utf-8-sig"))
+
+
+_DOCUMENT_LOCK = threading.RLock()
+_CACHE_SIZE = 8 * 1024 * 1024
+_SNAPSHOT_HEADER = struct.Struct("<32sI")  # file version, payload length
+
+
+@lru_cache(maxsize=2)
+def _document_cache(key):
+    # Anonymous paging-file mappings survive while at least one process uses them.
+    tag = "Local\\HomeworkManagerSnapshot-" + hashlib.sha256(key.encode()).hexdigest()
+    return mmap.mmap(-1, _CACHE_SIZE, tagname=tag)
+
+
+def _cache_for(path):
+    if sys.platform == "win32":
+        try:
+            return _document_cache(str(path.resolve()).casefold())
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _version(info):
+    return hashlib.sha256(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()).digest()
+
+
+def _store_snapshot(cache, version, payload):
+    # Invalidate first so an interrupted writer never leaves a partial snapshot valid.
+    start = _SNAPSHOT_HEADER.size
+    cache[:start] = bytes(start)
+    if len(payload) <= _CACHE_SIZE - start:
+        cache[start:start + len(payload)] = payload
+        _SNAPSHOT_HEADER.pack_into(cache, 0, version, len(payload))
+
+
+def _load_document(path):
+    payload = None
+    with _file_lock(_DOCUMENT_LOCK, path, "Document"):
+        cache = _cache_for(path)
+        if cache is not None:
+            version = _version(path.stat())
+            cached_version, size = _SNAPSHOT_HEADER.unpack_from(cache)
+            start = _SNAPSHOT_HEADER.size
+            if cached_version == version and 0 < size <= _CACHE_SIZE - start:
+                payload = cache[start:start + size]
+        if payload is None:
+            payload = read_shared_bytes(path)
+            if cache is not None and version == _version(path.stat()):
+                _store_snapshot(cache, version, payload)
+    return json.loads(payload.decode("utf-8-sig"))
+
+
+def _commit_document(path, temporary, payload):
+    with _file_lock(_DOCUMENT_LOCK, path, "Document"):
+        identity = temporary.stat()
+        cache = _cache_for(path)
+        replace_with_retry(temporary, path)
+        if cache is not None:
+            _store_snapshot(cache, _version(identity), payload)
+    if sys.platform == "win32":
+        from runtime import notify_document_saved
+        notify_document_saved(path.name)
+    return identity
+
+
 def load_config(config_file):
     config = DEFAULT_CONFIG.copy()
     try:
-        with Path(config_file).open("r", encoding="utf-8-sig") as source:
-            document = json.load(source)
+        document = _load_document(Path(config_file))
     except (OSError, ValueError):
         return config
     if not isinstance(document, dict):
@@ -663,7 +761,7 @@ def load_config(config_file):
 
 
 def save_config(config_file, config):
-    _save_json(Path(config_file), dict(config))
+    _save_json(Path(config_file), dict(config), shared=True)
 
 
 _STORAGE_LOCK = threading.Lock()
@@ -706,8 +804,7 @@ def _storage_lock(storage_file):
 
 def _load_storage_unlocked(storage_file):
     try:
-        with Path(storage_file).open("r", encoding="utf-8-sig") as source:
-            storage = json.load(source)
+        storage = read_json_file(storage_file)
         return storage if isinstance(storage, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -718,14 +815,21 @@ def load_storage(storage_file):
         return _load_storage_unlocked(storage_file)
 
 
-def _save_json(path, document):
+def _save_json(path, document, *, shared=False, indent=4):
+    payload = json.dumps(document, ensure_ascii=False, indent=indent) + "\n"
+    return _save_payload(path, payload.encode("utf-8"), shared)
+
+
+def _save_payload(path, payload, shared):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
     try:
-        with temporary.open("w", encoding="utf-8") as target:
-            json.dump(document, target, ensure_ascii=False, indent=4)
-            target.write("\n")
-        _replace_with_retry(temporary, path)
+        temporary.write_bytes(payload)
+        if shared:
+            return _commit_document(path, temporary, payload)
+        identity = temporary.stat()
+        replace_with_retry(temporary, path)
+        return identity
     finally:
         try:
             temporary.unlink(missing_ok=True)
@@ -752,8 +856,7 @@ def update_storage(storage_file, updates):
 def load_assignment_data(assignment_file, *, config=None):
     assignment_path = Path(assignment_file)
     try:
-        # 先关闭文件再解析，缩短 Windows 上阻止其他进程替换文件的时间
-        data = json.loads(assignment_path.read_text(encoding="utf-8"))
+        data = _load_document(assignment_path)
         if isinstance(data, dict):
             if "english" in data and "foreign_language" not in data:
                 if config is None:
@@ -781,7 +884,30 @@ def load_assignment_data(assignment_file, *, config=None):
     return data
 
 
-def _replace_with_retry(temporary, path):
+def _replace_open_file(temporary, path):
+    """Use FileRenameInfoEx so existing shared readers can finish on the old file."""
+    class RenameInfo(ctypes.Structure):
+        _fields_ = [("flags", ctypes.c_ulong), ("root", ctypes.c_void_p),
+                    ("length", ctypes.c_ulong), ("name", ctypes.c_wchar * 1)]
+
+    name = os.path.abspath(path).encode("utf-16-le")
+    buffer = ctypes.create_string_buffer(ctypes.sizeof(RenameInfo) + len(name))
+    info = RenameInfo.from_buffer(buffer)
+    info.flags = 3  # FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+    info.length = len(name)
+    ctypes.memmove(ctypes.addressof(buffer) + RenameInfo.name.offset, name, len(name))
+    kernel, handle = _open_shared_handle(temporary, 0x10000)  # DELETE
+    try:
+        kernel.SetFileInformationByHandle.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong
+        ]
+        return bool(kernel.SetFileInformationByHandle(handle, 22, buffer, len(buffer)))
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
+def replace_with_retry(temporary, path):
+    temporary = Path(temporary)
     # Windows 读取句柄可能短暂阻止替换，限制同步保存的等待时间
     delays = iter((0.01, 0.02, 0.04, 0.08))
     while True:
@@ -791,6 +917,12 @@ def _replace_with_retry(temporary, path):
         except OSError as error:
             if getattr(error, "winerror", None) not in (5, 32, 33):
                 raise
+            if sys.platform == "win32":
+                try:
+                    if _replace_open_file(temporary, path):
+                        return
+                except OSError:
+                    pass  # Keep the original error and bounded retry on older systems.
             delay = next(delays, None)
             if delay is None:
                 raise
@@ -799,8 +931,6 @@ def _replace_with_retry(temporary, path):
 
 def save_assignment_data(assignment_file, data):
     path = Path(assignment_file)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
     if isinstance(data, list):
         normalized = {}
         for item in data:
@@ -811,18 +941,7 @@ def save_assignment_data(assignment_file, data):
     else:
         raise ValueError("作业数据必须是 JSON 对象")
     snapshot = json.dumps(normalized, ensure_ascii=False, indent=4)
-    try:
-        with temporary.open("w", encoding="utf-8") as target:
-            target.write(snapshot)
-            target.write("\n")
-        identity = temporary.stat()
-        _replace_with_retry(temporary, path)
-    except OSError:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass  # 保留原始保存错误
-        raise
+    identity = _save_payload(path, (snapshot + "\n").encode(), path.name == "assignment.json")
     return snapshot, identity
 
 
@@ -851,9 +970,7 @@ def default_stats():
 def load_stats(application_dir):
     stats = default_stats()
     try:
-        loaded = json.loads(
-            stats_file(application_dir).read_text(encoding="utf-8")
-        )
+        loaded = read_json_file(stats_file(application_dir))
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return stats
     if not isinstance(loaded, dict):
@@ -936,8 +1053,10 @@ def backup_created_at(path):
     return datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_ctime))
 
 
-def backup_modified_time(path):
-    return datetime.fromtimestamp(Path(path).stat().st_mtime).strftime(
+def backup_modified_time(path, *, info=None):
+    if info is None:
+        info = Path(path).stat()
+    return datetime.fromtimestamp(info.st_mtime).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
 
@@ -1188,10 +1307,17 @@ def restore_backup(application_dir, backup_type, backup_path, create_automatic_b
                 automatic=True,
             )
             shutil.copy2(assignment_file, automatic)
-        shutil.copy2(backup_path, assignment_file)
+        _restore_document(backup_path, assignment_file)
         return
     if create_automatic_backup:
         create_config_backup(application_dir)
-    shutil.copy2(
-        backup_path, data_directory(application_dir) / "config.json"
-    )
+    _restore_document(backup_path, data_directory(application_dir) / "config.json")
+
+
+def _restore_document(source, path):
+    temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary)
+        _commit_document(path, temporary, temporary.read_bytes())
+    finally:
+        temporary.unlink(missing_ok=True)

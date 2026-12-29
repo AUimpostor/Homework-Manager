@@ -88,7 +88,7 @@ from display import (
 from inline_markdown import draw_inline_text, formatted_text_layout, inline_html, inline_layout, inline_tooltip
 from runtime import (
     acquire_single_instance, activate_window, close_shutdown_event,
-    close_config_reload_event, create_config_reload_event,
+    close_config_reload_event, create_config_reload_event, create_assignment_event,
     create_shutdown_event, enable_high_dpi, request_main_action, request_shutdown,
     ask_window_elevation, show_windows_notification, wait_for_display_event,
 )
@@ -1644,6 +1644,7 @@ class Desktop(PopupHost, QWidget):
     transfer_checked = Signal(object)
     shutdown = Signal()
     config_changed = Signal()
+    assignments_changed = Signal()
 
     def __init__(self, config):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -1745,10 +1746,14 @@ class Desktop(PopupHost, QWidget):
         self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self._tick)
+        self.assignments_changed.connect(self._active_changed, Qt.ConnectionType.QueuedConnection)
         self.file_watcher = QFileSystemWatcher(self)
-        self.file_watcher.fileChanged.connect(self.refresh)
-        self.file_watcher.directoryChanged.connect(self.refresh)
+        self.directory_timer = QTimer(self)
+        self.directory_timer.setSingleShot(True)
+        self.directory_timer.setInterval(100)
+        self.directory_timer.timeout.connect(self.refresh)
+        self.file_watcher.directoryChanged.connect(self._directory_changed)
         self.refresh()
         QTimer.singleShot(0, self._prepare_apps)
 
@@ -1791,14 +1796,29 @@ class Desktop(PopupHost, QWidget):
             tile.load_assets(futures[tile.path])
         return self._app_canvas
 
-    def _watch_data_files(self):
-        watched = set(self.file_watcher.files()) | set(self.file_watcher.directories())
-        for path in (ASSIGNMENTS.parent, ASSIGNMENTS, self.archive_path):
-            if path is None:
-                continue
-            name = str(path)
-            if name not in watched and path.exists():
-                self.file_watcher.addPath(name)
+    def _tick(self):
+        self.refresh(check_source=False)
+
+    def _active_changed(self):
+        if self.archive_path is None:
+            self.refresh()
+
+    def _directory_changed(self, _directory):
+        # Coalesce temporary file creation and rename from external editors.
+        if not self.directory_timer.isActive():
+            self.directory_timer.start()
+
+    def _watch_directory(self, source):
+        directory = str(source.parent)
+        watched = self.file_watcher.directories()
+        for name in watched:
+            if name != directory:
+                self.file_watcher.removePath(name)
+        if directory not in watched and not self.file_watcher.addPath(directory):
+            # Retry only while the directory is missing or monitoring is unavailable.
+            self.directory_timer.start(1000)
+        else:
+            self.directory_timer.setInterval(100)
 
     def _sidebar_tile(self, item):
         kind = item.get("type")
@@ -1961,7 +1981,7 @@ class Desktop(PopupHost, QWidget):
         self.window_rules.stop()
 
     def reload_config(self):
-        self.refresh(reload_config=True)
+        self.refresh(reload_config=True, check_source=False)
 
     def _assignment_sections(self, now, changed):
         # Clock ticks must not postpone the next schedule check. Recheck on clock rollback.
@@ -1975,15 +1995,18 @@ class Desktop(PopupHost, QWidget):
         delay = None if self._check_at is None else math.ceil((self._check_at - now).total_seconds() * 1000)
         return self._assignments, delay
 
-    def refresh(self, *_args, reload_config=False):
-        self._watch_data_files()
+    def refresh(self, *_args, reload_config=False, check_source=True):
         acrylic_enabled = bool(self.config.get("dashboard_full_acrylic", True))
         try:
             source = self.archive_path or ASSIGNMENTS
-            try:
-                stamp = (str(source), source.stat().st_mtime_ns)
-            except FileNotFoundError:
-                stamp = (str(source), 0)
+            stamp = self.stamp
+            if check_source:
+                self._watch_directory(source)
+                try:
+                    info = source.stat()
+                    stamp = (str(source), info.st_mtime_ns, info.st_ino, info.st_size)
+                except FileNotFoundError:
+                    stamp = (str(source), 0)
             changed = stamp != self.stamp or reload_config
             if reload_config:
                 previous = self.config
@@ -1996,8 +2019,8 @@ class Desktop(PopupHost, QWidget):
                     raw = _read_json_archive(source)
                     self.data = [{subject: items} for subject, items in raw.items()]
                 else:
-                    self.data = load_assignment_data(source) if stamp[1] else []
-                self.archive_time = backup_modified_time(source) if stamp[1] else ""
+                    self.data = load_assignment_data(source, config=self.config) if stamp[1] else []
+                self.archive_time = backup_modified_time(source, info=info) if stamp[1] else ""
                 self.stamp = stamp
             now = datetime.now()
             sections, delay = self._assignment_sections(now, changed)
@@ -4027,6 +4050,7 @@ def main():
         TILE_ASSET_CACHE.cache_dir = Path(cache_root) / "tile-icons-v1"
     event = create_shutdown_event("desktop")
     reload_event = create_config_reload_event("desktop")
+    assignment_event = create_assignment_event("desktop")
     listener = None
     try:
         window = Desktop(config)
@@ -4044,10 +4068,14 @@ def main():
 
         def listen():
             while True:
-                if wait_for_display_event(event, reload_event) == event:
+                changed = wait_for_display_event(event, reload_event, assignment_event)
+                if changed == event:
                     window.shutdown.emit()
                     return
-                window.config_changed.emit()
+                if changed == assignment_event:
+                    window.assignments_changed.emit()
+                else:
+                    window.config_changed.emit()
 
         if event:
             listener = threading.Thread(target=listen, daemon=True)
@@ -4059,6 +4087,7 @@ def main():
             request_shutdown("desktop")
             listener.join()
         close_config_reload_event(reload_event)
+        close_config_reload_event(assignment_event)
         close_shutdown_event(event)
 
 

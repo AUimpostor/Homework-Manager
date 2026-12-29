@@ -149,13 +149,11 @@ def draw_assignment_item(painter, x, baseline, item, font, right_aligned, width,
 
 from runtime import (
     close_config_reload_event,
-    close_display_assignment_channel,
     close_shutdown_event,
     create_config_reload_event,
-    create_display_assignment_channel,
+    create_assignment_event,
     create_shutdown_event,
     enable_high_dpi,
-    read_display_assignment_snapshot,
     wait_for_display_event,
     wake_display_listener,
 )
@@ -1015,7 +1013,6 @@ class AssignmentDisplay(QWidget):
         except (OSError, json.JSONDecodeError, ValueError) as error:
             print("刷新作业列表失败：{}".format(error))
             return
-        # 保存作业也会触发此事件，配置未变时不必重新排版即将被替换的旧快照
         if self._transition_suppressed:
             self._tiles.clear()
         self._transition_timer.stop()
@@ -1082,13 +1079,13 @@ def main():
     enable_high_dpi()
     # 尽早创建退出事件，避免启动过程中收到的退出请求被漏掉。
     shutdown_event = create_shutdown_event("display")
-    assignment_channel = None
+    assignment_event = None
     reload_event = None
     listener = None
     closing = threading.Event()
     try:
         reload_event = create_config_reload_event()
-        assignment_channel = create_display_assignment_channel()
+        assignment_event = create_assignment_event("display")
         config, sections, assignment_data = load_document()
         app = QApplication(sys.argv)
         app.setApplicationName(APP_NAME)
@@ -1104,25 +1101,22 @@ def main():
         window.show()
 
         def listen():
-            last_generation = 0
             while not closing.is_set():
-                event = wait_for_display_event(shutdown_event, reload_event)
+                event = wait_for_display_event(shutdown_event, reload_event, assignment_event)
                 if closing.is_set() or event is None:
                     return
                 if event == shutdown_event:
                     window.shutdown_requested.emit()
                     return
-                window.reload_requested.emit()
+                if event == reload_event:
+                    window.reload_requested.emit()
+                    continue
                 try:
-                    snapshot = read_display_assignment_snapshot(
-                        assignment_channel, after_generation=last_generation
-                    )
+                    data = load_assignment_data(ASSIGNMENT_FILE)
                 except (OSError, TimeoutError, ValueError) as error:
                     print("读取作业 IPC 更新失败：{}".format(error))
                 else:
-                    if snapshot is not None:
-                        last_generation = snapshot[0]
-                        window.assignment_snapshot_requested.emit(snapshot[1])
+                    window.assignment_snapshot_requested.emit(data)
 
         # 事件循环开始后再监听，避免窗口在进入 exec 之前被关闭导致进程无法退出。
         listener = threading.Thread(target=listen, daemon=True, name="display-events")
@@ -1131,10 +1125,10 @@ def main():
     finally:
         closing.set()
         if listener is not None and listener.is_alive():
-            wake_display_listener(shutdown_event or reload_event)
+            wake_display_listener(shutdown_event or reload_event or assignment_event)
             listener.join()
         close_config_reload_event(reload_event)
-        close_display_assignment_channel(assignment_channel)
+        close_config_reload_event(assignment_event)
         close_shutdown_event(shutdown_event)
 
 

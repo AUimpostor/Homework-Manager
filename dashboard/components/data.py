@@ -24,7 +24,7 @@ import os
 import re
 import tempfile
 
-from config import component_custom_directory
+from config import component_custom_directory, read_shared_bytes, replace_with_retry
 
 
 _DATA_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -118,8 +118,7 @@ class ComponentDataStore:
 
     def read(self):
         try:
-            with self.path.open("rb") as source:
-                raw = source.read(_DATA_LIMIT + 1)
+            raw = read_shared_bytes(self.path, _DATA_LIMIT + 1)
         except FileNotFoundError:
             return copy.deepcopy(self.defaults)
         if len(raw) > _DATA_LIMIT:
@@ -172,7 +171,7 @@ class ComponentDataStore:
                 target.write(encoded)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, self.path)
+            replace_with_retry(temporary, self.path)
         finally:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)

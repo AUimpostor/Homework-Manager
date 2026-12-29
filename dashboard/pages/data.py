@@ -33,7 +33,6 @@ from config import (
     create_manual_backup,
     data_directory,
     list_backups,
-    load_assignment_data,
     load_config,
     load_stats,
     next_backup_path,
@@ -468,7 +467,8 @@ class DashboardDataPage(DashboardPage):
         )
 
     def _after_restore(self):
-        notify_config_saved()
+        if self._backup_type == "custom":
+            notify_config_saved()
         settings_page = self.dashboard._page_instances.get("settings")
         if settings_page is not None:
             settings_page._config = load_config(CONFIG_FILE)
@@ -487,14 +487,6 @@ class DashboardDataPage(DashboardPage):
                 pass
         elif self._backup_type == "assignment":
             self.dashboard.invalidate_assignment_page()
-            data = load_assignment_data(
-                data_directory(APPLICATION_DIR) / "assignment.json"
-            )
-            try:
-                from runtime import notify_display_assignments_updated
-                notify_display_assignments_updated(data)
-            except (OSError, TimeoutError, ValueError):
-                pass
         self._refresh_backups()
         show_windows_notification(
             "已应用{}档案".format(self._backup_type_label()), "应用完成"

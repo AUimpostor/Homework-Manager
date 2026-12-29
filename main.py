@@ -67,7 +67,6 @@ from runtime import (
     request_shutdown,
     stop_main_control_wait,
     SHUTDOWN_EVENTS,
-    notify_display_assignments_updated,
     wait_for_main_action,
     wait_for_splash_event,
     show_windows_notification,
@@ -159,7 +158,6 @@ def reset_assignment_if_new_day():
                             changed = True
         if changed:
             save_assignment_data(assignment_file, assignment)
-            notify_display_assignments_updated(assignment)
             if not assignment_missing:
                 show_windows_notification("已隐藏无计划的作业", "重置完成")
 
@@ -765,14 +763,17 @@ def _scheduled_push_loop(stop_event):
     path = DATA_DIR / SETTINGS_NAME
     stamp = schedule = None
     last_attempt = None
+    retry = False
     while not stop_event.is_set():
         delay = 30
         try:
             now = datetime.now()
-            current = _file_stamp(path)
-            if current != stamp:
-                schedule = load_push_schedule(RESOURCE_DIR)
-                stamp = current
+            if retry or stop_event.directory_changed:
+                current = _file_stamp(path)
+                if current != stamp:
+                    schedule = load_push_schedule(RESOURCE_DIR)
+                    stamp = current
+                retry = False
             sent = None
             if schedule and now.weekday() in schedule[0]:
                 target = now.replace(hour=schedule[1][0], minute=schedule[1][1],
@@ -798,6 +799,7 @@ def _scheduled_push_loop(stop_event):
                 except OSError:
                     pass
         except Exception as error:
+            retry = True
             delay = 1
             try:
                 with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
@@ -1122,7 +1124,7 @@ def main():
                     menu_stamp = None
                 handle = package_watch.handle or parent_watch.handle
                 reload_config = stop_event.wait(
-                    30 if handle and menu_stamp is not None else 2,
+                    None if handle and menu_stamp is not None else 2,
                     extra_handle=handle, reload_event=menu_reload,
                 )
         finally:

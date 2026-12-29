@@ -29,7 +29,6 @@ import re
 import sys
 import threading
 import time
-import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -38,7 +37,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from assignment_schedule import visible_assignment_sections
 from config import (
     ASSIGNMENT_SUBJECT_NAMES, assignment_marker, numbered_assignments, data_directory,
-    load_config, load_assignment_data, subject_names,
+    load_config, load_assignment_data, subject_names, read_json_file, _save_json,
 )
 from appIdentity import APP_ID
 
@@ -126,8 +125,7 @@ def load_push_schedule(directory=APP_DIR):
     """Read only scheduling fields without decrypting delivery credentials."""
     path = data_directory(directory) / SETTINGS_NAME
     try:
-        with path.open("r", encoding="utf-8") as stream:
-            settings = json.load(stream)
+        settings = read_json_file(path)
     except FileNotFoundError:
         return None
     if not isinstance(settings, dict) or not settings.get("schedule_enabled"):
@@ -140,8 +138,7 @@ def load_push_schedule(directory=APP_DIR):
 def load_settings(directory=APP_DIR):
     path = data_directory(directory) / SETTINGS_NAME
     try:
-        with path.open("r", encoding="utf-8") as stream:
-            loaded = json.load(stream)
+        loaded = read_json_file(path)
         result = dict(DEFAULTS)
         result.update(loaded)
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
@@ -210,14 +207,7 @@ def save_settings(settings, directory=APP_DIR):
         subscriber["secret"] = _protect(
             subscriber.get("secret", ""), "HWM Dingtalk secret"
         )
-    temporary = path.with_suffix(path.suffix + ".{}.tmp".format(uuid.uuid4().hex))
-    try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    _save_json(path, value, indent=2)
 
 
 def assignment_text(directory=APP_DIR, *, now=None, config=None):

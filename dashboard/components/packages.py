@@ -36,6 +36,7 @@ from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
 from appInfo import APP_NAME
+from config import read_shared_bytes, replace_with_retry
 
 
 _ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -151,8 +152,7 @@ ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": f"随 {APP_NAME} �
 
 def _read_tray_grants(grants_path):
     try:
-        with Path(grants_path).open("rb") as stream:
-            raw = stream.read(256 * 1024 + 1)
+        raw = read_shared_bytes(grants_path, 256 * 1024 + 1)
         if len(raw) <= 256 * 1024:
             grants = json.loads(raw.decode("utf-8-sig"))
             if isinstance(grants, dict):
@@ -1213,8 +1213,7 @@ def discover_components(directory):
 
 def read_enabled_components(path):
     try:
-        with path.open("rb") as stream:
-            raw = stream.read(_JSON_LIMIT + 1)
+        raw = read_shared_bytes(path, _JSON_LIMIT + 1)
     except FileNotFoundError:
         return set()
     if len(raw) > _JSON_LIMIT:
@@ -1234,7 +1233,7 @@ def write_enabled_components(path, enabled):
             temporary = stream.name
             json.dump(sorted(enabled), stream, ensure_ascii=False, indent=2)
             stream.write("\n")
-        os.replace(temporary, path)
+        replace_with_retry(temporary, path)
         temporary = None
     finally:
         if temporary is not None:

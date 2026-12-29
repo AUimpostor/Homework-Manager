@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
+from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, QTimer, Signal, Qt
 from PySide6.QtGui import QGuiApplication
 
 from runtime import create_shutdown_event, wait_for_shutdown, close_shutdown_event
@@ -46,9 +46,16 @@ class LifecycleHost(QObject):
         self.deadline = None
         self.closed = False
         self.grant_signature = None
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(self._queue_grant_check)
         self.timer = QTimer(self)
-        self.timer.setInterval(750)
+        self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.check_grants)
+
+    def _queue_grant_check(self, *_):
+        if self.running and not self.closed and not self.deadline:
+            if not self.timer.isActive() or self.timer.remainingTime() > 50:
+                self.timer.start(50)
 
     def report(self, *fields):
         log_lifecycle(self.root, *fields)
@@ -68,10 +75,21 @@ class LifecycleHost(QObject):
         if not self.running:
             self.timer.stop()
             return
+        if not self.deadline and not self.closed:
+            watched = self.watcher.directories()
+            for directory in (self.root / "data", self.root / "components"):
+                if str(directory) not in watched and not self.watcher.addPath(str(directory)):
+                    self.timer.start(750)
         try:
             paths = [self.root / "data" / name for name in ("components_enabled.json", "component_permissions.json")]
             paths.extend(self.root / "components" / package.filename for package, _ in self.running.values())
-            signature = [(path, path.stat().st_mtime_ns) if path.exists() else (path, None) for path in paths]
+            signature = []
+            for path in paths:
+                try:
+                    info = path.stat()
+                    signature.append((path, info.st_ino, info.st_mtime_ns, info.st_size))
+                except FileNotFoundError:
+                    signature.append((path, None))
             if not force and signature == self.grant_signature:
                 return
             self.grant_signature = signature
@@ -108,8 +126,7 @@ class LifecycleHost(QObject):
                         continue
                     if not self.deadline and isinstance(process, QProcess):
                         self.running.setdefault(process, (package, []))[1].append(item)
-                        if not self.timer.isActive():
-                            self.timer.start()
+                        self._queue_grant_check()
                         process.finished.connect(lambda *_, p=process: self.running.pop(p, None))
                         process.errorOccurred.connect(lambda error, p=process: self.running.pop(p, None)
                                                      if error == QProcess.ProcessError.FailedToStart else None)

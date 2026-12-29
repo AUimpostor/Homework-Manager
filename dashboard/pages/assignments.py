@@ -16,12 +16,11 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import copy
-import json
 import re
 from datetime import datetime
 from itertools import count
 
-from PySide6.QtCore import QEasingCurve, QObject, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -83,21 +82,6 @@ def _dictionary_fields(value):
         yield match, options
 
 
-class _DisplaySync(QObject):
-    finished = Signal(int, str)
-
-    def publish(self, revision, snapshot, saved_file):
-        from runtime import notify_display_assignments_updated
-
-        try:
-            data = [{key: value} for key, value in json.loads(snapshot).items()]
-            updated = notify_display_assignments_updated(data, saved_file=saved_file)
-            message = "作业已保存并同步到显示器" if updated else "作业已保存"
-        except (OSError, ValueError) as error:
-            message = f"作业已保存；显示器热更新失败：{error}"
-        self.finished.emit(revision, message)
-
-
 class DashboardAssignmentPage(DashboardPage):
     """Subject-based assignment editor embedded in the modern dashboard."""
 
@@ -139,10 +123,6 @@ class DashboardAssignmentPage(DashboardPage):
         self.search.setPlaceholderText("查找项目和功能")
         self.status = MarkdownLabel("更改会立即保存", self)
         self.status.hide()
-        self._save_revision = 0
-        self._display_sync = _DisplaySync()
-        self._display_sync.finished.connect(self._display_sync_finished, Qt.ConnectionType.QueuedConnection)
-        self._sync_pool = dashboard._assignment_sync_pool
         self._visibility_timer = QTimer(self)
         self._visibility_timer.setSingleShot(True)
         self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -375,25 +355,16 @@ class DashboardAssignmentPage(DashboardPage):
             icon="\uE73E",
         )
 
-    def _display_sync_finished(self, revision, message):
-        if revision == self._save_revision:
-            self.status.setText(message)
-
     def _persist_assignments(self):
         path = data_directory(APPLICATION_DIR) / "assignment.json"
         try:
-            snapshot, identity = save_assignment_data(path, self.assignments)
+            save_assignment_data(path, self.assignments)
         except (OSError, TypeError, ValueError) as error:
             self.dashboard.show_message_popup("保存作业失败", str(error))
             self.assignments = self._load_assignments()
             self._refresh_assignment_views()
             return False
         self.status.setText("作业已保存")
-        self._save_revision += 1
-        revision, sync = self._save_revision, self._display_sync
-        # 每份快照都包含全部科目，仅保留最新的待发送任务
-        self._sync_pool.clear()
-        self._sync_pool.start(lambda: sync.publish(revision, snapshot, (path, identity)))
         return True
 
     def _toggle_assignment_visibility(self, subject, index):
