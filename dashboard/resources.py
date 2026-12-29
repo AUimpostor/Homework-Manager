@@ -16,26 +16,18 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from pathlib import Path
-import sys
 
+from appInfo import application_dir, resource_dir
 from config import data_directory
 
 DASHBOARD_ROOT = Path(__file__).resolve().parent.parent
 
-APPLICATION_DIR = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else DASHBOARD_ROOT
-)
+APPLICATION_DIR = application_dir()
 
 CONFIG_FILE = data_directory(APPLICATION_DIR) / "config.json"
 
 
-LICENSE_BUNDLE_DIR = (
-    Path(getattr(sys, "_MEIPASS", APPLICATION_DIR)) / "distribution-licenses"
-    if getattr(sys, "frozen", False)
-    else APPLICATION_DIR
-)
+LICENSE_BUNDLE_DIR = resource_dir() / "distribution-licenses"
 
 
 def file_stamp(path):

@@ -16,3 +16,12 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 """Third-party dashboard component support."""
+
+
+def unique_json_keys(pairs, *, context=""):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"{context}重复字段：{key}")
+        result[key] = value
+    return result

@@ -21,6 +21,12 @@ from pathlib import Path, PurePosixPath
 from dashboard.components.packages import builtin_packages
 
 
+def fallback_route_label(route):
+    if route.startswith("hwm:"):
+        return route[4:].replace("/", " › ")
+    return route
+
+
 def registered_page_card_details(config=None, application_dir=None):
     """Return registered page cards as (page_id, title, glyph) tuples."""
     from config import data_directory, load_config

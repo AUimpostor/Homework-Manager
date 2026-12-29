@@ -605,6 +605,14 @@ def subject_names(config, defaults):
     } or defaults
 
 
+def archive_subject_names(config, defaults):
+    """旧档案可能保留 english，显式配置的同名科目优先"""
+    names = subject_names(config, defaults)
+    if "foreign_language" in names and "english" not in names:
+        return {**names, "english": names["foreign_language"]}
+    return names
+
+
 def default_assignment_data(config=None):
     return [{subject: []} for subject in subject_names(config or {}, DEFAULT_SUBJECTS)]
 

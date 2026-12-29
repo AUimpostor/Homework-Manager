@@ -40,6 +40,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.constants import ACCENT
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import (
@@ -260,6 +262,16 @@ class PopupBackdrop(QWidget):
 class PopupHost:
     _popup_layer = None
     _popup_backdrop = None
+
+    def show_message_popup(self, title, message):
+        self.show_top_level_popup(
+            title,
+            entries=_load_dashboard_entries("popup/message.json", {
+                "text": str(message),
+                "close_popup_page": self.close_popup_page,
+                "accent": ACCENT,
+            }),
+        )
 
     def show_top_level_popup(
         self, title, entries=None, description="", custom_content=None,

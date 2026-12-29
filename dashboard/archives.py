@@ -26,7 +26,7 @@ from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter
 
 from assignment_schedule import assignment_is_visible, normalize_schedule
-from config import DEFAULT_CONFIG, subject_names
+from config import DEFAULT_CONFIG, archive_subject_names, subject_names
 from dashboard.constants import ASSIGNMENT_SUBJECT_NAMES
 
 
@@ -216,9 +216,7 @@ def _validate_config_archive(path):
 
 def _uaf_assignments(raw, backup_date, config=None, *, now=None):
     now = now or datetime.now()
-    names = subject_names(config or {}, ASSIGNMENT_SUBJECT_NAMES)
-    if "foreign_language" in names:
-        names = {"english": names["foreign_language"], **names}
+    names = archive_subject_names(config or {}, ASSIGNMENT_SUBJECT_NAMES)
     if not isinstance(raw, dict):
         raise ValueError("作业档案必须按科目分组")
 

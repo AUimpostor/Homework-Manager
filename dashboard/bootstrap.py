@@ -34,7 +34,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from config import load_storage
 from dashboard.constants import MIN_DASHBOARD_WIDTH, WINDOW_TITLE
-from dashboard.resources import CONFIG_FILE, DASHBOARD_ROOT
+from appInfo import resource_dir
+from dashboard.resources import CONFIG_FILE
 from dashboard.scaling import _target_screen, compute_ui_scale
 from dashboard.startup_prompt import run_startup_prompt
 from dashboard.theme import ACCENT, DARK_MODE
@@ -329,7 +330,7 @@ def main():
         f"border: 1px solid {'#606060' if DARK_MODE else '#8a8a8a'};"
         "}"
     )
-    asset_dir = Path(getattr(sys, "_MEIPASS", DASHBOARD_ROOT))
+    asset_dir = resource_dir()
     icon_path = asset_dir / "icon.ico"
     if startup_prompt is not None:
         if icon_path.is_file():

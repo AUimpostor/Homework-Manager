@@ -28,12 +28,11 @@ from PySide6.QtCore import (
     Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QScrollArea,
     QSizePolicy,
     QSpacerItem,
     QStackedWidget,
@@ -48,6 +47,7 @@ from PySide6.QtWidgets import (
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.search import SearchLineEdit
 from dashboard.theme import ACCENT, DARK_MODE
+from dashboard.widgets.scrolling import parent_scroll_area
 from dashboard.widgets.painting import make_icon
 from dashboard.window_effects import PressScaleController
 from inline_markdown import draw_inline_text, inline_html
@@ -104,7 +104,7 @@ class SidebarButton(QToolButton):
                 return
             self._navigation_press_position = event.globalPosition().toPoint()
             self._navigation_dragged = False
-            scroll = _sidebar_scroll_area(self)
+            scroll = parent_scroll_area(self)
             self._navigation_scroll_value = (
                 scroll.verticalScrollBar().value() if scroll else None
             )
@@ -118,7 +118,7 @@ class SidebarButton(QToolButton):
 
     def mouseReleaseEvent(self, event):
         if self._mouse_navigation_only:
-            scroll = _sidebar_scroll_area(self)
+            scroll = parent_scroll_area(self)
             moved = (
                 self._navigation_press_position is not None
                 and (event.globalPosition().toPoint() - self._navigation_press_position).manhattanLength() >= QApplication.startDragDistance()
@@ -182,15 +182,6 @@ class SidebarButton(QToolButton):
         painter.end()
 
 
-def _sidebar_scroll_area(button):
-    widget = button.parentWidget()
-    while widget is not None:
-        if isinstance(widget, QScrollArea):
-            return widget
-        widget = widget.parentWidget()
-    return None
-
-
 class SidebarSelectionBar(QWidget):
     """选中指示条：在导航行之间滑动，取代静态的左边框"""
 
@@ -234,7 +225,7 @@ class SidebarSelectionBar(QWidget):
         if sidebar is None or button is None:
             return False
         nav_stack = getattr(sidebar, "category_nav_stack", None)
-        scroll = _sidebar_scroll_area(button)
+        scroll = parent_scroll_area(button)
         return (
             nav_stack is not None
             and scroll is not None
@@ -246,7 +237,7 @@ class SidebarSelectionBar(QWidget):
         if not self._row_should_show(button):
             return None
         sidebar = self.parentWidget()
-        scroll = _sidebar_scroll_area(button)
+        scroll = parent_scroll_area(button)
         viewport = scroll.viewport()
         band = QRectF(
             QPoint(viewport.mapTo(sidebar, QPoint(0, 0))),
@@ -314,7 +305,7 @@ class SidebarSelectionBar(QWidget):
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Move and self._row_should_show(self._target):
-            if watched is _sidebar_scroll_area(self._target).viewport():
+            if watched is parent_scroll_area(self._target).viewport():
                 self.refresh()
         return super().eventFilter(watched, event)
 

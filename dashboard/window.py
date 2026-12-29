@@ -50,10 +50,8 @@ from PySide6.QtWidgets import (
 from config import data_directory, load_config, save_config, update_storage
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.components.packages import builtin_packages, active_builtin_enabled
-from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.component_host import DashboardComponentHost
 from dashboard.constants import (
-    ACCENT,
     CAPTION_BUTTON_WIDTH,
     MAX_UI_SCALE,
     MIN_DASHBOARD_WIDTH,
@@ -970,16 +968,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             lambda _checked=False: on_confirm()
         )
         return self._popup_action_menu(menu, anchor)
-
-    def show_message_popup(self, title, message):
-        self.show_top_level_popup(
-            title,
-            entries=_load_dashboard_entries("popup/message.json", {
-                "text": str(message),
-                "close_popup_page": self.close_popup_page,
-                "accent": ACCENT,
-            }),
-        )
 
     def _popup_closed(self):
         self._popup_layer = None

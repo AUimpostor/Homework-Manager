@@ -93,7 +93,6 @@ class BuiltinTests(unittest.TestCase):
         save.assert_called_once()
 
     def test_embedded_packages_match_source(self):
-        root = packages._BUILTIN_ROOT
         from build import embed_builtin_components
         with tempfile.TemporaryDirectory() as directory:
             embed_builtin_components(Path(directory))
@@ -102,6 +101,7 @@ class BuiltinTests(unittest.TestCase):
         with patch.object(packages.sys, "frozen", True, create=True), patch.dict(
             "sys.modules", {"_hwm_builtin_components": SimpleNamespace(DOCUMENTS=documents)}
         ):
-            for key, package in source.items():
+            embedded = packages._read_builtin_packages()
+            self.assertEqual(embedded, source)
+            for package in embedded.values():
                 self.assertTrue(package.builtin)
-                self.assertEqual(packages._read_package(root / key, builtin=True), package)

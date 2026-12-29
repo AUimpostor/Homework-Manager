@@ -83,15 +83,11 @@ from appIdentity import (
     registered_app_version,
     registered_install_location_differs,
 )
-from appInfo import APP_NAME, APP_VERSION
+from appInfo import APP_NAME, APP_VERSION, application_dir
 from app_icon import application_icon_path
 
 
-APPLICATION_DIR = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
-)
+APPLICATION_DIR = application_dir()
 RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"

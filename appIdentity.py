@@ -22,7 +22,7 @@ import sys
 import winreg
 from pathlib import Path
 
-from appInfo import APP_ID, APP_NAME, APP_PUBLISHER, APP_URL, APP_VERSION
+from appInfo import APP_ID, APP_NAME, APP_PUBLISHER, APP_URL, APP_VERSION, application_dir
 from app_icon import application_icon_path
 
 REGISTRY_PATH = "Software\\Classes\\AppUserModelId\\" + APP_ID
@@ -50,10 +50,6 @@ def remove_app_registration():
         delete_tree(path)
     shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / (APP_NAME + ".lnk")
     shortcut.unlink(missing_ok=True)
-
-
-def application_dir():
-    return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 
 
 def set_shortcut_app_id(shortcut):

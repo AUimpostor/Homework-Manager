@@ -56,7 +56,7 @@ from config import (
     numbered_assignments,
 )
 from dashboard.archives import _read_json_archive
-from dashboard.builtin_pages import registered_page_card_details
+from dashboard.builtin_pages import fallback_route_label, registered_page_card_details
 from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu, PopupHost
@@ -1922,9 +1922,7 @@ class Desktop(PopupHost, QWidget):
         title, _glyph = self._registered_page_card(route)
         if title is not None:
             return title
-        if route.startswith("hwm:"):
-            return route[4:].replace("/", " · ")
-        return route
+        return fallback_route_label(route)
 
     def open_explorer(self):
         try:

@@ -20,7 +20,6 @@ import sys
 import threading
 from bisect import bisect_right
 from datetime import datetime
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter
@@ -28,8 +27,9 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
     QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from appInfo import application_dir
 from assignment_schedule import visible_assignment_sections
-from config import assignment_marker, numbered_assignments, backup_created_at, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, subject_names
+from config import assignment_marker, numbered_assignments, backup_created_at, backup_directory, backup_display_name, data_directory, load_config, load_assignment_data, archive_subject_names
 from display import SUBJECT_NAMES, assignment_text, draw_assignment_item, wrapped_assignment_lines
 from runtime import (
     close_shutdown_event,
@@ -39,11 +39,7 @@ from runtime import (
 )
 
 
-APPLICATION_DIR = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
-)
+APPLICATION_DIR = application_dir()
 DATA_DIR = data_directory(APPLICATION_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
 ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
@@ -52,9 +48,7 @@ ASSIGNMENT_FILE = DATA_DIR / "assignment.json"
 def visible_sections(data=None, *, now=None, config=None):
     if config is None:
         config = load_config(CONFIG_FILE)
-    names = subject_names(config, SUBJECT_NAMES)
-    if "foreign_language" in names:
-        names = {"english": names["foreign_language"], **names}
+    names = archive_subject_names(config, SUBJECT_NAMES)
     if data is None:
         data = load_assignment_data(ASSIGNMENT_FILE, config=config)
     if isinstance(data, dict):

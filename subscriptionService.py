@@ -39,10 +39,10 @@ from config import (
     ASSIGNMENT_SUBJECT_NAMES, assignment_marker, numbered_assignments, data_directory,
     load_config, load_assignment_data, subject_names, read_json_file, _save_json,
 )
-from appIdentity import APP_ID
+from appInfo import APP_ID, application_dir
 
 
-APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+APP_DIR = application_dir()
 
 SETTINGS_NAME = "subscriptions.json"
 
@@ -315,6 +315,10 @@ def _render_push_content(settings, person, sections, app_config, now):
     return title, body, html_body
 
 
+def enabled_subscribers(subscribers):
+    return [item for item in subscribers if item.get("enabled", True) is not False]
+
+
 def send_push(settings, directory=APP_DIR, recipients=None, *, now=None):
     from email.message import EmailMessage
 
@@ -323,7 +327,7 @@ def send_push(settings, directory=APP_DIR, recipients=None, *, now=None):
     if any(not str(source.get(key, "")).strip() for key in required):
         raise ValueError("请先完整填写推送源 SMTP 配置。")
     targets = recipients if recipients is not None else settings.get("subscribers", [])
-    targets = [person for person in targets if person.get("enabled", True) is not False]
+    targets = enabled_subscribers(targets)
     if not targets:
         raise ValueError("没有可发送的订阅账户。")
     now = now or datetime.now()
@@ -453,10 +457,7 @@ def _post_dingtalk_message(subscriber, title, text, timeout=15):
 
 def send_dingtalk(settings, directory=APP_DIR, recipients=None, *, now=None):
     targets = recipients if recipients is not None else settings.get("dingtalk_subscribers", [])
-    targets = [
-        subscriber for subscriber in targets
-        if subscriber.get("enabled", True) is not False
-    ]
+    targets = enabled_subscribers(targets)
     if not targets:
         raise ValueError("没有已启用的接收群组")
     text = render_dingtalk_content(settings, directory, now=now)
@@ -558,14 +559,8 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
         channels = settings.get("schedule_channels", ["email"])
         results = {"email": 0, "dingtalk": 0}
         errors = []
-        email_subscribers = [
-            person for person in settings.get("subscribers", [])
-            if person.get("enabled", True) is not False
-        ]
-        dingtalk_subscribers = [
-            person for person in settings.get("dingtalk_subscribers", [])
-            if person.get("enabled", True) is not False
-        ]
+        email_subscribers = enabled_subscribers(settings.get("subscribers", []))
+        dingtalk_subscribers = enabled_subscribers(settings.get("dingtalk_subscribers", []))
         if "email" in channels and email_subscribers:
             try:
                 results["email"] = send_push(

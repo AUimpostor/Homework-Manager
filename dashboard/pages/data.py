@@ -31,7 +31,6 @@ from config import (
     copy_archive_file,
     copy_custom_archive,
     create_manual_backup,
-    data_directory,
     list_backups,
     load_config,
     load_stats,

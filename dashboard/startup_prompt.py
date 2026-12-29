@@ -87,16 +87,6 @@ class PromptHost(QWidget, PopupHost):
             return self._target_screen
         return super().screen()
 
-    def show_message_popup(self, title, message):
-        self.show_top_level_popup(
-            title,
-            entries=_load_dashboard_entries("popup/message.json", {
-                "text": str(message),
-                "close_popup_page": self.close_popup_page,
-                "accent": ACCENT,
-            }),
-        )
-
 
 class StartupPrompt:
     """用全屏顶层浮窗完成首次欢迎与注册表版本核对"""

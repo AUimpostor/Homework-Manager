@@ -60,6 +60,7 @@ from config import (
 )
 from dashboard.builtin_pages import (
     _load_dashboard_entries,
+    fallback_route_label,
     registered_page_card_details,
     registered_page_cards,
 )
@@ -867,9 +868,7 @@ class DashboardSettingsPage(DashboardPage):
         for value, label in self._desktop_page_choices():
             if value == route:
                 return label
-        if route.startswith("hwm:"):
-            return route[4:].replace("/", " · ")
-        return route
+        return fallback_route_label(route)
 
     @staticmethod
     def _desktop_path_browse(kind, initial=""):
@@ -1234,7 +1233,7 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("display_animation")
             self.dashboard.close_popup_page()
 
-        content_entries = _load_dashboard_entries("popup/settings/animation_parameters.json", {
+        content_entries = _load_dashboard_entries("popup/settings/parameters.json", {
             "label": specification['label'],
             "children": children,
             "close_popup_page": self.dashboard.close_popup_page,
@@ -1307,7 +1306,7 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("title_theme")
             self.dashboard.close_popup_page()
 
-        content_entries = _load_dashboard_entries("popup/settings/title_theme_parameters.json", {
+        content_entries = _load_dashboard_entries("popup/settings/parameters.json", {
             "label": specification['label'],
             "children": children,
             "close_popup_page": self.dashboard.close_popup_page,

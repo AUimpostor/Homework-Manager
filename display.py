@@ -24,7 +24,6 @@ import time
 from bisect import bisect_right
 from collections import OrderedDict
 from datetime import datetime
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from assignment_schedule import schedule_snapshot, visible_assignment_sections
 from inline_markdown import formatted_text_layout
-from appInfo import APP_NAME
+from appInfo import APP_NAME, application_dir, resource_dir
 
 
 def wrapped_assignment_lines(text, font, width, right_aligned=False):
@@ -174,11 +173,7 @@ from config import (
 )
 
 
-APPLICATION_DIR = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
-)
+APPLICATION_DIR = application_dir()
 RESOURCE_DIR = APPLICATION_DIR
 DATA_DIR = data_directory(RESOURCE_DIR)
 CONFIG_FILE = DATA_DIR / "config.json"
@@ -1095,7 +1090,7 @@ def main():
         # 浮窗是 Qt.Tool 窗口，默认不触发“最后一个窗口关闭即退出”，
         # 关闭后进程会留在后台，因此此处显式声明随窗口退出。
         window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
-        icon_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "icon.ico"
+        icon_path = resource_dir() / "icon.ico"
         if icon_path.is_file():
             window.setWindowIcon(QIcon(str(icon_path)))
         window.show()

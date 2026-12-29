@@ -43,6 +43,7 @@ from dashboard.widgets.inputs import (
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from runtime import request_main_action, show_windows_notification
+from subscriptionService import enabled_subscribers
 
 
 class DashboardPushSignals(QObject):
@@ -136,16 +137,9 @@ class DashboardPushPage(DashboardPage):
     def _build_subscribers(self):
         page, _ = self._new_category()
         entries = _load_dashboard_entries("push/mail_subscribers.json", {
-            "subscribers": self.push_settings.get("subscribers", []),
-            "add_subscriber": lambda: self._open_subscriber_editor(),
-            "reorder_subscribers": self._reorder_subscriber_cards,
-            "edit_subscriber": self._edit_subscriber,
-            "remove_subscriber": self._remove_subscriber,
-            "subscriber_toggle_label": lambda record:
-                "启用" if record.get("enabled", True) is False else "禁用",
-            "toggle_subscriber": self._toggle_subscriber,
-            "move_subscriber_up": lambda record, index: self._move_subscriber(index, -1),
-            "move_subscriber_down": lambda record, index: self._move_subscriber(index, 1),
+            **self._subscriber_bindings(
+                "subscribers", "email", self._open_subscriber_editor, "确定移除收件邮箱"
+            ),
             "open_smtp_settings": self._open_smtp_popup,
         })
         self._render_schema(page, entries)
@@ -166,17 +160,11 @@ class DashboardPushPage(DashboardPage):
 
     def _update_send_push_button(self):
         button = getattr(self, "send_push_button", None)
-        has_recipients = any(
-            person.get("enabled", True) is not False
-            for person in self.push_settings.get("subscribers", [])
-        )
+        has_recipients = bool(enabled_subscribers(self.push_settings.get("subscribers", [])))
         if button is not None:
             button.setEnabled(has_recipients and not self._push_in_progress)
         dingtalk_button = getattr(self, "send_dingtalk_button", None)
-        has_dingtalk = any(
-            subscriber.get("enabled", True) is not False
-            for subscriber in self.push_settings.get("dingtalk_subscribers", [])
-        )
+        has_dingtalk = bool(enabled_subscribers(self.push_settings.get("dingtalk_subscribers", [])))
         if dingtalk_button is not None:
             dingtalk_button.setEnabled(has_dingtalk and not self._push_in_progress)
         message_button = getattr(self, "dingtalk_message_button", None)
@@ -192,31 +180,16 @@ class DashboardPushPage(DashboardPage):
         self.dashboard.show_confirmation_menu(
             self.send_push_button,
             "\u00a0\u00a0确定推送作业（邮件）",
-            self._send_push_now,
+            lambda: self._send_push_now("email", "subscribers"),
             icon="\uE73E",
         )
 
-    def _send_push_now(self):
-        recipients = [
-            dict(person)
-            for person in self.push_settings.get("subscribers", [])
-            if person.get("enabled", True) is not False
-        ]
+    def _send_push_now(self, channel, key):
+        recipients = [dict(item) for item in enabled_subscribers(self.push_settings.get(key, []))]
         if not recipients or self._push_in_progress:
             self._update_send_push_button()
             return
-        self._start_push_worker("email", recipients)
-
-    def _send_dingtalk_now(self):
-        recipients = [
-            dict(subscriber)
-            for subscriber in self.push_settings.get("dingtalk_subscribers", [])
-            if subscriber.get("enabled", True) is not False
-        ]
-        if not recipients or self._push_in_progress:
-            self._update_send_push_button()
-            return
-        self._start_push_worker("dingtalk", recipients)
+        self._start_push_worker(channel, recipients)
 
     def _start_push_worker(self, channel, recipients, manual=False, text=None):
         settings = dict(self.push_settings)
@@ -288,22 +261,74 @@ class DashboardPushPage(DashboardPage):
         else:
             self.status.setText("发送失败：{}".format("；".join(errors)))
 
-    def _subscriber_index(self, record):
-        email = record.get("email")
-        return next(
-            (
-                index for index, person in enumerate(
-                    self.push_settings.get("subscribers", [])
-                )
-                if person.get("email") == email
-            ),
-            None,
-        )
+    def _subscriber_bindings(self, key, identity, editor, confirmation):
+        def find(record):
+            return next((
+                index for index, item in enumerate(self.push_settings.get(key, []))
+                if item.get(identity) == record.get(identity)
+            ), None)
 
-    def _edit_subscriber(self, record, _index):
-        index = self._subscriber_index(record)
-        if index is not None:
-            self._open_subscriber_editor(index)
+        def edit(record, _index):
+            index = find(record)
+            if index is not None:
+                editor(index)
+
+        def toggle(record, _index):
+            index = find(record)
+            if index is not None:
+                item = self.push_settings[key][index]
+                self._save_subscriber(key, index, {**item, "enabled": item.get("enabled") is False})
+
+        def remove(record, _index, button=None):
+            def confirm():
+                index = find(record)
+                if index is not None:
+                    items = list(self.push_settings[key])
+                    DashboardSchemaList.remove_item(items, index)
+                    self._save_subscribers(key, items)
+
+            if button is None:
+                confirm()
+            else:
+                self.dashboard.show_confirmation_menu(
+                    button, "\u00a0\u00a0" + confirmation, confirm, icon="\uE73E"
+                )
+
+        def reorder(_records, order):
+            items = self.push_settings.get(key, [])
+            if sorted(order) == list(range(len(items))):
+                self._save_subscribers(key, [items[i] for i in order], reordered=True)
+
+        return {
+            "subscribers": self.push_settings.get(key, []),
+            "add_subscriber": lambda: editor(),
+            "edit_subscriber": edit,
+            "remove_subscriber": remove,
+            "toggle_subscriber": toggle,
+            "subscriber_toggle_label": lambda item: "启用" if item.get("enabled") is False else "禁用",
+            "reorder_subscribers": reorder,
+        }
+
+    def _save_subscriber(self, key, index, record):
+        items = list(self.push_settings.get(key, []))
+        if index is None:
+            DashboardSchemaList.add_item(items, record)
+        else:
+            items[index] = record
+        return self._save_subscribers(key, items)
+
+    def _save_subscribers(self, key, items, *, reordered=False):
+        view = self.subscriber_list if key == "subscribers" else self.dingtalk_list
+        original = self.push_settings.get(key, [])
+        self.push_settings[key] = items
+        if not self._save_push_settings():
+            self.push_settings[key] = original
+            if reordered:
+                view.set_data(original)
+            return False
+        if not reordered:
+            view.set_data(items)
+        return True
 
     def _open_subscriber_editor(self, account_index=None):
         editing = account_index is not None
@@ -373,21 +398,11 @@ class DashboardPushPage(DashboardPage):
                 "email": email,
                 "enabled": original.get("enabled", True),
             }
-            subscribers = self.push_settings.setdefault("subscribers", [])
-            if editing:
-                subscribers[account_index] = person
-            else:
-                added_index = DashboardSchemaList.add_item(subscribers, person)
-            if self._save_push_settings():
-                self.subscriber_list.set_data(subscribers)
+            if self._save_subscriber("subscribers", account_index, person):
                 self.status.setText(
                     "已{}订阅账户：{}".format("编辑" if editing else "添加", name)
                 )
                 self.dashboard.close_popup_page()
-            elif editing:
-                subscribers[account_index] = original
-            else:
-                DashboardSchemaList.remove_item(subscribers, added_index)
 
         entries = _load_dashboard_entries("popup/push/mail_subscriber.json", {
             "nickname": nickname,
@@ -404,99 +419,17 @@ class DashboardPushPage(DashboardPage):
         )
         sync_custom_row()
 
-    def _toggle_subscriber(self, record, _index):
-        index = self._subscriber_index(record)
-        if index is None:
-            return
-        person = self.push_settings["subscribers"][index]
-        previous = person.get("enabled", True)
-        person["enabled"] = previous is False
-        if self._save_push_settings():
-            self.subscriber_list.set_data(self.push_settings["subscribers"])
-        else:
-            person["enabled"] = previous
-
-    def _remove_subscriber(self, record, _index, button=None):
-        index = self._subscriber_index(record)
-        if index is None:
-            return
-        if button is None:
-            self._confirm_remove_subscriber(index)
-            return
-        self.dashboard.show_confirmation_menu(
-            button,
-            "\u00a0\u00a0确定移除收件邮箱",
-            lambda: self._confirm_remove_subscriber(index),
-            icon="\uE73E",
-        )
-
-    def _confirm_remove_subscriber(self, index):
-        subscribers = self.push_settings.get("subscribers", [])
-        if not 0 <= index < len(subscribers):
-            return
-        removed = DashboardSchemaList.remove_item(subscribers, index)
-        if self._save_push_settings():
-            self.subscriber_list.set_data(self.push_settings["subscribers"])
-        else:
-            subscribers.insert(index, removed)
-
-    def _move_subscriber(self, index, offset):
-        subscribers = self.push_settings.get("subscribers", [])
-        target = index + offset
-        if not (0 <= index < len(subscribers) and 0 <= target < len(subscribers)):
-            return
-        subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
-        if self._save_push_settings():
-            self.subscriber_list.set_data(subscribers)
-            self.subscriber_list.select(target)
-        else:
-            subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
-
-    def _reorder_subscriber_cards(self, _records, order):
-        subscribers = self.push_settings.get("subscribers", [])
-        if sorted(order) != list(range(len(subscribers))):
-            return
-        original = list(subscribers)
-        reordered = [original[index] for index in order]
-        self.push_settings["subscribers"] = reordered
-        if not self._save_push_settings():
-            self.push_settings["subscribers"] = original
-            self.subscriber_list.set_data(original)
-
-    def _dingtalk_subscriber_index(self, record):
-        webhook = record.get("webhook")
-        return next(
-            (
-                index for index, subscriber in enumerate(
-                    self.push_settings.get("dingtalk_subscribers", [])
-                )
-                if subscriber.get("webhook") == webhook
-            ),
-            None,
-        )
-
     def _build_dingtalk_subscribers(self):
         page, _ = self._new_category()
         entries = _load_dashboard_entries("push/dingtalk_subscribers.json", {
-            "add_subscriber": lambda: self._open_dingtalk_editor(),
-            "reorder_dingtalk_cards": self._reorder_dingtalk_cards,
-            "edit_dingtalk_subscriber": self._edit_dingtalk_subscriber,
-            "remove_dingtalk_subscriber": self._remove_dingtalk_subscriber,
-            "toggle_label": lambda record: '启用' if record.get('enabled', True) is False else '禁用',
-            "toggle_dingtalk_subscriber": self._toggle_dingtalk_subscriber,
-            "move_up": lambda record, index: self._move_dingtalk_subscriber(index, -1),
-            "move_down": lambda record, index: self._move_dingtalk_subscriber(index, 1),
-            "subscribers": self.push_settings.get('dingtalk_subscribers', []),
+            **self._subscriber_bindings(
+                "dingtalk_subscribers", "webhook", self._open_dingtalk_editor, "确定移除接收群组"
+            ),
         })
         self._render_schema(page, entries)
         self.dingtalk_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
         return page
-
-    def _edit_dingtalk_subscriber(self, record, _index):
-        index = self._dingtalk_subscriber_index(record)
-        if index is not None:
-            self._open_dingtalk_editor(index)
 
     def _open_dingtalk_editor(self, subscriber_index=None):
         editing = subscriber_index is not None
@@ -544,26 +477,13 @@ class DashboardPushPage(DashboardPage):
                         "接收群组已存在", "该自定义机器人 Webhook 已添加"
                     )
                     return
-            subscribers = self.push_settings.setdefault(
-                "dingtalk_subscribers", []
-            )
-            if editing:
-                subscribers[subscriber_index] = subscriber
-            else:
-                added_index = DashboardSchemaList.add_item(subscribers, subscriber)
-            if self._save_push_settings():
-                self.dingtalk_list.set_data(subscribers)
-                self._update_send_push_button()
+            if self._save_subscriber("dingtalk_subscribers", subscriber_index, subscriber):
                 self.status.setText(
                     "已{}接收群组：{}".format(
                         "编辑" if editing else "添加", subscriber["name"]
                     )
                 )
                 self.dashboard.close_popup_page()
-            elif editing:
-                subscribers[subscriber_index] = original
-            else:
-                DashboardSchemaList.remove_item(subscribers, added_index)
 
         self.dashboard.show_top_level_popup(
             "编辑接收群组" if editing else "添加接收群组",
@@ -578,76 +498,13 @@ class DashboardPushPage(DashboardPage):
             }),
         )
 
-    def _toggle_dingtalk_subscriber(self, record, _index):
-        index = self._dingtalk_subscriber_index(record)
-        if index is None:
-            return
-        subscriber = self.push_settings["dingtalk_subscribers"][index]
-        previous = subscriber.get("enabled", True)
-        subscriber["enabled"] = previous is False
-        if self._save_push_settings():
-            self.dingtalk_list.set_data(
-                self.push_settings["dingtalk_subscribers"]
-            )
-            self._update_send_push_button()
-        else:
-            subscriber["enabled"] = previous
-
-    def _remove_dingtalk_subscriber(self, record, _index, button=None):
-        index = self._dingtalk_subscriber_index(record)
-        if index is None:
-            return
-        if button is None:
-            self._confirm_remove_dingtalk_subscriber(index)
-            return
-        self.dashboard.show_confirmation_menu(
-            button,
-            "\u00a0\u00a0确定移除接收群组",
-            lambda: self._confirm_remove_dingtalk_subscriber(index),
-            icon="\uE73E",
-        )
-
-    def _confirm_remove_dingtalk_subscriber(self, index):
-        subscribers = self.push_settings.get("dingtalk_subscribers", [])
-        if not 0 <= index < len(subscribers):
-            return
-        removed = DashboardSchemaList.remove_item(subscribers, index)
-        if self._save_push_settings():
-            self.dingtalk_list.set_data(subscribers)
-            self._update_send_push_button()
-        else:
-            subscribers.insert(index, removed)
-
-    def _move_dingtalk_subscriber(self, index, offset):
-        subscribers = self.push_settings.get("dingtalk_subscribers", [])
-        target = index + offset
-        if not (0 <= index < len(subscribers) and 0 <= target < len(subscribers)):
-            return
-        subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
-        if self._save_push_settings():
-            self.dingtalk_list.set_data(subscribers)
-            self.dingtalk_list.select(target)
-        else:
-            subscribers[index], subscribers[target] = subscribers[target], subscribers[index]
-
-    def _reorder_dingtalk_cards(self, _records, order):
-        subscribers = self.push_settings.get("dingtalk_subscribers", [])
-        if sorted(order) != list(range(len(subscribers))):
-            return
-        original = list(subscribers)
-        reordered = [original[index] for index in order]
-        self.push_settings["dingtalk_subscribers"] = reordered
-        if not self._save_push_settings():
-            self.push_settings["dingtalk_subscribers"] = original
-            self.dingtalk_list.set_data(original)
-
     def _show_send_dingtalk_confirm(self):
         if self._push_in_progress:
             return
         self.dashboard.show_confirmation_menu(
             self.send_dingtalk_button,
             "\u00a0\u00a0确定发送钉钉",
-            self._send_dingtalk_now,
+            lambda: self._send_push_now("dingtalk", "dingtalk_subscribers"),
             icon="\uE73E",
         )
 
@@ -1151,10 +1008,7 @@ class DashboardPushPage(DashboardPage):
         person = self.subscriber_list.selected_data() if hasattr(self, "subscriber_list") else None
         if person is None:
             person = next(
-                (
-                    item for item in self.push_settings.get("subscribers", [])
-                    if item.get("enabled", True) is not False
-                ),
+                iter(enabled_subscribers(self.push_settings.get("subscribers", []))),
                 {"nickname": "预览", "salutation": "您好", "email": ""},
             )
         preview_person = dict(person)

@@ -37,6 +37,7 @@ from zipfile import BadZipFile, ZipFile
 
 from appInfo import APP_NAME
 from config import read_shared_bytes, replace_with_retry
+from dashboard.components import unique_json_keys
 
 
 _ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -123,6 +124,10 @@ def active_external_components(path):
 
 @lru_cache(maxsize=1)
 def builtin_packages():
+    return _read_builtin_packages()
+
+
+def _read_builtin_packages():
     packages = {key: _read_definition(_BUILTIN_ROOT / key, builtin=True) for key in builtin_registry()}
     assets = {key: package.icon_assets for key, package in packages.items()}
     return {key: _resolve_icons(package, assets) for key, package in packages.items()}
@@ -250,13 +255,9 @@ def available_tray_items(directory, state_path, grants_path):
     return result
 
 
-def _unique_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"重复字段：{key}")
-        result[key] = value
-    return result
+def _is_command_interpreter(program):
+    executable = PurePosixPath(program.replace("\\", "/")).name.lower()
+    return executable in {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
 
 
 class _FolderPackage:
@@ -320,7 +321,7 @@ class _EmbeddedPackage(_FolderPackage):
 
 
 def _decode(raw):
-    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_json_keys)
 
 
 def _read_member(archive, name):
@@ -583,8 +584,7 @@ def _validate_run_action(
     if action_type == "open_file":
         _fields(action, {"type", "target", "args", "admin"})
         program = _string(action.get("target"), "文件路径", 2000)
-        executable = PurePosixPath(program.replace("\\", "/")).name.lower()
-        if executable in {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+        if _is_command_interpreter(program):
             raise ValueError("命令解释器必须使用对应的脚本动作和权限")
         suffix = PurePosixPath(program.replace("\\", "/")).suffix.lower()
         if suffix in {".bat", ".cmd", ".ps1", ".lnk", ".url", ".vbs", ".js", ".wsf", ".hta"}:
@@ -959,11 +959,6 @@ def _entries(
             raise ValueError(f"不支持的组件页面条目：{kind!r}")
 
 
-def _read_package(path, *, builtin=False):
-    package = _read_definition(path, builtin=builtin)
-    return _resolve_icons(package, {package.id: package.icon_assets})
-
-
 def _read_definition(path, *, builtin=False):
     path = Path(path)
     embedded = builtin and getattr(sys, "frozen", False)
@@ -1003,10 +998,7 @@ def _read_definition(path, *, builtin=False):
             runtime_program = _string(runtime.get("program"), "组件运行时程序", 1000)
             if "worker" not in permissions:
                 raise ValueError("组件运行时必须声明 worker 权限")
-            runtime_executable = PurePosixPath(
-                runtime_program.replace("\\", "/")
-            ).name.lower()
-            if runtime_executable in {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+            if _is_command_interpreter(runtime_program):
                 raise ValueError("worker 不能使用命令解释器")
             _validate_arguments(runtime.get("args", []), data_defaults, names)
         version = metadata["version"]

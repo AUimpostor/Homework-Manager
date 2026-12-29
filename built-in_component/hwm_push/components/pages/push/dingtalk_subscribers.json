@@ -22,29 +22,29 @@
           "disabled": "EA39"
         },
         "reorder_callback": {
-          "$binding": "reorder_dingtalk_cards"
+          "$binding": "reorder_subscribers"
         },
         "expandable": {
           "actions": [
             {
               "label": "更改",
               "callback": {
-                "$binding": "edit_dingtalk_subscriber"
+                "$binding": "edit_subscriber"
               }
             },
             {
               "label": "移除",
               "callback": {
-                "$binding": "remove_dingtalk_subscriber"
+                "$binding": "remove_subscriber"
               },
               "pass_button": true
             },
             {
               "label": {
-                "$binding": "toggle_label"
+                "$binding": "subscriber_toggle_label"
               },
               "callback": {
-                "$binding": "toggle_dingtalk_subscriber"
+                "$binding": "toggle_subscriber"
               }
             }
           ]

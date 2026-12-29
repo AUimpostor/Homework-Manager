@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLayout,
-    QScrollArea,
     QScroller,
     QSizePolicy,
     QVBoxLayout,
@@ -40,6 +39,7 @@ from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.painting import IconLabel, _icon_source, make_icon
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
 from dashboard.theme import DARK_MODE, theme_color
+from dashboard.widgets.scrolling import parent_scroll_area
 from dashboard.constants import ACCENT
 
 
@@ -489,19 +489,11 @@ class DashboardSchemaList(QWidget):
             widget = widget.parentWidget()
         return None
 
-    def _find_scroll_area(self):
-        widget = self.parentWidget()
-        while widget is not None:
-            if isinstance(widget, QScrollArea):
-                return widget
-            widget = widget.parentWidget()
-        return None
-
     def _lock_touch_scrolling(self):
         """触屏按住卡片时暂停外层滚动区的手势，避免拖卡片同时滚动容器"""
         if self._touch_scroll_locked:
             return
-        area = self._find_scroll_area()
+        area = parent_scroll_area(self)
         if area is None:
             return
         viewport = area.viewport()
@@ -573,7 +565,7 @@ class DashboardSchemaList(QWidget):
         scale = getattr(self.window(), "_scale", 1.0)
         step = max(1, round(8 * scale))
         margin = max(18, round(24 * scale))
-        area = self._find_scroll_area()
+        area = parent_scroll_area(self)
         if area is not None:
             viewport = area.viewport()
             y = viewport.mapFromGlobal(self._drag_global_position).y()
@@ -1073,7 +1065,7 @@ class DashboardSchemaList(QWidget):
         if not self._virtual or self._syncing_rows or not self.isVisible() or not self._row_widgets:
             return
         if self._viewport is None:
-            area = self._find_scroll_area()
+            area = parent_scroll_area(self)
             if area is None:
                 for index in self._row_widgets:
                     self._materialize(index)
@@ -1133,7 +1125,7 @@ class DashboardSchemaList(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        scroll = self._find_scroll_area()
+        scroll = parent_scroll_area(self)
         if scroll is not None:
             anchor_dynamic_content(self, scroll.widget())
             bars = getattr(scroll, "_auto_hide_scrollbars", None)
@@ -1339,7 +1331,7 @@ class DashboardSchemaList(QWidget):
                 and all(self._row_widgets[i][0]._snapshot == row for i, row in enumerate(data))):
             self._set_data(data, force)
             return
-        area = self._find_scroll_area()
+        area = parent_scroll_area(self)
         viewport = area.viewport() if area is not None else self.window()
         visible = QRect(self.mapFrom(viewport, viewport.rect().topLeft()), viewport.size())
         previous, frames = self._previous_rows()

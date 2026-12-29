@@ -31,7 +31,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
-from appInfo import APP_ID, APP_NAME
+from appInfo import APP_ID, APP_NAME, application_dir
 from runtime import (
     MAIN_CONTROL_EVENTS, SHUTDOWN_EVENTS, STARTUP_REGISTRY_PATH, STARTUP_VALUE_NAME,
     _export_location_directory, _is_export_location_token, get_display_startup_command,
@@ -43,16 +43,9 @@ PROTOCOL_REGISTRY_PATH = "Software\\Classes\\" + APP_ID
 APPLICATION_EVENTS = (MAIN_CONTROL_EVENTS["exit"], *SHUTDOWN_EVENTS.values())
 
 
-def exe_dir():
-    """Directory containing the running executable (frozen) or this script (source)."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
-
-
 def find_install_dir():
     """In a frozen release, Uninstall.exe sits inside the app directory."""
-    here = exe_dir()
+    here = application_dir()
     candidates = (here / APP_NAME, here)
     for path in candidates:
         if (path / (APP_NAME + ".exe")).is_file() and (path / "_internal").exists():
@@ -264,7 +257,7 @@ def main():
         return
     errors = remove_registration(install_dir) + remove_temporary_files()
     if not install_dir:
-        data_dir = exe_dir() / "data"
+        data_dir = application_dir() / "data"
         try:
             if data_dir.exists():
                 shutil.rmtree(data_dir)

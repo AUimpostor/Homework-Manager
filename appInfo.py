@@ -17,6 +17,9 @@
 
 """Application metadata shared by application components."""
 
+import sys
+from pathlib import Path
+
 APP_NAME = "Homework Manager" # 应用名
 APP_ID = "AUimpostor.HomeworkManager" # 应用 ID，将会用于注册信息，如果是分支，先修改这个
 APP_PUBLISHER = "AUimpostor" # 发行者，如果是分支，这里填你自己
@@ -26,3 +29,16 @@ IS_BRANCH = False # 声明这是否是一个分支，如果是分支，先修改
 UPSTREAM_URL = "你的分支仓库"
 UPSTREAM_BASE_VERSION = "你的分支基于哪个主分支版本"
 UPSTREAM_COMPATIBLE_VERSION = "你的分支兼容哪个主分支版本"
+
+
+def application_dir():
+    """应用安装目录，源码运行时为项目根目录"""
+    source = sys.executable if getattr(sys, "frozen", False) else __file__
+    return Path(source).resolve().parent
+
+
+def resource_dir():
+    """随程序打包的只读资源目录"""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return application_dir()

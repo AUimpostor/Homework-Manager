@@ -22,6 +22,15 @@ from config import DESKTOP_RESTART_KEYS
 from dashboard.theme import DARK_MODE, theme_color
 
 
+def parent_scroll_area(widget):
+    widget = widget.parentWidget()
+    while widget is not None:
+        if isinstance(widget, QScrollArea):
+            return widget
+        widget = widget.parentWidget()
+    return None
+
+
 def enable_touch_scrolling(scroll_area, *, grab_gesture=True):
     """启用 QScrollArea 的触屏拖动及惯性滚动"""
     viewport = scroll_area.viewport()

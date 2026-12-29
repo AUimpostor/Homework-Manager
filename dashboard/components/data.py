@@ -25,6 +25,7 @@ import re
 import tempfile
 
 from config import component_custom_directory, read_shared_bytes, replace_with_retry
+from dashboard.components import unique_json_keys
 
 
 _DATA_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -34,12 +35,7 @@ _DEPTH_LIMIT = 16
 
 
 def _unique_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"组件数据包含重复字段：{key}")
-        result[key] = value
-    return result
+    return unique_json_keys(pairs, context="组件数据包含")
 
 
 def _reject_constant(value):

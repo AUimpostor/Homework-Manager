@@ -29,7 +29,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from appInfo import APP_NAME
-from app_icon import application_icon_path
+from appInfo import application_dir
 
 
 class ComponentDirectoryWatch:
@@ -356,157 +356,6 @@ def enable_high_dpi():
     return True
 
 
-def configure_tk_scaling(window):
-    """Set Tk's point scaling from the current display DPI."""
-    import tkinter as tk
-
-    try:
-        scaling = window.winfo_fpixels("1i") / 72.0
-        window.tk.call("tk", "scaling", scaling)
-        return scaling
-    except (AttributeError, tk.TclError):
-        return 1.0
-
-
-def place_window_bottom_right(window, margin_x=20, margin_y=20):
-    """Place a hidden window in its monitor's work area before showing it."""
-    window.withdraw()
-    window.update_idletasks()
-    if sys.platform != "win32":
-        width = window.winfo_width()
-        height = window.winfo_height()
-        x = max(0, window.winfo_screenwidth() - width - margin_x)
-        y = max(0, window.winfo_screenheight() - height - margin_y)
-        window.geometry("+{}+{}".format(x, y))
-        window.deiconify()
-        return
-
-    user32 = ctypes.windll.user32
-    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    user32.GetAncestor.restype = wintypes.HWND
-    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    user32.GetWindowRect.restype = wintypes.BOOL
-    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-    user32.MonitorFromWindow.restype = wintypes.HANDLE
-    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-    user32.GetMonitorInfoW.restype = wintypes.BOOL
-    user32.SetWindowPos.argtypes = [
-        wintypes.HWND,
-        wintypes.HWND,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        wintypes.UINT,
-    ]
-    user32.SetWindowPos.restype = wintypes.BOOL
-
-    hwnd = user32.GetAncestor(wintypes.HWND(window.winfo_id()), 2)
-    if not hwnd:
-        raise ctypes.WinError()
-
-    owner = getattr(window, "master", None)
-    monitor_hwnd = hwnd
-    if owner is not None and owner.winfo_exists():
-        monitor_hwnd = user32.GetAncestor(wintypes.HWND(owner.winfo_id()), 2)
-        if not monitor_hwnd:
-            raise ctypes.WinError()
-    monitor = user32.MonitorFromWindow(monitor_hwnd, 2)
-    if not monitor:
-        raise ctypes.WinError()
-
-    class MonitorInfo(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wintypes.DWORD),
-            ("rcMonitor", wintypes.RECT),
-            ("rcWork", wintypes.RECT),
-            ("dwFlags", wintypes.DWORD),
-        ]
-
-    monitor_info = MonitorInfo()
-    monitor_info.cbSize = ctypes.sizeof(MonitorInfo)
-    if not user32.GetMonitorInfoW(monitor, ctypes.byref(monitor_info)):
-        raise ctypes.WinError()
-
-    rect = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        raise ctypes.WinError()
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
-    work_area = monitor_info.rcWork
-    x = max(work_area.left, work_area.right - width - margin_x)
-    y = max(work_area.top, work_area.bottom - height - margin_y)
-    flags = 0x0001 | 0x0004 | 0x0010  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-    if not user32.SetWindowPos(hwnd, None, x, y, 0, 0, flags):
-        raise ctypes.WinError()
-    window.deiconify()
-
-
-def set_window_icon(window, module_file, default_only=True):
-    if getattr(sys, "frozen", False):
-        directory = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-    else:
-        directory = Path(module_file).resolve().parent
-    icon_path = application_icon_path(directory)
-    try:
-        if icon_path.is_file():
-            if default_only:
-                window.iconbitmap(default=str(icon_path))
-            else:
-                window.iconbitmap(str(icon_path))
-    except (OSError, runtimeError):
-        pass
-
-
-def enable_touch_keyboard(window):
-    if sys.platform != "win32" or getattr(window, "_hwm_touch_keyboard_bound", False):
-        return
-
-    user32 = ctypes.windll.user32
-    digitizer = user32.GetSystemMetrics(94)
-    if not (digitizer & 0x80 and digitizer & 0x03):
-        return
-
-    get_extra_info = user32.GetMessageExtraInfo
-    get_extra_info.restype = ctypes.c_size_t
-    find_window = user32.FindWindowW
-    find_window.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-    find_window.restype = ctypes.c_void_p
-    is_window_visible = user32.IsWindowVisible
-    is_window_visible.argtypes = [ctypes.c_void_p]
-    is_window_visible.restype = ctypes.c_bool
-    common_files = os.environ.get("CommonProgramFiles", r"C:\Program Files\Common Files")
-    tabtip = Path(common_files) / "Microsoft Shared" / "ink" / "TabTip.exe"
-    if not tabtip.is_file():
-        return
-
-    last_launch = {"time": 0.0}
-
-    def on_pointer_press(event):
-        info = int(get_extra_info())
-        if (info & 0xFFFFFF00) != 0xFF515700 or not (info & 0x80):
-            return
-        if event.widget.winfo_class() not in {
-            "Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox"
-        }:
-            return
-
-        now = time.monotonic()
-        if now - last_launch["time"] < 1.0:
-            return
-        last_launch["time"] = now
-        keyboard = find_window("IPTip_Main_Window", None)
-        if keyboard and is_window_visible(keyboard):
-            return
-        try:
-            subprocess.Popen([str(tabtip)], close_fds=True)
-        except OSError:
-            pass
-
-    window.bind_all("<ButtonPress-1>", on_pointer_press, add="+")
-    window._hwm_touch_keyboard_bound = True
-
-
 def notify_config_saved():
     if sys.platform == "win32":
         for name in CONFIG_RELOAD_EVENTS.values():
@@ -729,16 +578,15 @@ STARTUP_VALUE_NAME = "main"
 
 
 def get_display_startup_command():
+    directory = application_dir()
     if getattr(sys, "frozen", False):
-        application_dir = Path(sys.executable).resolve().parent
-        main_file = application_dir / "Homework Manager.exe"
+        main_file = directory / "Homework Manager.exe"
         return subprocess.list2cmdline([str(main_file), "--autostart"])
-    application_dir = Path(__file__).resolve().parent
     python_executable = Path(sys.executable).with_name("pythonw.exe")
     if not python_executable.exists():
         python_executable = Path(sys.executable)
     return subprocess.list2cmdline(
-        [str(python_executable), str(application_dir / "main.py"), "--autostart"]
+        [str(python_executable), str(directory / "main.py"), "--autostart"]
     )
 
 
