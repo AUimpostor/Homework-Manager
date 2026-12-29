@@ -44,105 +44,8 @@ from dashboard.widgets.inputs import (
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from runtime import request_main_action, show_windows_notification
-from subscriptionService import enabled_subscribers, manage_vault, vault_state
-
-
-def show_vault(dashboard, *, startup=False, resume=None):
-    try:
-        state = vault_state()
-        if state == "merge":
-            manage_vault()
-            page = dashboard._page_instances.get("push")
-            if page is not None:
-                page.reload_credentials()
-            state = vault_state()
-        if state == "locked":
-            from credentials import Vault
-            vault_id = Vault(APPLICATION_DIR).document["id"]
-    except ValueError as error:
-        dashboard.show_message_popup("无法读取凭据库", str(error))
-        return
-    except (OSError, TypeError):
-        dashboard.show_message_popup("无法读取凭据库", "请恢复配套的推送配置和凭据库")
-        return
-    if startup and state in ("ready", "empty"):
-        return
-    if resume and state == "ready":
-        resume()
-        return
-    titles = {"empty": "设置凭据库密码", "legacy": "迁移旧推送凭据",
-              "ready": "修改凭据库密码", "locked": "解锁凭据库"}
-    description = {
-        "legacy": "旧配置和旧备份需要在原电脑使用原 Windows 用户迁移，请设置凭据库密码",
-        "locked": "此电脑需要验证密码，取消后可在主页凭据库重试，依赖凭据的推送将暂停",
-        "ready": "只重新保护主密钥，已授权的 Windows 用户仍可自动解锁",
-        "empty": "请妥善保管密码，复制整个 HWM 文件夹到其他电脑后需要用它解锁",
-    }
-    entries = []
-    fields = {}
-
-    def add(key, label):
-        fields[key] = SensitiveLineEdit()
-        entries.append({"type": "item", "label": label, "control": fields[key]})
-
-    if state in ("locked", "ready"):
-        add("password", "凭据库密码" if state == "locked" else "当前密码")
-    if state != "locked":
-        add("new", "新密码")
-        add("confirm", "确认新密码")
-
-    def finish():
-        if not resume:
-            page = dashboard._page_instances.get("push")
-            if page is not None:
-                page.reload_credentials()
-        popup.close_popup()
-        request_main_action("schedule")
-
-    def submit():
-        values = {key: field.text() for key, field in fields.items()}
-        if "new" in values and values.pop("confirm") != values["new"]:
-            dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
-            return
-        try:
-            if state != vault_state():
-                raise ValueError("凭据库状态已变化，请重新打开")
-            manage_vault(**values)
-        except (ValueError, OSError) as error:
-            dashboard.show_message_popup("凭据库操作失败", str(error))
-            return
-        if resume and not resume():
-            dashboard.close_popup_page()
-            return
-        finish()
-
-    def erase():
-        try:
-            manage_vault(delete=True, expected_id=vault_id)
-        except (ValueError, OSError) as error:
-            dashboard.show_message_popup("删除失败", str(error))
-            return
-        finish()
-
-    def confirm_delete():
-        dashboard.show_top_level_popup(
-            "确认永久删除全部凭据密文", fullscreen=True,
-            description="所有组件的凭据将无法恢复，保留推送配置和订阅者，需要重新填写凭据",
-            entries=[{"type": "actions", "buttons": [
-                {"label": "取消", "callback": dashboard.close_popup_page},
-                {"label": "确认永久删除", "callback": erase},
-            ]}],
-        )
-
-    buttons = [{"label": "取消", "callback": dashboard.close_popup_page}]
-    if state == "locked":
-        buttons.append({"label": "删除密文", "callback": confirm_delete})
-    buttons.append({"label": "解锁" if state == "locked" else "保存",
-                    "callback": submit, "color": ACCENT})
-    entries.append({"type": "actions", "footer": True, "buttons": buttons})
-    popup = dashboard.show_top_level_popup(
-        titles[state], description=description[state], entries=entries, fullscreen=True,
-    )
+from dashboard.pages.data import show_vault
+from subscriptionService import enabled_subscribers, vault_state
 
 
 class DashboardPushSignals(QObject):
@@ -269,7 +172,7 @@ class DashboardPushPage(DashboardPage):
 
     def _update_send_push_button(self):
         if self.push_settings.locked and hasattr(self, "status"):
-            self.status.setText("请在主页解锁或迁移凭据库")
+            self.status.setText("请在仪表盘的 数据 - 安全 中解锁或迁移凭据库")
         button = getattr(self, "send_push_button", None)
         has_recipients = bool(enabled_subscribers(self.push_settings.get("subscribers", [])))
         if button is not None:
@@ -312,7 +215,7 @@ class DashboardPushPage(DashboardPage):
                 self.status.setText("推送配置已变化，请核对后重新发送")
                 return
         except (ValueError, OSError, TypeError):
-            self.status.setText("无法读取推送凭据，请在主页检查凭据库")
+            self.status.setText("无法读取推送凭据，请在仪表盘的 数据 - 安全 中检查凭据库")
             return
         settings = dict(self.push_settings)
         settings["source"] = dict(self.push_settings.get("source", {}))

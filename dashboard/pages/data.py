@@ -31,6 +31,7 @@ from config import (
     copy_archive_file,
     copy_custom_archive,
     create_manual_backup,
+    data_directory,
     list_backups,
     load_config,
     load_stats,
@@ -50,7 +51,8 @@ from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
-from dashboard.widgets.inputs import SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import SensitiveLineEdit, SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
+from subscriptionService import manage_vault, vault_state
 from runtime import (
     notify_config_saved,
     request_main_action,
@@ -60,8 +62,188 @@ from runtime import (
 )
 
 
+def show_vault(dashboard, *, startup=False, resume=None, action=None):
+    try:
+        state = vault_state()
+        if state == "merge":
+            manage_vault()
+            page = dashboard._page_instances.get("push")
+            if page is not None:
+                page.reload_credentials()
+            state = vault_state()
+        if state in ("locked", "ready"):
+            from credentials import Vault
+            vault_id = Vault(APPLICATION_DIR).document["id"]
+    except ValueError as error:
+        dashboard.show_message_popup("无法读取凭据库", str(error))
+        return
+    except (OSError, TypeError):
+        dashboard.show_message_popup("无法读取凭据库", "请恢复配套的推送配置和凭据库")
+        return
+    if startup:
+        dashboard._unlock_card.setVisible(state in ("locked", "legacy"))
+    if startup and state in ("ready", "empty"):
+        return
+    if resume and state == "ready":
+        resume()
+        return
+    if state == "ready" and action is None:
+        page = dashboard._page_instances.get("push")
+        if page is not None:
+            page.reload_credentials()
+        dashboard._unlock_card.hide()
+        return
+    if action == "manage" and state in ("empty", "legacy"):
+        dashboard.show_message_popup("尚未创建凭据库", "请先在仪表盘的 数据 - 安全 中设置密码")
+        return
+    verify = state in ("locked", "ready") and action is not None
+    titles = {"empty": "设置凭据库密码", "legacy": "迁移旧推送凭据",
+              "ready": "更改密码", "locked": "解锁凭据库"}
+    description = {
+        "legacy": "旧配置和旧备份需要在原电脑使用原 Windows 用户迁移，请设置凭据库密码",
+        "locked": "此电脑需要验证密码，取消后可在主页或仪表盘的 数据 - 安全 中重试，依赖凭据的服务将会暂停",
+        "ready": "只重新保护主密钥，已授权的 Windows 用户仍可自动解锁",
+        "empty": "将凭据库复制到其他电脑后需输入凭据库密码",
+    }
+    if verify:
+        target = "管理凭据库" if action == "manage" else "更改密码"
+        titles[state] = "验证当前密码"
+        description[state] = f"请输入当前凭据库密码，验证通过后可{target}"
+    elif state != "locked":
+        description[state] += (
+            "\n若忘记密码且无法在已授权的电脑上自动解锁，将无法恢复凭据"
+            "\n以后可在仪表盘的 数据 - 安全 中管理凭据库和修改密码"
+        )
+    entries = []
+    fields = {}
+
+    def add(key, label):
+        fields[key] = SensitiveLineEdit()
+        entries.append({"type": "item", "label": label, "control": fields[key]})
+
+    if state in ("locked", "ready"):
+        add("password", "当前密码" if verify else "凭据库密码")
+    else:
+        add("new", "新密码")
+        add("confirm", "确认新密码")
+
+    def refresh():
+        if not resume:
+            page = dashboard._page_instances.get("push")
+            if page is not None:
+                page.reload_credentials()
+        if hasattr(dashboard, "_unlock_card"):
+            dashboard._unlock_card.hide()
+        data_page = dashboard._page_instances.get("data")
+        if data_page is not None:
+            data_page.refresh_security()
+        request_main_action("schedule")
+
+    def finish():
+        refresh()
+        popup.close_popup()
+
+    def change_password(current):
+        new = SensitiveLineEdit()
+        confirm = SensitiveLineEdit()
+
+        def discard():
+            nonlocal current
+            current = None
+
+        def save():
+            if new.text() != confirm.text():
+                dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
+                return
+            try:
+                manage_vault(password=current, new=new.text(), expected_id=vault_id)
+            except (ValueError, OSError) as error:
+                dashboard.show_message_popup("更改密码失败", str(error))
+                return
+            discard()
+            finish()
+
+        popup.closed.connect(discard)
+        popup.replace_current_page("更改密码", [
+            {"type": "item", "label": "新密码", "control": new},
+            {"type": "item", "label": "确认新密码", "control": confirm},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "取消", "callback": dashboard.close_popup_page},
+                {"label": "保存", "callback": save, "color": ACCENT},
+            ]},
+        ], description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁")
+
+    def database(total, counts):
+        popup.replace_current_page("管理凭据库", [
+            {"type": "title", "label": "推送凭据",
+             "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项".format(**counts)},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "关闭", "callback": dashboard.close_popup_page},
+                {"label": "删除全部密文", "callback": confirm_delete},
+            ]},
+        ], description=f"凭据库共保存 {total} 项加密凭据，单项凭据可在推送设置中更改")
+
+    def submit():
+        values = {key: field.text() for key, field in fields.items()}
+        if "new" in values and values.pop("confirm") != values["new"]:
+            dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
+            return
+        try:
+            if state != vault_state():
+                raise ValueError("凭据库状态已变化，请重新打开")
+            if verify:
+                if not values["password"]:
+                    raise ValueError("请输入当前密码")
+                _, total, counts = manage_vault(**values, expected_id=vault_id)
+                fields["password"].clear()
+                refresh()
+                if action == "manage":
+                    database(total, counts)
+                else:
+                    change_password(values["password"])
+                return
+            manage_vault(**values)
+        except (ValueError, OSError) as error:
+            dashboard.show_message_popup("凭据库操作失败", str(error))
+            return
+        if resume and not resume():
+            dashboard.close_popup_page()
+            return
+        finish()
+
+    def erase():
+        try:
+            manage_vault(delete=True, expected_id=vault_id)
+        except (ValueError, OSError) as error:
+            dashboard.show_message_popup("删除失败", str(error))
+            return
+        finish()
+
+    def confirm_delete():
+        dashboard.show_top_level_popup(
+            "确认永久删除全部凭据密文", fullscreen=True,
+            description="所有组件的凭据将无法恢复，保留推送配置和订阅者，需要重新填写凭据",
+            entries=[{"type": "actions", "buttons": [
+                {"label": "取消", "callback": dashboard.close_popup_page},
+                {"label": "确认永久删除", "callback": erase},
+            ]}],
+        )
+
+    buttons = [{"label": "取消", "callback": dashboard.close_popup_page}]
+    if state == "locked" and not verify:
+        buttons.append({"label": "删除密文", "callback": confirm_delete})
+    buttons.append({"label": "验证" if verify else "解锁" if state == "locked" else "保存",
+                    "callback": submit, "color": ACCENT})
+    entries.append({"type": "actions", "footer": True, "buttons": buttons})
+    popup = dashboard.show_top_level_popup(
+        titles[state], description=description[state], entries=entries, fullscreen=True,
+        width=round(700 * getattr(dashboard, "_scale", 1.0)),
+        height=round(620 * getattr(dashboard, "_scale", 1.0)),
+    )
+
+
 class DashboardDataPage(DashboardPage):
-    """数据页：使用统计与档案管理"""
+    """数据页：使用统计、档案管理与凭据安全"""
 
     SIDEBAR_GROUP_LABEL = "数据"
     SEARCH_DIRECTORY = "data"
@@ -84,6 +266,13 @@ class DashboardDataPage(DashboardPage):
             "glyph": "\uE777",
             "id": "backup",
             "builder": "_build_backup_category",
+        },
+        {
+            "display_name": "安全",
+            "content": "管理凭据库和密码",
+            "glyph": "\uE72E",
+            "id": "security",
+            "builder": "_build_security_category",
         },
     )
 
@@ -114,6 +303,22 @@ class DashboardDataPage(DashboardPage):
             "push_email_count": stats.get("push_email_count", 0),
             "push_dingtalk_count": stats.get("push_dingtalk_count", 0),
         }
+
+    def _build_security_category(self):
+        page, _ = self._new_category()
+        self._render_schema(page, _load_dashboard_entries("data/security.json", {
+            "manage_vault": lambda: show_vault(self.dashboard, action="manage"),
+            "vault_password": lambda: show_vault(self.dashboard, action="password"),
+        }))
+        self._security_controls = self._category_components[page]
+        self.refresh_security()
+        return page
+
+    def refresh_security(self):
+        if hasattr(self, "_security_controls"):
+            exists = (data_directory(APPLICATION_DIR) / "credentials.json").is_file()
+            self._security_controls.select_category(int(exists))
+            self._security_controls["manage"].setEnabled(exists)
 
     def _build_backup_category(self):
         page, _ = self._new_category()

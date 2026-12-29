@@ -248,6 +248,11 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         )
 
     def _populate_home_cards(self):
+        self._unlock_card = FeatureCard("解锁凭据库", "恢复依赖凭据的推送", "\uE72E")
+        self._unlock_card.clicked.connect(self._unlock_credentials)
+        self._unlock_card.hide()
+        self._cards.append(self._unlock_card)
+        self._flow.addWidget(self._unlock_card)
         for title, description, glyph, component in self._home_features:
             card = FeatureCard(title, description, glyph)
             card.clicked.connect(lambda _checked=False, target=component: self._open_component(target))
@@ -307,7 +312,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         for entry in sorted(self._page_registry.values(), key=lambda entry: entry.home_order):
             if entry.home_card and entry.id not in featured_pages:
                 features.append((entry.title, entry.description, entry.glyph, f"internal_{entry.id}"))
-        features.append(("凭据库", "解锁、迁移凭据或修改密码", "\uE72E", "credentials"))
         features.extend(self._component_home_cards)
         return features
 
@@ -981,17 +985,17 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         )
 
     def check_credentials(self):
-        from dashboard.pages.push import show_vault
+        from dashboard.pages.data import show_vault
         if self._popup_layer is not None:
             self._popup_layer.closed.connect(self.check_credentials)
             return
         show_vault(self, startup=True)
 
+    def _unlock_credentials(self):
+        from dashboard.pages.data import show_vault
+        show_vault(self)
+
     def _open_component(self, component):
-        if component == "credentials":
-            from dashboard.pages.push import show_vault
-            show_vault(self)
-            return
         if self._lazy_build_pending:
             return
         if component == "assignment_preview" and "hwm_preview" not in self._active_component_ids:

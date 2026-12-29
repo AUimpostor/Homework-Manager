@@ -133,7 +133,7 @@ def _resolve(document, vault, *, migrate=False):
         elif migrate:
             item[field] = legacy_secret(value)
         else:
-            raise VaultError("旧配置或备份需要在原电脑使用原 Windows 用户迁移")
+            raise VaultError("旧推送配置或备份中的凭据需要在原电脑使用原 Windows 用户迁移")
 
 
 def vault_state(directory=APP_DIR):
@@ -156,9 +156,11 @@ def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
     with transaction(directory):
         vault = Vault(directory)
         raw = _read(directory)
+        if expected_id is not None and (not vault.document or vault.document["id"] != expected_id):
+            raise VaultError("凭据库已变化，请重新打开")
         if delete:
             if not vault.document or _legacy(raw) or vault.document["id"] != expected_id:
-                raise VaultError("请先在原电脑处理旧配置")
+                raise VaultError("请先在原电脑使用原 Windows 用户迁移旧推送凭据")
             original = copy.deepcopy(raw)
             for item, field in _fields(raw):
                 item[field] = ""
@@ -188,6 +190,13 @@ def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
             _persist(directory, plain, vault, raw)
         elif not vault.path.exists():
             vault.save()
+        if password is not None:
+            # Only non-secret metadata crosses the management UI boundary.
+            counts = {"password": 0, "webhook": 0, "secret": 0}
+            for component, purpose, _ in vault.records.values():
+                if component == "hwm_push" and purpose in counts:
+                    counts[purpose] += 1
+            return vault.document["id"], len(vault.records), counts
 
 
 def _persist(directory, document, vault, original):
@@ -300,7 +309,7 @@ def save_settings(settings, directory=APP_DIR, *, edited_snapshot=None):
             if any(_values(value)) or value["dingtalk_subscribers"] != [
                 dict(group, webhook="", secret="") for group in raw.get("dingtalk_subscribers", [])
             ]:
-                raise VaultError("请先在主页解锁凭据库")
+                raise VaultError("请先在仪表盘的 数据 - 安全 中解锁凭据库")
             value["source"] = dict(value["source"], password=raw.get("source", {}).get("password", ""))
             value["dingtalk_subscribers"] = raw.get("dingtalk_subscribers", [])
             _save_json(data_directory(directory) / SETTINGS_NAME, value)

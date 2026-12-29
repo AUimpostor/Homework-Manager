@@ -42,6 +42,7 @@ BUILTIN_PAGE_ROUTES = {
     "push/format": ("push", "format"),
     "data/overview": ("data", "overview"),
     "data/backup": ("data", "backup"),
+    "data/security": ("data", "security"),
     "app/about": ("app", "about"),
     "app/update": ("app", "update"),
 }
@@ -302,7 +303,7 @@ class DashboardNavigation:
     def _refresh_data_page(page):
         if page.category_stack.currentIndex() == 1:
             page._refresh_backups()
-        else:
+        elif page.category_stack.currentIndex() == 0:
             page.refresh_category(0)
 
     def _prepare_registered_page(self, page_id, page):
