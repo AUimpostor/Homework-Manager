@@ -310,12 +310,19 @@ class DashboardPushPage(DashboardPage):
                 self._save_subscriber(key, index, {**item, "enabled": item.get("enabled") is False})
 
         def remove(record, _index, button=None):
-            def confirm():
+            def remove_record():
                 index = find(record, _index)
                 if index is not None:
                     items = list(self.push_settings[key])
                     DashboardSchemaList.remove_item(items, index)
-                    self._save_subscribers(key, items)
+                    return self._save_subscribers(key, items)
+                return False
+
+            def confirm():
+                if key == "dingtalk_subscribers" and (record.get("webhook") or record.get("secret")):
+                    show_vault(self.dashboard, action="credential", resume=remove_record)
+                    return
+                remove_record()
 
             if button is None:
                 confirm()
@@ -461,7 +468,18 @@ class DashboardPushPage(DashboardPage):
         self._update_send_push_button()
         return page
 
-    def _open_dingtalk_editor(self, subscriber_index=None):
+    def _open_dingtalk_editor(self, subscriber_index=None, *, authorized=False):
+        try:
+            state = vault_state() if not authorized else None
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("无法读取凭据库", str(error))
+            return
+        if state in ("empty", "legacy", "merge", "ready", "locked"):
+            def open_verified():
+                self.reload_credentials()
+                self._open_dingtalk_editor(subscriber_index, authorized=True)
+            show_vault(self.dashboard, action="credential", after_verify=open_verified)
+            return
         if self.push_settings.locked:
             show_vault(self.dashboard)
             return
@@ -511,8 +529,11 @@ class DashboardPushPage(DashboardPage):
                     return
             if not resuming:
                 try:
-                    if vault_state() == "empty":
-                        show_vault(self.dashboard, resume=lambda: commit(True))
+                    state = vault_state()
+                    changed = any(subscriber[key] != original.get(key, "") for key in ("webhook", "secret"))
+                    if state == "empty" or (state == "ready" and changed and not authorized):
+                        show_vault(self.dashboard, resume=lambda: commit(True),
+                                   action="credential" if state == "ready" else None)
                         return
                 except (OSError, ValueError) as error:
                     self.dashboard.show_message_popup("无法读取凭据库", str(error))
@@ -528,7 +549,7 @@ class DashboardPushPage(DashboardPage):
                 return True
 
         self.dashboard.show_top_level_popup(
-            "编辑接收群组" if editing else "添加接收群组", fullscreen=True,
+            "编辑接收群组" if editing else "添加接收群组",
             description="自定义机器人 Webhook 和加签密钥会加密保存在凭据库中",
             entries=_load_dashboard_entries("popup/push/dingtalk_subscriber.json", {
                 "name": name,
@@ -705,12 +726,24 @@ class DashboardPushPage(DashboardPage):
         request_main_action("schedule")
         show_windows_notification("已保存定时推送配置", "保存成功")
 
-    def _open_smtp_popup(self):
+    def _open_smtp_popup(self, *, authorized=False):
+        try:
+            state = vault_state() if not authorized else None
+        except (OSError, ValueError) as error:
+            self.dashboard.show_message_popup("无法读取凭据库", str(error))
+            return
+        if state in ("empty", "legacy", "merge", "ready", "locked"):
+            def open_verified():
+                self.reload_credentials()
+                self._open_smtp_popup(authorized=True)
+            show_vault(self.dashboard, action="credential", after_verify=open_verified)
+            return
         if self.push_settings.locked:
             show_vault(self.dashboard)
             return
         source = self.push_settings.get("source", {})
         self._source_vars = {}
+        self._smtp_authorized = authorized
         for key in ("host", "port", "email", "username", "password"):
             field_type = SensitiveLineEdit if key == "password" else SettingsLineEdit
             field = self._configure_component(
@@ -731,7 +764,7 @@ class DashboardPushPage(DashboardPage):
             "accent": ACCENT,
         })
         popup = self.dashboard.show_top_level_popup(
-            "邮件发件服务", fullscreen=True,
+            "邮件发件服务",
             entries=entries,
         )
         popup.closed.connect(self._reset_smtp_popup)
@@ -756,10 +789,13 @@ class DashboardPushPage(DashboardPage):
     def _save_smtp(self, resuming=False):
         try:
             source = self._read_smtp_source()
-            if source["password"] and not resuming and vault_state() == "empty":
-                show_vault(self.dashboard, resume=lambda: self._save_smtp(True))
-                return
             previous = self.push_settings.get("source", {})
+            if not resuming and not self._smtp_authorized and source["password"] != previous.get("password", ""):
+                state = vault_state()
+                if state in ("empty", "ready"):
+                    show_vault(self.dashboard, resume=lambda: self._save_smtp(True),
+                               action="credential" if state == "ready" else None)
+                    return
             self.push_settings["source"] = {**previous, **source}
             if not self._save_push_settings():
                 self.push_settings["source"] = previous

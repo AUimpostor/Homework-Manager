@@ -48,7 +48,7 @@ from dashboard.archives import (
     export_uaf_pdf,
 )
 from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.inputs import SensitiveLineEdit, SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
@@ -62,7 +62,7 @@ from runtime import (
 )
 
 
-def show_vault(dashboard, *, startup=False, resume=None, action=None):
+def show_vault(dashboard, *, startup=False, resume=None, action=None, after_verify=None):
     try:
         state = vault_state()
         if state == "merge":
@@ -84,7 +84,7 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
         dashboard._unlock_card.setVisible(state in ("locked", "legacy"))
     if startup and state in ("ready", "empty"):
         return
-    if resume and state == "ready":
+    if resume and state == "ready" and action is None:
         resume()
         return
     if state == "ready" and action is None:
@@ -103,13 +103,13 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
         "legacy": "旧配置和旧备份需要在原电脑使用原 Windows 用户迁移，请设置凭据库密码",
         "locked": "此电脑需要验证密码，取消后可在主页或仪表盘的 数据 - 安全 中重试，依赖凭据的服务将会暂停",
         "ready": "只重新保护主密钥，已授权的 Windows 用户仍可自动解锁",
-        "empty": "将凭据库复制到其他电脑后需输入凭据库密码",
+        "empty": VAULT_SETUP_DESCRIPTION,
     }
     if verify:
-        target = "管理凭据库" if action == "manage" else "更改密码"
+        target = {"manage": "管理凭据库", "credential": "浏览或管理凭据"}.get(action, "更改密码")
         titles[state] = "验证当前密码"
         description[state] = f"请输入当前凭据库密码，验证通过后可{target}"
-    elif state != "locked":
+    elif state not in ("locked", "empty"):
         description[state] += (
             "\n若忘记密码且无法在已授权的电脑上自动解锁，将无法恢复凭据"
             "\n以后可在仪表盘的 数据 - 安全 中管理凭据库和修改密码"
@@ -141,7 +141,7 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
 
     def finish():
         refresh()
-        popup.close_popup()
+        popup.go_back()
 
     def change_password(current):
         new = SensitiveLineEdit()
@@ -171,17 +171,26 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
                 {"label": "取消", "callback": dashboard.close_popup_page},
                 {"label": "保存", "callback": save, "color": ACCENT},
             ]},
-        ], description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁")
+        ], description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁",
+            animate=True)
 
     def database(total, counts):
-        popup.replace_current_page("管理凭据库", [
+        dashboard.show_top_level_popup("管理凭据库", [
             {"type": "title", "label": "推送凭据",
              "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项".format(**counts)},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "关闭", "callback": dashboard.close_popup_page},
                 {"label": "删除全部密文", "callback": confirm_delete},
             ]},
-        ], description=f"凭据库共保存 {total} 项加密凭据，单项凭据可在推送设置中更改")
+        ], description=f"凭据库共保存 {total} 项加密凭据")
+
+    def continue_after_verification():
+        if popup._layer_below is not None:
+            popup.go_back()
+            popup._return_animation.finished.connect(after_verify)
+        else:
+            popup.closed.connect(after_verify)
+            popup.close_popup()
 
     def submit():
         values = {key: field.text() for key, field in fields.items()}
@@ -197,14 +206,26 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
                 _, total, counts = manage_vault(**values, expected_id=vault_id)
                 fields["password"].clear()
                 refresh()
+                if action == "credential":
+                    if after_verify is not None:
+                        continue_after_verification()
+                        return
+                    if resume():
+                        popup.go_back()
+                    return
                 if action == "manage":
-                    database(total, counts)
+                    popup.closed.connect(lambda: database(total, counts))
+                    popup.close_popup()
                 else:
                     change_password(values["password"])
                 return
             manage_vault(**values)
         except (ValueError, OSError) as error:
             dashboard.show_message_popup("凭据库操作失败", str(error))
+            return
+        if after_verify is not None:
+            refresh()
+            continue_after_verification()
             return
         if resume and not resume():
             dashboard.close_popup_page()
@@ -217,17 +238,29 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
         except (ValueError, OSError) as error:
             dashboard.show_message_popup("删除失败", str(error))
             return
-        finish()
+        refresh()
+        dashboard.close_popup_page()
 
     def confirm_delete():
-        dashboard.show_top_level_popup(
-            "确认永久删除全部凭据密文", fullscreen=True,
-            description="所有组件的凭据将无法恢复，保留推送配置和订阅者，需要重新填写凭据",
-            entries=[{"type": "actions", "buttons": [
-                {"label": "取消", "callback": dashboard.close_popup_page},
-                {"label": "确认永久删除", "callback": erase},
-            ]}],
-        )
+        def show_confirmation():
+            dashboard.show_top_level_popup(
+                "确认永久删除全部凭据密文",
+                description="所有组件的凭据将无法恢复",
+                entries=[{"type": "actions", "buttons": [
+                    {"label": "取消", "callback": dashboard.close_popup_page},
+                    {"label": "确认永久删除", "callback": erase},
+                ]}],
+            )
+
+        if dashboard._popup_layer is popup and popup._fullscreen:
+            if popup._layer_below is not None:
+                popup.go_back()
+                popup._return_animation.finished.connect(show_confirmation)
+            else:
+                popup.closed.connect(show_confirmation)
+                popup.close_popup()
+        else:
+            show_confirmation()
 
     buttons = [{"label": "取消", "callback": dashboard.close_popup_page}]
     if state == "locked" and not verify:
@@ -235,11 +268,18 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None):
     buttons.append({"label": "验证" if verify else "解锁" if state == "locked" else "保存",
                     "callback": submit, "color": ACCENT})
     entries.append({"type": "actions", "footer": True, "buttons": buttons})
-    popup = dashboard.show_top_level_popup(
-        titles[state], description=description[state], entries=entries, fullscreen=True,
-        width=round(700 * getattr(dashboard, "_scale", 1.0)),
-        height=round(620 * getattr(dashboard, "_scale", 1.0)),
-    )
+    width = round(700 * getattr(dashboard, "_scale", 1.0))
+    height = round(620 * getattr(dashboard, "_scale", 1.0))
+    previous = dashboard._popup_layer
+    if previous is not None and previous.isVisible() and not previous._fullscreen:
+        popup = dashboard._stack_fullscreen_popup(
+            previous, titles[state], entries, description[state], width=width, height=height,
+        )
+    else:
+        popup = dashboard.show_top_level_popup(
+            titles[state], description=description[state], entries=entries, fullscreen=True,
+            width=width, height=height,
+        )
 
 
 class DashboardDataPage(DashboardPage):

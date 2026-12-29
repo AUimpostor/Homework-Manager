@@ -44,11 +44,11 @@ from config import (
     save_config,
 )
 from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.constants import ACCENT
+from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
 from dashboard.popup import PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.scaling import _target_screen, compute_ui_scale
-from dashboard.widgets.inputs import SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import SensitiveLineEdit, SettingsLineEdit, SettingsSwitch
 from dashboard.window_effects import InputGuard
 from runtime import update_display_startup
 
@@ -268,7 +268,43 @@ class StartupPrompt:
         except OSError as error:
             self.window.show_message_popup("保存或应用注册失败", str(error))
             return
-        self._finish("continue")
+        if (data_directory(APPLICATION_DIR) / "credentials.json").is_file():
+            self._finish("continue")
+        else:
+            self._show_vault_setup()
+
+    def _show_vault_setup(self):
+        from subscriptionService import manage_vault
+
+        password = SensitiveLineEdit()
+        confirmation = SensitiveLineEdit()
+
+        def save():
+            if password.text() != confirmation.text():
+                self.window.show_message_popup("无法保存", "两次输入的密码不一致")
+                return
+            try:
+                manage_vault(APPLICATION_DIR, new=password.text())
+            except (OSError, ValueError, TypeError) as error:
+                self.window.show_message_popup("设置凭据库密码失败", str(error))
+                return
+            self._finish("continue")
+
+        entries = [
+            {"type": "item", "label": "新库密码", "control": password},
+            {"type": "item", "label": "确认密码", "control": confirmation},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "先不设置", "callback": lambda: self._finish("continue")},
+                {"label": "保存", "callback": save, "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.replace_current_page(
+            "设置凭据库密码", entries,
+            description=VAULT_SETUP_DESCRIPTION,
+            width=round(700 * self.window._scale),
+            height=round(620 * self.window._scale),
+            animate=True,
+        )
 
     def _finish(self, result):
         if self.result is not None:
