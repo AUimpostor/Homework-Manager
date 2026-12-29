@@ -50,7 +50,7 @@ from dashboard.constants import (
     assignment_subjects,
 )
 from dashboard.page_base import DashboardPage
-from dashboard.page_layout import build_page_content, build_standard_popup_footer
+from dashboard.page_layout import build_page_content, build_standard_dashboard_footer, build_standard_popup_footer
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.inputs import (
     DashboardColorButton,
@@ -89,6 +89,9 @@ class DashboardAssignmentPage(DashboardPage):
 
     def __init__(self, dashboard, *, initial_category=None):
         self.assignments = self._load_assignments()
+        self._saved_assignments = copy.deepcopy(self.assignments)
+        self._undo_history = []
+        self._redo_history = []
         self._assignment_lists = {}
         self._pending_assignment_views = set()
         self._recent_subjects = []
@@ -121,13 +124,64 @@ class DashboardAssignmentPage(DashboardPage):
         super().__init__(dashboard, initial_category=initial_category)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self.search.setPlaceholderText("查找项目和功能")
-        self.status = MarkdownLabel("更改会立即保存", self)
-        self.status.hide()
         self._visibility_timer = QTimer(self)
         self._visibility_timer.setSingleShot(True)
         self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._visibility_timer.timeout.connect(lambda: self._refresh_assignment_views(()))
         self._track_visibility()
+
+    def _build_footer(self, layout):
+        entries = _load_dashboard_entries("assignment/footer.json", {
+            "undo": self._undo_assignment,
+            "redo": self._redo_assignment,
+        })
+        footer, widgets = build_standard_dashboard_footer(self, entries)
+        layout.addWidget(footer)
+        self.status = widgets["status"]
+        self._history_buttons = (widgets["undo"], widgets["redo"])
+        self._additional_footer_buttons.extend(self._history_buttons)
+        self._update_history_buttons()
+
+    def _update_history_buttons(self):
+        self._history_buttons[0].setEnabled(bool(self._undo_history))
+        self._history_buttons[1].setEnabled(bool(self._redo_history))
+
+    def _check_assignment_history(self):
+        try:
+            current = self._load_assignments()
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup("读取作业失败", str(error))
+            self.assignments = copy.deepcopy(self._saved_assignments)
+            self._refresh_assignment_views()
+            return False
+        if current == self._saved_assignments:
+            return True
+        self.assignments = current
+        self._saved_assignments = copy.deepcopy(current)
+        self._undo_history.clear()
+        self._redo_history.clear()
+        self._update_history_buttons()
+        self._refresh_assignment_views()
+        self.status.setText("作业已从外部更新")
+        self.dashboard.show_message_popup("作业已更改", "作业已从外部更新，操作历史已清除")
+        return False
+
+    def _restore_assignment_history(self, source, destination):
+        if not source or not self._check_assignment_history():
+            return
+        previous = copy.deepcopy(self._saved_assignments)
+        self.assignments = copy.deepcopy(source[-1])
+        if self._persist_assignments(record_history=False, check_external=False):
+            source.pop()
+            destination.append(previous)
+            self._update_history_buttons()
+            self._refresh_assignment_views()
+
+    def _undo_assignment(self):
+        self._restore_assignment_history(self._undo_history, self._redo_history)
+
+    def _redo_assignment(self):
+        self._restore_assignment_history(self._redo_history, self._undo_history)
 
     @staticmethod
     def _load_assignments():
@@ -355,15 +409,23 @@ class DashboardAssignmentPage(DashboardPage):
             icon="\uE73E",
         )
 
-    def _persist_assignments(self):
+    def _persist_assignments(self, *, record_history=True, check_external=True):
+        if check_external and not self._check_assignment_history():
+            return False
         path = data_directory(APPLICATION_DIR) / "assignment.json"
         try:
             save_assignment_data(path, self.assignments)
         except (OSError, TypeError, ValueError) as error:
             self.dashboard.show_message_popup("保存作业失败", str(error))
-            self.assignments = self._load_assignments()
+            self.assignments = copy.deepcopy(self._saved_assignments)
             self._refresh_assignment_views()
             return False
+        if record_history and self.assignments != self._saved_assignments:
+            self._undo_history.append(self._saved_assignments)
+            del self._undo_history[:-100]
+            self._redo_history.clear()
+        self._saved_assignments = copy.deepcopy(self.assignments)
+        self._update_history_buttons()
         self.status.setText("作业已保存")
         return True
 

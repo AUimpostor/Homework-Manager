@@ -153,6 +153,11 @@ def prepare_license_bundle(build_dir: Path, tk_runtime_dir: Path) -> Path:
             shutil.copy2(item, license_dir / "third_party_licenses")
 
     shutil.copy2(find_winotify_license(), license_dir / "third_party_licenses" / "winotify-LICENSE")
+    crypto = metadata.distribution("cryptography")
+    for entry in crypto.files or []:
+        if entry.name.startswith("LICENSE") and entry.parts[0].endswith(".dist-info"):
+            shutil.copy2(crypto.locate_file(entry),
+                         license_dir / "third_party_licenses" / f"cryptography-{entry.name}")
     pypdf = metadata.distribution("pypdf")
     for entry in pypdf.files or []:
         if entry.name == "LICENSE" and entry.parts[0].endswith(".dist-info"):
@@ -295,6 +300,9 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "desktop_wallpaper",
         "--hidden-import", "desktop_window_rules",
         "--hidden-import", "subscriptionService",
+        "--hidden-import", "credentials",
+        "--hidden-import", "cryptography.hazmat.primitives.kdf.argon2",
+        "--hidden-import", "cryptography.hazmat.primitives.ciphers.aead",
         "--hidden-import", "assignment_schedule",
         "--hidden-import", "config",
         "--hidden-import", "runtime",

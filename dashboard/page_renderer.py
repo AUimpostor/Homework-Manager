@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidg
 
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.widgets.inputs import (
-    SettingsBrowseEdit, SettingsComboBox, SettingsLineEdit, SettingsSwitch,
+    SettingsBrowseEdit, SettingsComboBox, SettingsLineEdit, SensitiveLineEdit, SettingsSwitch,
 )
 from dashboard.widgets.painting import _interpolate_color
 
@@ -211,7 +211,7 @@ def build_page_content(
             spec["control"] = control
         if not isinstance(control, QWidget):
             raise TypeError("item 必须提供 QWidget control 或合法 control_type")
-        if isinstance(control, (SettingsLineEdit, SettingsComboBox, SettingsBrowseEdit)):
+        if isinstance(control, (SettingsLineEdit, SensitiveLineEdit, SettingsComboBox, SettingsBrowseEdit)):
             control.apply_scale(scale)
         row = QWidget()
         row_layout = QVBoxLayout(row)

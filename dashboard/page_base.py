@@ -52,6 +52,7 @@ from dashboard.widgets.inputs import (
     SettingsColorButton,
     SettingsComboBox,
     SettingsLineEdit,
+    SensitiveLineEdit,
     SettingsSwitch,
     SettingsTimeEdit,
 )
@@ -570,7 +571,7 @@ class DashboardPage(QWidget):
 
     @staticmethod
     def _scale_control(control, scale):
-        if isinstance(control, (SettingsLineEdit, LongTextEdit, SettingsComboBox,
+        if isinstance(control, (SettingsLineEdit, SensitiveLineEdit, LongTextEdit, SettingsComboBox,
                                 SettingsColorButton, NumberSlider, SettingsSwitch,
                                 SettingsTimeEdit, SettingsBrowseEdit)):
             control.apply_scale(scale)

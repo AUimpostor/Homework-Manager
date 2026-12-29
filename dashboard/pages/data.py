@@ -296,7 +296,7 @@ class DashboardDataPage(DashboardPage):
 
         format_note = {
             "assignment": "Homework Manager 作业原始 JSON 或 UAF PDF",
-            "config": "Homework Manager 配置 JSON",
+            "config": "配置档案不含推送配置和凭据库，迁移请复制整个 HWM 文件夹",
             "custom": "Homework Manager 自定义数据 TAR",
         }[backup_type]
         entries = _load_dashboard_entries("popup/data/create.json", {
@@ -378,6 +378,8 @@ class DashboardDataPage(DashboardPage):
         message = f"确定应用{self._backup_type_label()}档案“{record['title']}”吗？"
         if backup_type == "custom":
             message += "档案中的文件会覆盖当前同路径的自定义数据"
+        elif backup_type == "config":
+            message += "应用配置不会更改推送凭据，旧推送备份需在原电脑使用原 Windows 用户迁移"
         else:
             message += "此档案会覆盖当前数据"
         automatic_backup = SettingsSwitch(

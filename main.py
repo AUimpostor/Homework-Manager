@@ -800,7 +800,7 @@ def _scheduled_push_loop(stop_event):
             try:
                 with (RESOURCE_DIR / "push.log").open("a", encoding="utf-8") as log:
                     log.write("{} scheduled push failed: {}\n".format(
-                        datetime.now().isoformat(timespec="seconds"), error
+                        datetime.now().isoformat(timespec="seconds"), type(error).__name__
                     ))
             except OSError:
                 pass

@@ -390,6 +390,7 @@ def main():
     else:
         QTimer.singleShot(0, window, lambda: _focus_dashboard_window(window))
     window.show_component_startup_error()
+    QTimer.singleShot(0, window, window.check_credentials)
     window.set_shutdown_event(shutdown_event)
     window.set_page_event(page_event)
     window.set_route_event(route_event)

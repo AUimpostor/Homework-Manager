@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "type": "text",
+      "id": "status",
+      "text": "更改会立即保存"
+    },
+    {
+      "type": "secondary",
+      "id": "undo",
+      "label": "撤销",
+      "callback": {"$binding": "undo"}
+    },
+    {
+      "type": "secondary",
+      "id": "redo",
+      "label": "恢复",
+      "callback": {"$binding": "redo"}
+    }
+  ]
+}

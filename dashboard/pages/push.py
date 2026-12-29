@@ -24,7 +24,7 @@ import time
 import webbrowser
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QLineEdit, QSizePolicy, QSpacerItem
+from PySide6.QtWidgets import QSizePolicy, QSpacerItem
 
 from config import data_directory, update_stats
 from assignment_schedule import WEEKDAYS
@@ -39,11 +39,110 @@ from dashboard.widgets.inputs import (
     LongTextEdit,
     SettingsComboBox,
     SettingsLineEdit,
+    SensitiveLineEdit,
     SettingsSwitch,
 )
 from dashboard.widgets.lists import DashboardSchemaList
 from runtime import request_main_action, show_windows_notification
-from subscriptionService import enabled_subscribers
+from subscriptionService import enabled_subscribers, manage_vault, vault_state
+
+
+def show_vault(dashboard, *, startup=False, resume=None):
+    try:
+        state = vault_state()
+        if state == "merge":
+            manage_vault()
+            page = dashboard._page_instances.get("push")
+            if page is not None:
+                page.reload_credentials()
+            state = vault_state()
+        if state == "locked":
+            from credentials import Vault
+            vault_id = Vault(APPLICATION_DIR).document["id"]
+    except ValueError as error:
+        dashboard.show_message_popup("无法读取凭据库", str(error))
+        return
+    except (OSError, TypeError):
+        dashboard.show_message_popup("无法读取凭据库", "请恢复配套的推送配置和凭据库")
+        return
+    if startup and state in ("ready", "empty"):
+        return
+    if resume and state == "ready":
+        resume()
+        return
+    titles = {"empty": "设置凭据库密码", "legacy": "迁移旧推送凭据",
+              "ready": "修改凭据库密码", "locked": "解锁凭据库"}
+    description = {
+        "legacy": "旧配置和旧备份需要在原电脑使用原 Windows 用户迁移，请设置凭据库密码",
+        "locked": "此电脑需要验证密码，取消后可在主页凭据库重试，依赖凭据的推送将暂停",
+        "ready": "只重新保护主密钥，已授权的 Windows 用户仍可自动解锁",
+        "empty": "请妥善保管密码，复制整个 HWM 文件夹到其他电脑后需要用它解锁",
+    }
+    entries = []
+    fields = {}
+
+    def add(key, label):
+        fields[key] = SensitiveLineEdit()
+        entries.append({"type": "item", "label": label, "control": fields[key]})
+
+    if state in ("locked", "ready"):
+        add("password", "凭据库密码" if state == "locked" else "当前密码")
+    if state != "locked":
+        add("new", "新密码")
+        add("confirm", "确认新密码")
+
+    def finish():
+        if not resume:
+            page = dashboard._page_instances.get("push")
+            if page is not None:
+                page.reload_credentials()
+        popup.close_popup()
+        request_main_action("schedule")
+
+    def submit():
+        values = {key: field.text() for key, field in fields.items()}
+        if "new" in values and values.pop("confirm") != values["new"]:
+            dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
+            return
+        try:
+            if state != vault_state():
+                raise ValueError("凭据库状态已变化，请重新打开")
+            manage_vault(**values)
+        except (ValueError, OSError) as error:
+            dashboard.show_message_popup("凭据库操作失败", str(error))
+            return
+        if resume and not resume():
+            dashboard.close_popup_page()
+            return
+        finish()
+
+    def erase():
+        try:
+            manage_vault(delete=True, expected_id=vault_id)
+        except (ValueError, OSError) as error:
+            dashboard.show_message_popup("删除失败", str(error))
+            return
+        finish()
+
+    def confirm_delete():
+        dashboard.show_top_level_popup(
+            "确认永久删除全部凭据密文", fullscreen=True,
+            description="所有组件的凭据将无法恢复，保留推送配置和订阅者，需要重新填写凭据",
+            entries=[{"type": "actions", "buttons": [
+                {"label": "取消", "callback": dashboard.close_popup_page},
+                {"label": "确认永久删除", "callback": erase},
+            ]}],
+        )
+
+    buttons = [{"label": "取消", "callback": dashboard.close_popup_page}]
+    if state == "locked":
+        buttons.append({"label": "删除密文", "callback": confirm_delete})
+    buttons.append({"label": "解锁" if state == "locked" else "保存",
+                    "callback": submit, "color": ACCENT})
+    entries.append({"type": "actions", "footer": True, "buttons": buttons})
+    popup = dashboard.show_top_level_popup(
+        titles[state], description=description[state], entries=entries, fullscreen=True,
+    )
 
 
 class DashboardPushSignals(QObject):
@@ -87,7 +186,7 @@ class DashboardPushPage(DashboardPage):
         )
         self._push_footer_components = None
         from subscriptionService import load_settings
-        self.push_settings = load_settings()
+        self.push_settings = load_settings(allow_locked=True)
         self.schedule_weekdays = list(self.push_settings.get("schedule_weekdays", range(7)))
         self._source_vars = {}
         self.security = None
@@ -102,6 +201,16 @@ class DashboardPushPage(DashboardPage):
         self._push_signals = DashboardPushSignals(self)
         self._push_signals.smtp_checked.connect(self._show_smtp_result)
         self._push_signals.push_finished.connect(self._show_push_result)
+
+    def reload_credentials(self):
+        from subscriptionService import load_settings
+        self.push_settings = load_settings(allow_locked=True)
+        self.status.setText("")
+        if hasattr(self, "subscriber_list"):
+            self.subscriber_list.set_data(self.push_settings["subscribers"])
+        if hasattr(self, "dingtalk_list"):
+            self.dingtalk_list.set_data(self.push_settings["dingtalk_subscribers"])
+        self._update_send_push_button()
 
     def _build_footer(self, layout):
         entries = _load_dashboard_entries("push/footer.json", {
@@ -159,18 +268,21 @@ class DashboardPushPage(DashboardPage):
         return True
 
     def _update_send_push_button(self):
+        if self.push_settings.locked and hasattr(self, "status"):
+            self.status.setText("请在主页解锁或迁移凭据库")
         button = getattr(self, "send_push_button", None)
         has_recipients = bool(enabled_subscribers(self.push_settings.get("subscribers", [])))
         if button is not None:
-            button.setEnabled(has_recipients and not self._push_in_progress)
+            button.setEnabled(has_recipients and not self._push_in_progress and not self.push_settings.locked)
         dingtalk_button = getattr(self, "send_dingtalk_button", None)
         has_dingtalk = bool(enabled_subscribers(self.push_settings.get("dingtalk_subscribers", [])))
         if dingtalk_button is not None:
-            dingtalk_button.setEnabled(has_dingtalk and not self._push_in_progress)
+            dingtalk_button.setEnabled(has_dingtalk and not self._push_in_progress and not self.push_settings.locked)
         message_button = getattr(self, "dingtalk_message_button", None)
         if message_button is not None:
             message_button.setEnabled(
                 has_dingtalk
+                and not self.push_settings.locked
                 and not self._push_in_progress
             )
 
@@ -192,6 +304,16 @@ class DashboardPushPage(DashboardPage):
         self._start_push_worker(channel, recipients)
 
     def _start_push_worker(self, channel, recipients, manual=False, text=None):
+        from subscriptionService import load_settings
+        try:
+            current = load_settings()
+            if current != self.push_settings:
+                self.reload_credentials()
+                self.status.setText("推送配置已变化，请核对后重新发送")
+                return
+        except (ValueError, OSError, TypeError):
+            self.status.setText("无法读取推送凭据，请在主页检查凭据库")
+            return
         settings = dict(self.push_settings)
         settings["source"] = dict(self.push_settings.get("source", {}))
         settings["subscribers"] = list(self.push_settings.get("subscribers", []))
@@ -262,26 +384,31 @@ class DashboardPushPage(DashboardPage):
             self.status.setText("发送失败：{}".format("；".join(errors)))
 
     def _subscriber_bindings(self, key, identity, editor, confirmation):
-        def find(record):
+        def find(record, position):
+            items = self.push_settings.get(key, [])
+            if not record.get(identity):
+                if 0 <= position < len(items) and items[position] == record:
+                    return position
+                return None
             return next((
-                index for index, item in enumerate(self.push_settings.get(key, []))
+                index for index, item in enumerate(items)
                 if item.get(identity) == record.get(identity)
             ), None)
 
         def edit(record, _index):
-            index = find(record)
+            index = find(record, _index)
             if index is not None:
                 editor(index)
 
         def toggle(record, _index):
-            index = find(record)
+            index = find(record, _index)
             if index is not None:
                 item = self.push_settings[key][index]
                 self._save_subscriber(key, index, {**item, "enabled": item.get("enabled") is False})
 
         def remove(record, _index, button=None):
             def confirm():
-                index = find(record)
+                index = find(record, _index)
                 if index is not None:
                     items = list(self.push_settings[key])
                     DashboardSchemaList.remove_item(items, index)
@@ -432,6 +559,9 @@ class DashboardPushPage(DashboardPage):
         return page
 
     def _open_dingtalk_editor(self, subscriber_index=None):
+        if self.push_settings.locked:
+            show_vault(self.dashboard)
+            return
         editing = subscriber_index is not None
         original = (
             dict(self.push_settings["dingtalk_subscribers"][subscriber_index])
@@ -441,17 +571,16 @@ class DashboardPushPage(DashboardPage):
             SettingsLineEdit(str(original.get("name", ""))), track=False
         )
         webhook = self._configure_component(
-            SettingsLineEdit(str(original.get("webhook", ""))), track=False
+            SensitiveLineEdit(str(original.get("webhook", ""))), track=False
         )
-        webhook.setEchoMode(QLineEdit.EchoMode.Password)
         secret = self._configure_component(
-            SettingsLineEdit(str(original.get("secret", ""))), track=False
+            SensitiveLineEdit(str(original.get("secret", ""))), track=False
         )
-        secret.setEchoMode(QLineEdit.EchoMode.Password)
 
-        def commit():
+        def commit(resuming=False):
             from subscriptionService import validate_dingtalk_subscriber
             subscriber = {
+                **original,
                 "name": name.text().strip(),
                 "webhook": webhook.text().strip(),
                 "secret": secret.text().strip(),
@@ -477,17 +606,27 @@ class DashboardPushPage(DashboardPage):
                         "接收群组已存在", "该自定义机器人 Webhook 已添加"
                     )
                     return
+            if not resuming:
+                try:
+                    if vault_state() == "empty":
+                        show_vault(self.dashboard, resume=lambda: commit(True))
+                        return
+                except (OSError, ValueError) as error:
+                    self.dashboard.show_message_popup("无法读取凭据库", str(error))
+                    return
             if self._save_subscriber("dingtalk_subscribers", subscriber_index, subscriber):
                 self.status.setText(
                     "已{}接收群组：{}".format(
                         "编辑" if editing else "添加", subscriber["name"]
                     )
                 )
-                self.dashboard.close_popup_page()
+                if not resuming:
+                    self.dashboard.close_popup_page()
+                return True
 
         self.dashboard.show_top_level_popup(
-            "编辑接收群组" if editing else "添加接收群组",
-            description="自定义机器人 Webhook 和加签密钥会加密保存在本机配置中",
+            "编辑接收群组" if editing else "添加接收群组", fullscreen=True,
+            description="自定义机器人 Webhook 和加签密钥会加密保存在凭据库中",
             entries=_load_dashboard_entries("popup/push/dingtalk_subscriber.json", {
                 "name": name,
                 "webhook": webhook,
@@ -664,14 +803,16 @@ class DashboardPushPage(DashboardPage):
         show_windows_notification("已保存定时推送配置", "保存成功")
 
     def _open_smtp_popup(self):
+        if self.push_settings.locked:
+            show_vault(self.dashboard)
+            return
         source = self.push_settings.get("source", {})
         self._source_vars = {}
         for key in ("host", "port", "email", "username", "password"):
+            field_type = SensitiveLineEdit if key == "password" else SettingsLineEdit
             field = self._configure_component(
-                SettingsLineEdit(str(source.get(key, ""))), track=False
+                field_type(str(source.get(key, ""))), track=False
             )
-            if key == "password":
-                field.setEchoMode(QLineEdit.EchoMode.Password)
             self._source_vars[key] = field
         self.security = self._configure_component(SettingsComboBox(), track=False)
         self.security.addItems(("SSL", "STARTTLS", "无加密"))
@@ -687,7 +828,7 @@ class DashboardPushPage(DashboardPage):
             "accent": ACCENT,
         })
         popup = self.dashboard.show_top_level_popup(
-            "邮件发件服务",
+            "邮件发件服务", fullscreen=True,
             entries=entries,
         )
         popup.closed.connect(self._reset_smtp_popup)
@@ -709,16 +850,20 @@ class DashboardPushPage(DashboardPage):
         source["security"] = self.security.currentText()
         return source
 
-    def _save_smtp(self):
+    def _save_smtp(self, resuming=False):
         try:
             source = self._read_smtp_source()
+            if source["password"] and not resuming and vault_state() == "empty":
+                show_vault(self.dashboard, resume=lambda: self._save_smtp(True))
+                return
             previous = self.push_settings.get("source", {})
-            self.push_settings["source"] = source
+            self.push_settings["source"] = {**previous, **source}
             if not self._save_push_settings():
                 self.push_settings["source"] = previous
                 return
             self._check_smtp_connection()
-        except (ValueError, TypeError) as error:
+            return True
+        except (ValueError, TypeError, OSError) as error:
             self.dashboard.show_message_popup("SMTP 配置无效", str(error))
 
     def _check_smtp_connection(self):
@@ -824,8 +969,8 @@ class DashboardPushPage(DashboardPage):
             persisted_settings = load_settings()
             if not path.is_file():
                 save_settings(persisted_settings)
-            original_text = path.read_text(encoding="utf-8")
-            original_data = json.loads(original_text)
+            original_data = persisted_settings.snapshot
+            original_text = json.dumps(original_data, ensure_ascii=False, indent=2)
             if not isinstance(original_data, dict):
                 raise ValueError("配置文件顶层必须是 JSON 对象")
             editor = self._configure_component(
@@ -858,70 +1003,12 @@ class DashboardPushPage(DashboardPage):
                         for subscriber in dingtalk_subscribers
                     ):
                         raise ValueError("每个接收群组必须是 JSON 对象")
-                    original_source = original_data.get("source", {})
-                    original_password = (
-                        original_source.get("password", "")
-                        if isinstance(original_source, dict) else ""
-                    )
-                    password = source.get("password", "")
-                    if password == original_password:
-                        source["password"] = persisted_settings.get(
-                            "source", {}
-                        ).get("password", "")
-                    elif password.startswith("dpapi:"):
-                        raise ValueError(
-                            "修改 SMTP 密码时请填写明文密码，"
-                            "或保留原密文并在 SMTP 页面更新密码"
-                        )
-                    original_dingtalk = original_data.get(
-                        "dingtalk_subscribers", []
-                    )
-                    persisted_dingtalk = persisted_settings.get(
-                        "dingtalk_subscribers", []
-                    )
-                    for subscriber in dingtalk_subscribers:
-                        if not isinstance(subscriber.get("webhook", ""), str):
-                            raise ValueError("钉钉 Webhook 必须是字符串")
-                        if not isinstance(subscriber.get("secret", ""), str):
-                            raise ValueError("钉钉加签密钥必须是字符串")
-                        original_index = next(
-                            (
-                                index for index, item in enumerate(original_dingtalk)
-                                if isinstance(item, dict) and (
-                                    item.get("webhook") == subscriber.get("webhook")
-                                    or (
-                                        subscriber.get("secret")
-                                        and item.get("secret") == subscriber.get("secret")
-                                    )
-                                    or item.get("name") == subscriber.get("name")
-                                )
-                            ),
-                            None,
-                        )
-                        original_subscriber = (
-                            original_dingtalk[original_index]
-                            if original_index is not None else {}
-                        )
-                        persisted_subscriber = (
-                            persisted_dingtalk[original_index]
-                            if original_index is not None
-                            and original_index < len(persisted_dingtalk)
-                            else {}
-                        )
-                        for key in ("webhook", "secret"):
-                            value = subscriber.get(key, "")
-                            if value == original_subscriber.get(key, ""):
-                                subscriber[key] = persisted_subscriber.get(key, "")
-                            elif value.startswith("dpapi:"):
-                                raise ValueError(
-                                    "修改钉钉凭据时请填写明文，"
-                                    "或保留原密文并在接收群组页面更新"
-                                )
+                    # The editor handles references only, never resolved credentials.
                     if "schedule_channels" in document and not isinstance(
                         document["schedule_channels"], list
                     ):
                         raise ValueError("schedule_channels 必须是 JSON 数组")
-                    save_settings(document)
+                    save_settings(document, edited_snapshot=original_data)
                     self.push_settings = load_settings()
                 except (OSError, TypeError, ValueError, KeyError) as error:
                     self.dashboard.show_message_popup(
@@ -995,8 +1082,7 @@ class DashboardPushPage(DashboardPage):
             self.dashboard.show_top_level_popup(
                 "编辑订阅配置",
                 description=(
-                    "密码密文保持不变时会沿用当前密码；"
-                    "如需更改密码，可填写明文后保存"
+                    "保留原凭据 ID，请在发件服务或接收群组中修改私密信息"
                 ),
                 entries=entries,
             )

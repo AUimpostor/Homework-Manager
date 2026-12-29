@@ -18,7 +18,7 @@
 """SMTP delivery, subscription persistence, and scheduled-push services."""
 
 import base64
-import ctypes
+import copy
 import errno
 import hashlib
 import hmac
@@ -26,7 +26,7 @@ import html
 from inline_markdown import inline_html, inline_parts
 import json
 import re
-import sys
+from credentials import Vault, VaultError, legacy_secret, transaction
 import threading
 import time
 from contextlib import contextmanager
@@ -79,47 +79,152 @@ def normalize_schedule_time(value):
     except ValueError as error:
         raise ValueError("定时推送时间无效，请输入有效的 24 小时时间。") from error
 
-class _Blob(ctypes.Structure):
-    _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+class PushSettings(dict):
+    """Keep the disk snapshot out of JSON and reject stale dashboard writes."""
+    locked = False
+    snapshot = None
 
-def _protect(value, description="HWM SMTP password"):
-    if not value:
-        return ""
-    if sys.platform != "win32":
-        return base64.b64encode(value.encode("utf-8")).decode("ascii")
-    raw = value.encode("utf-8")
-    source = _Blob(len(raw), ctypes.cast(ctypes.create_string_buffer(raw), ctypes.POINTER(ctypes.c_ubyte)))
-    result = _Blob()
-    crypt32 = ctypes.windll.crypt32
-    crypt32.CryptProtectData.argtypes = [ctypes.POINTER(_Blob), ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_Blob)]
-    crypt32.CryptProtectData.restype = ctypes.c_bool
-    if not crypt32.CryptProtectData(ctypes.byref(source), description, None, None, None, 1, ctypes.byref(result)):
-        raise OSError("Windows 凭据加密失败")
+
+def _read(directory):
     try:
-        return "dpapi:" + base64.b64encode(ctypes.string_at(result.pbData, result.cbData)).decode("ascii")
-    finally:
-        ctypes.windll.kernel32.LocalFree(result.pbData)
+        return read_json_file(data_directory(directory) / SETTINGS_NAME)
+    except FileNotFoundError:
+        return {}
 
-def _unprotect(value, label="SMTP 密码"):
-    if not value:
-        return ""
-    if not value.startswith("dpapi:"):
+
+def _fields(settings):
+    if not isinstance(settings, dict):
+        raise VaultError("推送配置格式错误")
+    source = settings.get("source", {})
+    groups = settings.get("dingtalk_subscribers", [])
+    if not isinstance(source, dict) or not isinstance(groups, list):
+        raise VaultError("推送配置格式错误")
+    yield source, "password"
+    for group in groups:
+        if not isinstance(group, dict):
+            raise VaultError("接收群组格式错误")
+        yield group, "webhook"
+        yield group, "secret"
+
+
+def _values(settings):
+    result = []
+    for item, field in _fields(settings):
+        value = item.get(field, "")
+        if not isinstance(value, str):
+            raise VaultError("凭据引用格式错误")
+        result.append(value)
+    return result
+
+
+def _legacy(settings):
+    return any(v and not v.startswith("vault:") for v in _values(settings))
+
+
+def _resolve(document, vault, *, migrate=False):
+    for item, field in _fields(document):
+        value = item.get(field, "")
+        if not value:
+            continue
+        if value.startswith("vault:"):
+            if vault.key is None:
+                vault.unlock()
+            item[field] = vault.get("hwm_push", field, value[6:])
+        elif migrate:
+            item[field] = legacy_secret(value)
+        else:
+            raise VaultError("旧配置或备份需要在原电脑使用原 Windows 用户迁移")
+
+
+def vault_state(directory=APP_DIR):
+    with transaction(directory):
+        raw = _read(directory)
+        vault = Vault(directory)
+        if vault.document is not None:
+            try:
+                vault.unlock()
+            except VaultError:
+                return "locked"
+        if _legacy(raw):
+            return "merge" if vault.document else "legacy"
+        _resolve(raw, vault)
+        return "ready" if vault.document else "empty"
+
+
+def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
+                 expected_id=None):
+    with transaction(directory):
+        vault = Vault(directory)
+        raw = _read(directory)
+        if delete:
+            if not vault.document or _legacy(raw) or vault.document["id"] != expected_id:
+                raise VaultError("请先在原电脑处理旧配置")
+            original = copy.deepcopy(raw)
+            for item, field in _fields(raw):
+                item[field] = ""
+            _save_json(data_directory(directory) / SETTINGS_NAME, raw)
+            try:
+                vault.path.unlink()
+            except OSError:
+                _save_json(data_directory(directory) / SETTINGS_NAME, original)
+                raise
+            try:
+                vault.local.unlink(missing_ok=True)
+            except (OSError, VaultError):
+                pass
+            return
+        if vault.document:
+            if new is not None:
+                if password is None:
+                    raise VaultError("凭据库已存在，请重新打开")
+                vault.change_password(password, new)
+                return
+            vault.unlock(password)
+        plain = copy.deepcopy(raw)
+        _resolve(plain, vault, migrate=True)
+        if not vault.document:
+            vault.create(new)
+        if _legacy(raw):
+            _persist(directory, plain, vault, raw)
+        elif not vault.path.exists():
+            vault.save()
+
+
+def _persist(directory, document, vault, original):
+    # Copy on write. Until config replacement both generations remain readable.
+    old = copy.deepcopy(original)
+    _resolve(old, vault, migrate=True)
+    known = {(field, value): ref for (_, field), value, ref in
+             zip(_fields(old), _values(old), _values(original)) if ref.startswith("vault:")}
+    pending = copy.deepcopy(document)
+    changed = False
+    for item, field in _fields(pending):
+        value = item.get(field, "")
+        if not value:
+            continue
+        ref = known.get((field, value))
+        if not ref:
+            if vault.key is None:
+                vault.unlock()
+            ref = "vault:" + vault.put("hwm_push", field, value)
+            known[field, value] = ref
+            changed = True
+        item[field] = ref
+    if changed or (vault.key and not vault.path.exists()):
+        vault.save()
+        check = copy.deepcopy(pending)
+        _resolve(check, Vault(directory).unlock())
+        if check != document:
+            raise VaultError("新凭据验证失败，保留原推送配置")
+    _save_json(data_directory(directory) / SETTINGS_NAME, pending, indent=2)
+    if vault.key:
         try:
-            return base64.b64decode(value).decode("utf-8")
-        except Exception:
-            return value
-    raw = base64.b64decode(value[6:])
-    source = _Blob(len(raw), ctypes.cast(ctypes.create_string_buffer(raw), ctypes.POINTER(ctypes.c_ubyte)))
-    result = _Blob()
-    crypt32 = ctypes.windll.crypt32
-    crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(_Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_Blob)]
-    crypt32.CryptUnprotectData.restype = ctypes.c_bool
-    if not crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
-        raise OSError("无法解密{}；请在配置中重新输入".format(label))
-    try:
-        return ctypes.string_at(result.pbData, result.cbData).decode("utf-8")
-    finally:
-        ctypes.windll.kernel32.LocalFree(result.pbData)
+            vault.retain("hwm_push", {v[6:] for v in _values(pending) if v})
+        except OSError:
+            # A failed cleanup leaves only encrypted orphans. Retry on next save.
+            pass
+    return pending
+
 
 def load_push_schedule(directory=APP_DIR):
     """Read only scheduling fields without decrypting delivery credentials."""
@@ -135,33 +240,25 @@ def load_push_schedule(directory=APP_DIR):
     return days, tuple(map(int, scheduled.split(":")))
 
 
-def load_settings(directory=APP_DIR):
-    path = data_directory(directory) / SETTINGS_NAME
-    try:
-        loaded = read_json_file(path)
-        result = dict(DEFAULTS)
+def load_settings(directory=APP_DIR, *, allow_locked=False):
+    with transaction(directory):
+        raw = _read(directory)
+        loaded = copy.deepcopy(raw)
+        result = PushSettings(DEFAULTS)
+        result.snapshot = raw
+        try:
+            _values(raw)
+            _resolve(loaded, Vault(directory))
+        except (VaultError, OSError):
+            if not allow_locked:
+                raise
+            result.locked = True
+            for item, field in _fields(loaded):
+                item[field] = ""
         result.update(loaded)
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
-        result["source"]["password"] = _unprotect(
-            result["source"].get("password", ""), "SMTP 密码"
-        )
         result["subscribers"] = loaded.get("subscribers", [])
         result["dingtalk_subscribers"] = loaded.get("dingtalk_subscribers", [])
-        if not isinstance(result["dingtalk_subscribers"], list):
-            raise ValueError("dingtalk_subscribers 必须是 JSON 数组")
-        for subscriber in result["dingtalk_subscribers"]:
-            if not isinstance(subscriber, dict):
-                raise ValueError("每个接收群组必须是 JSON 对象")
-            if not isinstance(subscriber.get("webhook", ""), str):
-                raise ValueError("钉钉 Webhook 必须是字符串")
-            if not isinstance(subscriber.get("secret", ""), str):
-                raise ValueError("钉钉加签密钥必须是字符串")
-            subscriber["webhook"] = _unprotect(
-                subscriber.get("webhook", ""), "钉钉 Webhook"
-            )
-            subscriber["secret"] = _unprotect(
-                subscriber.get("secret", ""), "钉钉加签密钥"
-            )
         channels = result.get("schedule_channels", ["email"])
         if not isinstance(channels, list):
             channels = ["email"]
@@ -178,36 +275,41 @@ def load_settings(directory=APP_DIR):
         except ValueError:
             pass
         return result
-    except FileNotFoundError:
-        return dict(
-            DEFAULTS,
-            source=dict(DEFAULTS["source"]),
-            subscribers=[],
-            dingtalk_subscribers=[],
-            schedule_channels=["email"],
-        )
 
-def save_settings(settings, directory=APP_DIR):
-    path = data_directory(directory) / SETTINGS_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
+
+def save_settings(settings, directory=APP_DIR, *, edited_snapshot=None):
     value = dict(settings)
     value["schedule_weekdays"] = normalize_schedule_weekdays(
         value.get("schedule_weekdays", list(range(7)))
     )
     value.pop("last_sent_date", None)
-    value["source"] = dict(settings["source"])
-    value["source"]["password"] = _protect(value["source"].get("password", ""))
-    value["dingtalk_subscribers"] = [
-        dict(subscriber) for subscriber in settings.get("dingtalk_subscribers", [])
-    ]
-    for subscriber in value["dingtalk_subscribers"]:
-        subscriber["webhook"] = _protect(
-            subscriber.get("webhook", ""), "HWM Dingtalk webhook"
-        )
-        subscriber["secret"] = _protect(
-            subscriber.get("secret", ""), "HWM Dingtalk secret"
-        )
-    _save_json(path, value, indent=2)
+    with transaction(directory):
+        raw = _read(directory)
+        expected = getattr(settings, "snapshot", edited_snapshot)
+        if expected is not None and expected != raw:
+            raise VaultError("推送配置已经变化，请重新打开仪表盘")
+        if _legacy(raw):
+            raise VaultError("请先在原电脑迁移旧凭据")
+        vault = Vault(directory)
+        if edited_snapshot is not None:
+            if _values(value) != _values(raw):
+                raise VaultError("请通过发件服务或接收群组修改凭据，配置编辑器只保留原 ID")
+            _resolve(value, vault)
+        if getattr(settings, "locked", False):
+            # Allow schedule, templates and email recipients to change while locked.
+            if any(_values(value)) or value["dingtalk_subscribers"] != [
+                dict(group, webhook="", secret="") for group in raw.get("dingtalk_subscribers", [])
+            ]:
+                raise VaultError("请先在主页解锁凭据库")
+            value["source"] = dict(value["source"], password=raw.get("source", {}).get("password", ""))
+            value["dingtalk_subscribers"] = raw.get("dingtalk_subscribers", [])
+            _save_json(data_directory(directory) / SETTINGS_NAME, value)
+            settings.snapshot = copy.deepcopy(value)
+            return
+        _values(value)
+        snapshot = _persist(directory, value, vault, raw)
+        if isinstance(settings, PushSettings):
+            settings.snapshot = snapshot
 
 
 def assignment_text(directory=APP_DIR, *, now=None, config=None):
@@ -540,7 +642,10 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
     if not _schedule_lock.acquire(False):
         return 0
     try:
-        settings = load_settings(directory)
+        try:
+            settings = load_settings(directory)
+        except VaultError:
+            return 0
         if not settings.get("schedule_enabled"):
             return 0
         if now.weekday() not in settings.get("schedule_weekdays", range(7)):
@@ -566,20 +671,18 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
                 results["email"] = send_push(
                     settings, directory, recipients=email_subscribers, now=now
                 )
-            except Exception as error:
-                errors.append("email: {}".format(error))
+            except Exception:
+                errors.append("email")
         if "dingtalk" in channels and dingtalk_subscribers:
             try:
                 dingtalk_result = send_dingtalk(
                     settings, directory, recipients=dingtalk_subscribers, now=now
                 )
                 results["dingtalk"] = dingtalk_result["sent"]
-                errors.extend(
-                    "dingtalk: {}".format(error)
-                    for error in dingtalk_result["errors"]
-                )
-            except ValueError as error:
-                errors.append("dingtalk: {}".format(error))
+                if dingtalk_result["errors"]:
+                    errors.append("dingtalk")
+            except ValueError:
+                errors.append("dingtalk")
         if errors:
             with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
                 for error in errors:

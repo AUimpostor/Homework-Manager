@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QListView,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -62,7 +63,7 @@ from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
 from dashboard.window_effects import PressScaleController
-from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border
+from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border, make_icon
 
 
 class TouchComboBoxItemDelegate(MarkdownItemDelegate):
@@ -660,18 +661,11 @@ class _TextEditStyle:
         _paint_pixel_border(self, painter, color, self._border_width)
 
 
-class SettingsLineEdit(_StandardFieldSize, _TextEditStyle, _HoverEvents, MarkdownLineEdit):
+class _SettingsLineEditStyle(_StandardFieldSize, _TextEditStyle, _HoverEvents):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self._init_hover()
         self.apply_scale(1.0)
-
-    def set_token_matcher(self, matcher):
-        self._token_matcher = matcher
-        self.update()
-
-    def _token_ranges(self, text):
-        return list(_token_formats(text, self._token_matcher))
 
     def set_border_width(self, width):
         # `width` is already scaled by the caller. Preserve it here; subtracting
@@ -688,6 +682,48 @@ class SettingsLineEdit(_StandardFieldSize, _TextEditStyle, _HoverEvents, Markdow
         painter = QPainter(self)
         self._paint_text_border(painter)
         painter.end()
+
+
+class SettingsLineEdit(_SettingsLineEditStyle, MarkdownLineEdit):
+    def set_token_matcher(self, matcher):
+        self._token_matcher = matcher
+        self.update()
+
+    def _token_ranges(self, text):
+        return list(_token_formats(text, self._token_matcher))
+
+
+class SensitiveLineEdit(_SettingsLineEditStyle, QLineEdit):
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setEchoMode(QLineEdit.EchoMode.Password)
+        self.setInputMethodHints(
+            Qt.InputMethodHint.ImhHiddenText | Qt.InputMethodHint.ImhSensitiveData
+            | Qt.InputMethodHint.ImhNoPredictiveText
+        )
+        self._reveal_action = self.addAction(
+            make_icon("\uE052", "#242328", 16), QLineEdit.ActionPosition.TrailingPosition
+        )
+        self._reveal_action.setText("显示密码")
+        self._reveal_action.setToolTip("显示密码")
+        self._reveal_action.triggered.connect(self._toggle_reveal)
+
+    def _toggle_reveal(self):
+        self.setFocus()
+        self._set_revealed(self.echoMode() == QLineEdit.EchoMode.Password)
+
+    def _set_revealed(self, revealed):
+        self.setEchoMode(QLineEdit.EchoMode.Normal if revealed else QLineEdit.EchoMode.Password)
+        self._reveal_action.setText("隐藏密码" if revealed else "显示密码")
+        self._reveal_action.setToolTip("隐藏密码" if revealed else "显示密码")
+
+    def focusOutEvent(self, event):
+        self._set_revealed(False)
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event):
+        self._set_revealed(False)
+        super().hideEvent(event)
 
 
 class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
