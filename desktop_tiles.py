@@ -96,6 +96,29 @@ def group_extent(group):
     return width, rows + 1
 
 
+def nearby_free_position(position, size, bounds, occupied, radius=2):
+    """Find a free rectangle at or close to a requested grid position."""
+    x, y = position
+    width, height = size
+    columns, rows = bounds
+    if width > columns or height > rows:
+        return None
+    x = min(max(0, x), columns - width)
+    y = min(max(0, y), rows - height)
+    candidates = sorted(
+        ((x + dx, y + dy) for dx in range(-radius, radius + 1)
+         for dy in range(-radius, radius + 1) if abs(dx) + abs(dy) <= radius),
+        key=lambda point: (abs(point[0] - x) + abs(point[1] - y), point[1], point[0]),
+    )
+    for left, top in candidates:
+        if left < 0 or top < 0 or left + width > columns or top + height > rows:
+            continue
+        if all(left + width <= ox or ox + ow <= left or top + height <= oy or oy + oh <= top
+               for ox, oy, ow, oh in occupied):
+            return left, top
+    return None
+
+
 def group_layout(groups, columns, legacy_width=None):
     return board_layout(groups, columns, legacy_width)[0]
 
@@ -161,6 +184,15 @@ def grid_positions(tiles, columns, moving=None):
         w = min(w, columns)
         start = starts.get((w, h), 0)
         if item is moving:
+            occupied = [(px, py, min(SIZES[tile["size"]][0], columns), SIZES[tile["size"]][1])
+                        for tile, pos in zip(tiles, positions) if pos is not None
+                        for px, py in (pos,)]
+            nearby = nearby_free_position((item["x"], item["y"]), (w, h),
+                                          (columns, 100001), occupied)
+            if nearby is not None:
+                positions[index] = nearby
+                used.update(cells(*nearby, w, h))
+                continue
             start = item["y"] * columns + min(item["x"], columns - w)
         while True:
             y, x = divmod(start, columns)

@@ -73,7 +73,7 @@ from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     APPS_FOLDER, is_application,
     CELL, SIZES, SIZE_LABELS, TILES_FILE, board_layout, grid_columns, grid_positions,
-    group_extent, group_layout, group_tiles, layout_group, pack_tiles,
+    group_extent, group_layout, group_tiles, layout_group, nearby_free_position, pack_tiles,
     read_board, save_board, supported,
 )
 from desktop_tile_assets import (
@@ -104,6 +104,7 @@ PANE = 256
 TILE_ASSET_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-assets")
 TILE_OPACITY = {"clear": 38, "frosted": 100, "dense": 180}
 TILE_OPACITY_LABELS = {"clear": "清澈", "frosted": "朦胧", "dense": "密实", "opaque": "不透明"}
+APP_LAUNCH_SUFFIXES = frozenset({".exe", ".lnk", ".bat", ".cmd", ".com"})
 TILE_WIPE_DURATION = 720
 TILE_WIPE_EASING = QEasingCurve(QEasingCurve.Type.BezierSpline)
 TILE_WIPE_EASING.addCubicBezierSegment(QPointF(.05, .68), QPointF(.25, .88), QPointF(1, 1))
@@ -216,6 +217,16 @@ def _transfer_to_folder(owner, paths, destination, move):
             raise OSError(f"Windows 文件操作错误 0x{result:X}")
     except (OSError, ValueError, RuntimeError) as error:
         show_windows_notification(f"无法将项目放入 {destination}：{error}", "桌面")
+
+
+def _open_with_tile(target, paths, name):
+    try:
+        arguments = " ".join(f'"{path}"' for path in paths)
+        result = ct.windll.shell32.ShellExecuteW(None, "open", str(target), arguments, None, 1)
+        if result <= 32:
+            raise OSError(f"Windows 文件操作错误 0x{result:X}")
+    except (OSError, ValueError, RuntimeError) as error:
+        show_windows_notification(f"无法用 {name} 打开所选项目：{error}", "桌面")
 
 
 def _transfer_size_check(paths):
@@ -2625,7 +2636,7 @@ class Desktop(PopupHost, QWidget):
                 ghost.show()
                 ghost.raise_()
 
-    def pin(self, group, paths, position=None, *, from_add=False, application_names=None):
+    def pin(self, group, paths, position=None, *, from_add=False, application_names=None, nearby=False):
         board = deepcopy(self.board)
         section = board["groups"][group]
         items = section["tiles"]
@@ -2667,21 +2678,38 @@ class Desktop(PopupHost, QWidget):
                 add_tile["x"], add_tile["y"] = positions[-1]
                 self.commit(board, moves=[((group, -1), (group, -1))])
                 return
-            items.extend(added)
-            if position is not None:
-                self.place_dropped_tile(section, group, added[0], position)
+            if position is not None and nearby:
+                columns = self.group_boxes[group][2]
+                rows = self.group_boxes[group][3] - 1
+                for item in added:
+                    tiles = group_tiles(section)
+                    positions = grid_positions(tiles, columns)
+                    occupied = [(x, y, *SIZES[tile["size"]])
+                                for tile, (x, y) in zip(tiles, positions)]
+                    size = SIZES[item["size"]]
+                    target = nearby_free_position(position, size, (columns, rows), occupied)
+                    if target is not None:
+                        item.update(x=target[0], y=target[1])
+                    items.append(item)
+                    if target is None:
+                        x, y = grid_positions(group_tiles(section), columns)[len(items) - 1]
+                        item.update(x=x, y=y)
+            else:
+                items.extend(added)
+                if position is not None:
+                    self.place_dropped_tile(section, group, added[0], position)
             self.commit(board)
 
-    def choose(self, group, *, from_add=False):
+    def choose(self, group, *, from_add=False, position=None):
         files, _ = QFileDialog.getOpenFileNames(self, "固定到桌面", "", "所有文件 (*)",
                                                 options=QFileDialog.Option.DontResolveSymlinks)
         if files:
-            self.pin(group, map(Path, files), from_add=from_add)
+            self.pin(group, map(Path, files), position, from_add=from_add, nearby=position is not None)
 
-    def choose_folder(self, group, *, from_add=False):
+    def choose_folder(self, group, *, from_add=False, position=None):
         folder = QFileDialog.getExistingDirectory(self, "固定文件夹到桌面")
         if folder:
-            self.pin(group, [Path(folder)], from_add=from_add)
+            self.pin(group, [Path(folder)], position, from_add=from_add, nearby=position is not None)
 
     def _show_application_properties(self, future):
         if self.closing:
@@ -2703,7 +2731,7 @@ class Desktop(PopupHost, QWidget):
             return self.icons.icon(QFileIconProvider.IconType.File)
         return QIcon(QPixmap.fromImage(image))
 
-    def choose_application(self, group, *, from_add=False):
+    def choose_application(self, group, *, from_add=False, position=None):
         try:
             applications = registered_applications()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -2734,7 +2762,8 @@ class Desktop(PopupHost, QWidget):
 
         def accept():
             if selected:
-                self.pin(group, selected.keys(), from_add=from_add, application_names=selected)
+                self.pin(group, selected.keys(), position, from_add=from_add,
+                         application_names=selected, nearby=position is not None)
                 self.close_popup_page()
 
         confirm = {"label": "固定", "color": self.accent, "callback": accept, "enabled": False}
@@ -3165,7 +3194,12 @@ class Desktop(PopupHost, QWidget):
         command, value = actions[selected]
         if command in {"open", "location", "properties", "open_with", "admin"}:
             self._finish_touch_edit()
-        self._run_tile_command(command, value, board, group, index, tile)
+        local = self.scroll.widget().mapFrom(self, point)
+        group_position = (round((local.x() - self.grid_left) / CELL),
+                          round((local.y() - 36) / CELL))
+        tile_position = self.drop_position(point, group, QPoint()) if group is not None else None
+        self._run_tile_command(command, value, board, group, index, tile,
+                               group_position, tile_position)
 
     def _add_group_actions(self, menu, actions, section, groups):
         add = AnimatedActionMenu.for_dashboard(menu, 1.0)
@@ -3187,7 +3221,8 @@ class Desktop(PopupHost, QWidget):
             _menu_icon(grid_view, "\uE73E")
         actions[grid_view] = ("grid_view", None)
 
-    def _run_tile_command(self, command, value, board, group, index, tile):
+    def _run_tile_command(self, command, value, board, group, index, tile,
+                          group_position=None, tile_position=None):
         groups = board["groups"]
         section = groups[group] if group is not None else None
         if index is not None:
@@ -3245,11 +3280,11 @@ class Desktop(PopupHost, QWidget):
                 show_windows_notification(f"无法以管理员身份打开 {path.name}", "桌面")
             return
         if command == "add":
-            return self.choose(group)
+            return self.choose(group, position=tile_position)
         if command == "add_folder":
-            return self.choose_folder(group)
+            return self.choose_folder(group, position=tile_position)
         if command == "add_application":
-            return self.choose_application(group)
+            return self.choose_application(group, position=tile_position)
         if command == "move":
             return self.move_tile((group, index), (value, None))
         if command == "rename_group":
@@ -3283,7 +3318,14 @@ class Desktop(PopupHost, QWidget):
             groups.pop(group)
         elif command == "new":
             def add_group(name):
-                groups.append({"name": name, "tiles": []})
+                section = {"name": name, "tiles": []}
+                width = min(self.grid_count, 8)
+                height = group_extent(section)[1]
+                position = nearby_free_position(group_position, (width, height),
+                                                (self.grid_count, 100001), self.group_boxes)
+                if position is not None:
+                    section.update(x=position[0], y=position[1])
+                groups.append(section)
                 self.commit(board)
 
             return self.name_dialog("新建分组", add_group)
@@ -3388,15 +3430,31 @@ class Desktop(PopupHost, QWidget):
         if y < 32 or y > self.height() - 32:
             bar.setValue(bar.value() + (-18 if y < 32 else 18))
 
-    def _folder_at(self, point):
+    def _tile_item_at(self, point):
         canvas = self.scroll.widget()
         tile = canvas.childAt(canvas.mapFrom(self, point))
         if isinstance(tile, Tile) and tile.slot and tile.slot[1] >= 0:
             group, index = tile.slot
-            item = self.board["groups"][group]["tiles"][index]
-            if item.get("type") == "folder":
-                return tile, Path(item["path"])
+            return tile, self.board["groups"][group]["tiles"][index]
         return None
+
+    def _folder_at(self, point):
+        found = self._tile_item_at(point)
+        if found and found[1].get("type") == "folder":
+            return found[0], Path(found[1]["path"])
+        return None
+
+    def _app_tile_at(self, point):
+        found = self._tile_item_at(point)
+        if not found:
+            return None
+        tile, item = found
+        if item.get("type") == "folder":
+            return None
+        target = item["path"]
+        if not is_application(target) and Path(target).suffix.lower() not in APP_LAUNCH_SUFFIXES:
+            return None
+        return tile, item["name"], target
 
     def _choose_transfer(self, point, paths, destination, can_move):
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
@@ -3416,6 +3474,18 @@ class Desktop(PopupHost, QWidget):
             threading.Thread(target=check, daemon=True).start()
         elif selected == shortcut:
             threading.Thread(target=_create_folder_shortcuts, args=(paths, destination)).start()
+
+    def _choose_open_with(self, point, paths, tile_name, target):
+        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        label = (f"用“{tile_name}”打开“{paths[0].name or str(paths[0])}”"
+                 if len(paths) == 1 else f"用“{tile_name}”打开 {len(paths)} 个项目")
+        open_with = _menu_icon(menu.addAction(label), "\uE8E5")
+        menu.addSeparator()
+        _menu_icon(menu.addAction("取消"), "\uE711")
+        selected = menu.exec_at(point)
+        menu.deleteLater()
+        if selected == open_with:
+            _open_with_tile(target, paths, tile_name)
 
     def _finish_transfer_check(self, result):
         paths, destination, move, (confirm, incomplete) = result
@@ -3456,8 +3526,8 @@ class Desktop(PopupHost, QWidget):
             if self._drag_ghost is not None:
                 self._drag_ghost.move(point - source.origin)
             self._tile_drop(source, point, preview=True)
-        elif folder := self._folder_at(point):
-            self.grid_preview.display(folder[0].geometry())
+        elif target := self._folder_at(point) or self._app_tile_at(point):
+            self.grid_preview.display(target[0].geometry())
         else:
             group, _ = self.slot_at(point)
             board = deepcopy(self.board)
@@ -3488,17 +3558,23 @@ class Desktop(PopupHost, QWidget):
         elif event.possibleActions() & Qt.DropAction.CopyAction:
             urls = event.mimeData().urls()
             paths = [Path(url.toLocalFile()) for url in urls if url.isLocalFile()]
+            if not paths or len(paths) != len(urls) or not all(map(supported, paths)):
+                event.ignore()
+                return
             folder = self._folder_at(point)
-            if folder:
-                if not paths or len(paths) != len(urls) or not all(map(supported, paths)):
-                    event.ignore()
-                    return
-                destination = folder[1]
+            app = None if folder else self._app_tile_at(point)
+            if folder or app:
                 position = self.mapToGlobal(point)
-                can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
                 # Finish the source drag first. Only the shell operation may remove originals.
-                QTimer.singleShot(0, self, lambda: self._choose_transfer(
-                    position, paths, destination, can_move))
+                if folder:
+                    destination = folder[1]
+                    can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
+                    QTimer.singleShot(0, self, lambda: self._choose_transfer(
+                        position, paths, destination, can_move))
+                else:
+                    _, tile_name, target = app
+                    QTimer.singleShot(0, self, lambda: self._choose_open_with(
+                        position, paths, tile_name, target))
             else:
                 group, _ = self.slot_at(point)
                 self.pin(group, paths, self.drop_position(point, group, QPoint()))
