@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
-from inline_markdown import inline_html, inline_tooltip
+from inline_markdown import inline_html
 from dashboard.widgets.inputs import DashboardColorButton
 from dashboard.widgets.painting import IconLabel, _icon_source, make_icon
 from dashboard.widgets.layouts import _ActionFlowHost, anchor_dynamic_content
@@ -692,11 +692,6 @@ class DashboardSchemaList(QWidget):
             enabled = enabled(record)
         if enabled is not None:
             menu_action.setEnabled(bool(enabled))
-        tool_tip = action.get("tool_tip", "")
-        if callable(tool_tip):
-            tool_tip = tool_tip(record)
-        if tool_tip:
-            menu_action.setToolTip(inline_tooltip(str(tool_tip)))
         menu_action.triggered.connect(
             lambda _checked=False, cb=callback, rec=record, idx=index:
             cb(rec, idx) if callable(cb) else None
@@ -890,11 +885,6 @@ class DashboardSchemaList(QWidget):
                 enabled = enabled(record)
             if enabled is not None:
                 btn.setEnabled(bool(enabled))
-            tool_tip = action.get("tool_tip", "")
-            if callable(tool_tip):
-                tool_tip = tool_tip(record)
-            if tool_tip:
-                btn.setToolTip(inline_tooltip(str(tool_tip)))
             if action.get("pass_button"):
                 btn.clicked.connect(
                     lambda checked=False, cb=callback,

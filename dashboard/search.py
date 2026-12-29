@@ -35,7 +35,6 @@ from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.widgets.painting import _paint_pixel_border, make_icon
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
-from inline_markdown import inline_tooltip
 from pypinyin import Style, lazy_pinyin
 
 
@@ -249,7 +248,6 @@ class GlobalSearchPopup(QListWidget):
                 icons[key] = make_icon(glyph, theme_color(ACCENT), self._icon_size)
             item = QListWidgetItem(icons[key], entry["title"])
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setToolTip(inline_tooltip(entry["description"]))
             item.setSizeHint(QSize(source.width(), self._row_height))
             self.addItem(item)
         if not entries:

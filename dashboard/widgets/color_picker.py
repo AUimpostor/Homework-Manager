@@ -22,7 +22,7 @@ import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QLinearGradient, QPainter, QPen
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from config import _save_json
 from dashboard.constants import ACCENT
@@ -179,6 +179,7 @@ class ColorPicker(QWidget):
 
     def __init__(self, dashboard, initial_color, on_selected):
         super().__init__()
+        self._dashboard = dashboard
         scale = dashboard._scale
         self._scale = scale
         initial = QColor(initial_color)
@@ -203,14 +204,12 @@ class ColorPicker(QWidget):
         top = Qt.AlignmentFlag.AlignTop
         original = DashboardColorButton("", initial)
         original.setAccessibleName("原色")
-        original.setToolTip("还原为 " + initial.name().upper())
         original.clicked.connect(lambda: self._set_color(initial))
         self.preview = DashboardColorButton("")
         self.preview.setAccessibleName("新颜色")
         self.preview.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         sample = DashboardColorButton("屏幕取色")
-        sample.setToolTip("单击屏幕取色，按 Esc 或右键取消")
         sample.clicked.connect(self._start_sampling)
         for row, label, button in ((0, "原色", original), (2, "新颜色", self.preview)):
             button.apply_scale(scale)
@@ -226,7 +225,6 @@ class ColorPicker(QWidget):
         self.save.apply_scale(scale)
         side = max(self.save.minimumHeight(), round(36 * scale))
         self.save.setFixedSize(side, side)
-        self.save.setToolTip("添加到自定义颜色")
         self.save.setAccessibleName("添加到自定义颜色")
         self.save.clicked.connect(self._save_color)
         self.palette_flow.addWidget(self.save)
@@ -320,7 +318,7 @@ class ColorPicker(QWidget):
         try:
             _save_json(self._palette_file, {"colors": colors})
         except OSError:
-            QToolTip.showText(QCursor.pos(), "无法保存颜色，请重试", self.save)
+            self._dashboard.show_message_popup("无法保存颜色", "请重试")
             return
         self._custom_colors = colors
         self._refresh_palette()
@@ -348,7 +346,6 @@ class ColorPicker(QWidget):
             swatch.show()
         for swatch, name in zip(self.swatches, colors):
             swatch.setColor(name)
-            swatch.setToolTip(name)
             swatch.setAccessibleName(name)
 
     def _edit(self, index):
@@ -357,15 +354,12 @@ class ColorPicker(QWidget):
             if re.fullmatch("#?[0-9a-fA-F]{6}", values[0]):
                 self._set_color(QColor("#" + values[0].lstrip("#")), index)
                 return
-            error = "请输入六位十六进制颜色代码，例如 #0078D4"
         else:
             if all(re.fullmatch("[0-9]{1,3}", v) and int(v) <= 255 for v in values[1:]):
                 self._set_color(QColor(*map(int, values[1:])), index)
                 return
-            error = "红、绿、蓝的取值范围为 0 至 255"
         self.accept.setEnabled(False)
         self.save.setEnabled(False)
-        self.fields[index].setToolTip(error)
 
     def _set_hsv(self, h, s, v):
         self._set_color(QColor.fromHsv(h, s, v))
@@ -382,7 +376,6 @@ class ColorPicker(QWidget):
         self.preview.setColor(self.color)
         values = (color.name().upper(), color.red(), color.green(), color.blue())
         for i, field in enumerate(self.fields):
-            field.setToolTip("")
             if i != editing:
                 field.setText(str(values[i]))
         self.accept.setEnabled(True)
@@ -434,7 +427,7 @@ class ColorPicker(QWidget):
             self._set_color(pixel)
             return
         self._set_color(self.color)
-        QToolTip.showText(QCursor.pos(), "无法读取屏幕颜色，请重试", self)
+        self._dashboard.show_message_popup("无法读取屏幕颜色", "请重试")
 
     @staticmethod
     def _grab_pixel(pos):

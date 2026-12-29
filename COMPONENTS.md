@@ -178,11 +178,11 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 浮窗按钮可以使用 `action: "add_record"` 在 `data_key` 指定的列表首位插入记录。`record` 将卡片字段映射到 `{"data":"数据键"}`（优先读取当前浮窗控件值）、`{"value":"固定值"}` 或 `{"uuid":true}`（生成唯一标识）。添加时会校验列表和字段，保存成功后刷新列表并关闭浮窗，列表最多 64 条。完整示例见 `components/components_example/components/popups/add_card.json`。
 
-卡片按钮的 `label`、`tool_tip`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 和 `tool_tip` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取，记录值使用相同的三种图标字符串，缺失或无效时显示占位图标。`selection: "first"` 默认选择第一条记录。
+卡片按钮的 `label`、`enabled` 和 `visible` 可以根据记录字段动态决定，例如 `"label":{"field":"enabled","then":"禁用","else":"启用"}`。未指定 `equals` 时按字段的真假判断，也可以指定 `"equals":"指定值"`；`label` 的结果须为文本，`enabled` 和 `visible` 的结果须为布尔值。按钮支持 `menu_only: true`，只在右键菜单显示。图标可以用 `{"glyph_field":"icon"}` 从每条记录读取，记录值使用相同的三种图标字符串，缺失或无效时显示占位图标。`selection: "first"` 默认选择第一条记录。
 
 `schema.on_select` 和 `schema.on_reorder` 可声明与普通按钮相同的动作，分别在选择变化和排序保存成功后调用；排序回调须同时启用 `reorder`。卡片按钮和这些回调的 `run.args` 除普通参数外，支持 `{"record":"字段名"}`、`{"event":"index"}` 和 `{"event":"order"}`，分别传入当前记录字段、索引和排序后的原索引数组（JSON 文本）。排序事件没有当前记录，选择和卡片按钮没有排序数组。参数作为独立参数传递，运行动作继续执行原有权限检查。worker 使用 `save_data` 写入后，已打开的组件列表会刷新，正在编辑的输入框保持当前内容。动态按钮示例见 `components/components_example/components/pages/cards.json`。
 
-内置页面模板（`built-in_component/`）不经过上述字段白名单校验，`expandable.actions` 可由 `$binding` 提供 Python 可调用对象，与外部组件共用 `DashboardSchemaList`。控件层额外支持 `visible`（布尔或 `callable(record)`）、`menu`（子项列表或 `callable(record)`）和 `icon`（图标字符串）；带 `menu` 的条目只作为子菜单入口，由 `AnimatedActionMenu` 沿用父菜单样式与动画，子项仍使用 `label`、`enabled`、`tool_tip`、`callback` 和 `icon`。外部组件清单不支持这些字段，仍由组件校验拦截。
+内置页面模板（`built-in_component/`）不经过上述字段白名单校验，`expandable.actions` 可由 `$binding` 提供 Python 可调用对象，与外部组件共用 `DashboardSchemaList`。控件层额外支持 `visible`（布尔或 `callable(record)`）、`menu`（子项列表或 `callable(record)`）和 `icon`（图标字符串）；带 `menu` 的条目只作为子菜单入口，由 `AnimatedActionMenu` 沿用父菜单样式与动画，子项仍使用 `label`、`enabled`、`callback` 和 `icon`。外部组件清单不支持这些字段，仍由组件校验拦截。
 
 ## 权限
 

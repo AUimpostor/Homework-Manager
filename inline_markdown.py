@@ -163,12 +163,6 @@ def inline_html(text):
     return '<span style="white-space: pre-wrap">' + "".join(chunks).replace("\n", "<br>") + "</span>"
 
 
-def inline_tooltip(text):
-    # Qt otherwise guesses whether a tooltip is HTML from its contents
-    escaped = html.escape(text)
-    return inline_html(text) or ("<span>" + escaped + "</span>" if escaped != text else text)
-
-
 def formatted_text_layout(text, font):
     """Prepare the text and spans before choosing a wrapping policy."""
     from PySide6.QtGui import QFont, QTextCharFormat, QTextLayout

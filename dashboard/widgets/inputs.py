@@ -705,7 +705,6 @@ class SensitiveLineEdit(_SettingsLineEditStyle, QLineEdit):
             make_icon("\uE052", "#242328", 16), QLineEdit.ActionPosition.TrailingPosition
         )
         self._reveal_action.setText("显示密码")
-        self._reveal_action.setToolTip("显示密码")
         self._reveal_action.triggered.connect(self._toggle_reveal)
 
     def _toggle_reveal(self):
@@ -715,7 +714,6 @@ class SensitiveLineEdit(_SettingsLineEditStyle, QLineEdit):
     def _set_revealed(self, revealed):
         self.setEchoMode(QLineEdit.EchoMode.Normal if revealed else QLineEdit.EchoMode.Password)
         self._reveal_action.setText("隐藏密码" if revealed else "显示密码")
-        self._reveal_action.setToolTip("隐藏密码" if revealed else "显示密码")
 
     def focusOutEvent(self, event):
         self._set_revealed(False)
@@ -1337,7 +1335,6 @@ class NumberSlider(QWidget):
         self._value_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        self._value_label.setToolTip("单击以输入数值")
         self._value_label.clicked.connect(self._begin_edit)
         layout.addWidget(self._value_label)
 

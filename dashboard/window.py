@@ -453,7 +453,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         )
         self.home_exit_button.setObjectName("homeExitButton")
         self.home_exit_button.setAccessibleName("退出")
-        self.home_exit_button.setToolTip("退出")
         self.home_exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_exit_button.clicked.connect(self._show_home_exit_popup)
         self.home_exit_button.raise_()

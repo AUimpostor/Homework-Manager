@@ -529,7 +529,6 @@ class DashboardPopupLayer(QWidget):
         )
         self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_button.setAccessibleName("返回")
-        self.back_button.setToolTip("返回")
         self.back_button.clicked.connect(self._handle_back_clicked)
         header_layout.addWidget(self.back_button)
         panel_layout.addWidget(header)

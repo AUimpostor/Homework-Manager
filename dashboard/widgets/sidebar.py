@@ -507,7 +507,6 @@ def build_shared_dashboard_sidebar(dashboard):
     sidebar.sidebar_toggle.setIcon(make_icon("\uE700", "#25252a", 22))
     sidebar.sidebar_toggle.setIconSize(QSize(22, 22))
     sidebar.sidebar_toggle.setAccessibleName("折叠或展开侧边栏")
-    sidebar.sidebar_toggle.setToolTip("折叠侧边栏")
     sidebar.sidebar_toggle.setToolButtonStyle(
         Qt.ToolButtonStyle.ToolButtonTextBesideIcon
     )

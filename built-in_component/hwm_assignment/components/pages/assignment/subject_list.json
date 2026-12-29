@@ -30,9 +30,6 @@
               "enabled": {
                 "$binding": "can_toggle_visibility"
               },
-              "tool_tip": {
-                "$binding": "visibility_tooltip"
-              },
               "callback": {
                 "$binding": "toggle_visibility"
               }

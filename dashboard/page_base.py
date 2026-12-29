@@ -491,9 +491,6 @@ class DashboardPage(QWidget):
 
         self.search_container.setVisible(not collapsed)
         self.group_container.setVisible(not collapsed)
-        self.sidebar_toggle.setToolTip(
-            "展开侧边栏" if collapsed else "折叠侧边栏"
-        )
 
     def _complete_sidebar_transition(self):
         self.dashboard._sidebar_transitioning = False

@@ -85,7 +85,7 @@ from display import (
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
     wrapped_assignment_lines,
 )
-from inline_markdown import draw_inline_text, formatted_text_layout, inline_html, inline_layout, inline_tooltip
+from inline_markdown import draw_inline_text, formatted_text_layout, inline_html, inline_layout
 from runtime import (
     acquire_single_instance, activate_window, close_shutdown_event,
     close_config_reload_event, create_config_reload_event, create_assignment_event,
@@ -723,8 +723,6 @@ class GroupHeader(QLabel):
         self.edges = self.EDGES[mode]
         self.origin = self.preview = None
         self.setCursor(self.CURSORS[frozenset(self.edges)])
-        if mode != "move":
-            self.setToolTip("拖动调整分组大小")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -983,7 +981,6 @@ class Tile(QWidget):
         self._content_revision = 0
         self.setAccessibleName(label)
         if action:
-            self.setToolTip(inline_tooltip(label))
             self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -2817,7 +2814,6 @@ class Desktop(PopupHost, QWidget):
             groups.append((entry, buttons))
             for target, name in apps:
                 button = DashboardColorButton(name, parent=host)
-                button.setToolTip(name)
                 button.setFixedWidth(248)
                 button.setText(button.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 204))
                 button.setCheckable(True)
@@ -2826,7 +2822,6 @@ class Desktop(PopupHost, QWidget):
                     button.setChecked(True)
                     button.setEnabled(False)
                     button.setColor(self.accent)
-                    button.setToolTip(f"{name}（已固定）")
                 button.clicked.connect(lambda checked=False, b=button, t=target, n=name: toggle(b, t, n))
                 host.flow.addWidget(button)
                 buttons.append((name.casefold(), button))
@@ -4013,7 +4008,6 @@ class Desktop(PopupHost, QWidget):
                 else:
                     header.setTextFormat(Qt.TextFormat.RichText)
                     header.setText(rich)
-                header.setToolTip(inline_tooltip(f"{title}  拖动移动分组，单击重命名" if apps else title))
                 header.setStyleSheet(f"color: {self.ink.name()}")
                 header.setGeometry(x, y + ((CELL - 24) // 2 if apps else 0), group_width,
                                    24 if apps else math.ceil(24 * scale))

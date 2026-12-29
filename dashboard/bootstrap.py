@@ -318,18 +318,9 @@ def main():
             (QPalette.ColorRole.Highlight, ACCENT),
             (QPalette.ColorRole.HighlightedText, "#17272a"),
             (QPalette.ColorRole.PlaceholderText, "#a6a6a6"),
-            (QPalette.ColorRole.ToolTipBase, "#353535"),
-            (QPalette.ColorRole.ToolTipText, "#e0e0e0"),
         ):
             palette.setColor(role, QColor(color))
         app.setPalette(palette)
-    app.setStyleSheet(
-        "QToolTip {"
-        f"color: {'#e0e0e0' if DARK_MODE else '#242328'}; "
-        f"background-color: {'#353535' if DARK_MODE else '#fff7d6'}; "
-        f"border: 1px solid {'#606060' if DARK_MODE else '#8a8a8a'};"
-        "}"
-    )
     asset_dir = resource_dir()
     icon_path = asset_dir / "icon.ico"
     if startup_prompt is not None:

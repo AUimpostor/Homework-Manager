@@ -81,9 +81,6 @@ class TitleBar(QWidget):
         self._minimize = CaptionButton("\uE921", "captionButton")
         self._maximize = CaptionButton("\uE922", "captionButton")
         self._close = CaptionButton("\uE8BB", "captionClose")
-        self._minimize.setToolTip("最小化")
-        self._maximize.setToolTip("最大化")
-        self._close.setToolTip("关闭")
         self._switching = False
         self._opacity_animation = QPropertyAnimation(self._window, b"windowOpacity", self)
         self._opacity_animation.setDuration(120)
@@ -307,7 +304,6 @@ class TitleBar(QWidget):
 
     def set_maximized(self, maximized):
         self._maximize.set_glyph("\uE923" if maximized else "\uE922")
-        self._maximize.setToolTip("还原" if maximized else "最大化")
 
 
 class _ResizeInputRing(QWidget):

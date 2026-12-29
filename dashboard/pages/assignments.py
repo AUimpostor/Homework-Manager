@@ -326,7 +326,6 @@ class DashboardAssignmentPage(DashboardPage):
             "edit_assignment": edit_assignment,
             "visibility_label": lambda record: '隐藏' if assignment_is_visible(record) else '显示',
             "can_toggle_visibility": lambda record: record.get('schedule') is None,
-            "visibility_tooltip": lambda record: '此作业的显示状态由计划控制' if record.get('schedule') is not None else '',
             "toggle_visibility": toggle_visibility,
             "copy_assignment": copy_assignment,
             "move_assignment": move_assignment,
@@ -561,7 +560,6 @@ class DashboardAssignmentPage(DashboardPage):
             ("下划线", "\uE8DC", "++"),
         ):
             button = DashboardColorButton("", customizable_color=False)
-            button.setToolTip(label)
             button.setAccessibleName(label)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.apply_scale(self._scale)

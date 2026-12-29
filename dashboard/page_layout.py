@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 )
 
 from dashboard.widgets.text import MarkdownLabel
-from inline_markdown import inline_tooltip
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.inputs import DashboardColorButton
@@ -391,7 +390,6 @@ def build_standard_dashboard_footer(page, entries):
                 widget.setObjectName(spec["object_name"])
             if spec.get("accessible_name"):
                 widget.setAccessibleName(spec["accessible_name"])
-                widget.setToolTip(inline_tooltip(spec["accessible_name"]))
             widget.setEnabled(spec.get("enabled", True))
             connect_dashboard_action(widget, spec, page)
             components.buttons.append(widget)
