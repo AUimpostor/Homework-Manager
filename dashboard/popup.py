@@ -138,6 +138,61 @@ class PopupBackButton(CaptionButton):
         painter.end()
 
 
+_SELECTION_FADES = set()
+
+
+class _MenuSelectionFade(QWidget):
+    """保留菜单选中项并渐隐的顶层覆盖层"""
+
+    def __init__(self, pixmap, rect, top_left):
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self._pixmap = pixmap
+        self._opacity = 1.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setGeometry(top_left.x(), top_left.y(), rect.width(), rect.height())
+        self._animation = QPropertyAnimation(self, b"fadeOpacity", self)
+        self._animation.setDuration(500)
+        self._animation.setEasingCurve(QEasingCurve.Type.Linear)
+        self._animation.setKeyValueAt(0.0, 1.0)
+        self._animation.setKeyValueAt(0.12, 1.0)
+        self._animation.setKeyValueAt(1.0, 0.0)
+        self._animation.finished.connect(self._finish)
+        _SELECTION_FADES.add(self)
+        self.show()
+        self._animation.start()
+
+    @Property(float)
+    def fadeOpacity(self):
+        return self._opacity
+
+    @fadeOpacity.setter
+    def fadeOpacity(self, value):
+        self._opacity = value
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setOpacity(self._opacity)
+        painter.drawPixmap(self.rect(), self._pixmap)
+        painter.end()
+
+    def _finish(self):
+        _SELECTION_FADES.discard(self)
+        self.hide()
+        self.deleteLater()
+
+
 class AnimatedActionMenu(MarkdownMenu):
     @classmethod
     def for_dashboard(cls, parent, scale):
@@ -157,6 +212,41 @@ class AnimatedActionMenu(MarkdownMenu):
         super().__init__(parent)
         self._popup_animation = PopupExpansion(self)
         self._anchor_y = None
+        self._pending_selection = None
+        self.aboutToHide.connect(self._fade_selected_action)
+
+    def mouseReleaseEvent(self, event):
+        self._record_selection(self.actionAt(event.position().toPoint()))
+        super().mouseReleaseEvent(event)
+        if self.isVisible():
+            self._pending_selection = None
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._record_selection(self.activeAction())
+        super().keyPressEvent(event)
+        if self.isVisible():
+            self._pending_selection = None
+
+    def _record_selection(self, action):
+        valid = (
+            action is not None
+            and action.isEnabled()
+            and action.isVisible()
+            and not action.isSeparator()
+            and action.menu() is None
+        )
+        self._pending_selection = action if valid else None
+
+    def _fade_selected_action(self):
+        action = self._pending_selection
+        self._pending_selection = None
+        if action is None:
+            return
+        rect = self.actionGeometry(action)
+        if rect.isEmpty():
+            return
+        _MenuSelectionFade(self.grab(rect), rect, self.mapToGlobal(rect.topLeft()))
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -204,6 +294,7 @@ class AnimatedActionMenu(MarkdownMenu):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._pending_selection = None
         parent = self.parentWidget()
         anchor_y = self._anchor_y
         self._anchor_y = None

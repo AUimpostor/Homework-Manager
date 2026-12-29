@@ -215,8 +215,10 @@ def _transfer_to_folder(owner, paths, destination, move):
         result = ct.windll.shell32.SHFileOperationW(ct.byref(request))
         if result and not request.aborted:
             raise OSError(f"Windows 文件操作错误 0x{result:X}")
+        return not request.aborted
     except (OSError, ValueError, RuntimeError) as error:
         show_windows_notification(f"无法将项目放入 {destination}：{error}", "桌面")
+        return False
 
 
 def _open_with_tile(target, paths, name):
@@ -301,8 +303,10 @@ foreach ($source in $request.sources) {
         )
         if result.returncode:
             raise OSError(result.stderr.decode("gbk", errors="replace").strip() or "创建快捷方式失败")
+        return True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         show_windows_notification(f"无法在 {destination} 创建快捷方式：{error}", "桌面")
+        return False
 
 
 def _menu_icon(action, icon):
@@ -1061,12 +1065,12 @@ class Tile(QWidget):
         self.hover = value
         self.update()
 
-    def animate_tile(self, target, start=None):
+    def animate_tile(self, target, start=None, finish=None):
         if self._effect is None:
             self._effect = _TileEffect(self, self.desktop.accent)
         if start is not None:
             self._effect.state = start
-        self._effect.animate(target)
+        self._effect.animate(target, finish=finish)
 
     def exec_context_menu(self, menu, point):
         self.desktop._focus_tiles(self)
@@ -1642,6 +1646,7 @@ class DesktopLayer:
 class Desktop(PopupHost, QWidget):
     property_ready = Signal(object)
     transfer_checked = Signal(object)
+    transfer_done = Signal(object)
     shutdown = Signal()
     config_changed = Signal()
     assignments_changed = Signal()
@@ -1674,6 +1679,7 @@ class Desktop(PopupHost, QWidget):
         self._touch_origin = None
         self._dragging_tile = None
         self._drag_ghost = None
+        self._drop_highlight = None
         self._touch_ghost = None
         self._touch_edit = None
         self._touch_button = None
@@ -1743,6 +1749,7 @@ class Desktop(PopupHost, QWidget):
         self.shutdown.connect(self.stop, Qt.ConnectionType.QueuedConnection)
         self.property_ready.connect(self._show_application_properties, Qt.ConnectionType.QueuedConnection)
         self.transfer_checked.connect(self._finish_transfer_check, Qt.ConnectionType.QueuedConnection)
+        self.transfer_done.connect(self._finish_transfer, Qt.ConnectionType.QueuedConnection)
         self.config_changed.connect(self.reload_config, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -3501,7 +3508,66 @@ class Desktop(PopupHost, QWidget):
                 self.transfer_checked.emit((paths, destination, move_selected, _transfer_size_check(paths)))
             threading.Thread(target=check, daemon=True).start()
         elif selected == shortcut:
-            threading.Thread(target=_create_folder_shortcuts, args=(paths, destination)).start()
+            self._start_transfer(paths, destination, None)
+        else:
+            self._clear_drop_highlight()
+
+    def _start_transfer(self, paths, destination, move):
+        if move is None:
+            def run():
+                self._report_transfer(destination, _create_folder_shortcuts(paths, destination))
+        else:
+            owner = int(self.winId())
+
+            def run():
+                self._report_transfer(destination, _transfer_to_folder(owner, paths, destination, move))
+        threading.Thread(target=run).start()
+
+    def _report_transfer(self, destination, ok):
+        try:
+            self.transfer_done.emit((destination, ok))
+        except RuntimeError:
+            pass
+
+    def _clear_drop_highlight(self):
+        self._drop_highlight = None
+        preview = getattr(self, "grid_preview", None)
+        if isValid(preview):
+            preview.hide()
+
+    def _folder_tile(self, destination):
+        canvas = self.scroll.widget()
+        if canvas is None or not self.apps or not self.board:
+            return None
+        for tile in canvas.findChildren(Tile):
+            if tile.slot is None or tile.slot[1] < 0:
+                continue
+            group, index = tile.slot
+            try:
+                item = self.board["groups"][group]["tiles"][index]
+            except (IndexError, KeyError, TypeError):
+                continue
+            if item.get("type") == "folder" and Path(item["path"]) == destination:
+                return tile
+        return None
+
+    def _pulse_tile(self, tile):
+        def settle():
+            if isValid(tile):
+                tile.animate_tile(_TileEffect.REST)
+
+        tile.animate_tile((_TileEffect.ZOOM, 1., 1.), finish=settle)
+
+    def _finish_transfer(self, result):
+        destination, ok = result
+        if self.closing:
+            return
+        if self._drop_highlight == destination:
+            self._clear_drop_highlight()
+        if ok:
+            tile = self._folder_tile(destination)
+            if tile is not None:
+                self._pulse_tile(tile)
 
     def _choose_open_with(self, point, paths, tile_name, target):
         menu = AnimatedActionMenu.for_dashboard(self, 1.0)
@@ -3518,8 +3584,7 @@ class Desktop(PopupHost, QWidget):
     def _finish_transfer_check(self, result):
         paths, destination, move, (confirm, incomplete) = result
         def start():
-            threading.Thread(target=_transfer_to_folder,
-                             args=(int(self.winId()), paths, destination, move)).start()
+            self._start_transfer(paths, destination, move)
         if not confirm:
             start()
             return
@@ -3527,10 +3592,12 @@ class Desktop(PopupHost, QWidget):
         detail = ("无法完整检查所选文件夹的体积和文件数量" if incomplete else
                   "所选文件夹达到 400 MiB 或包含至少 10 个文件")
         names = "、".join(f"“{path.name or str(path)}”" for path in paths if path.is_dir())
+        accepted = []
         def accept():
+            accepted.append(True)
             self.close_popup_page()
             start()
-        self.show_top_level_popup(
+        popup = self.show_top_level_popup(
             f"确认{operation}", fullscreen=True, width=560, height=320, entries=[
                 {"type": "text", "text": (
                     f"{detail}，这可能是误操作\n\n"
@@ -3542,6 +3609,12 @@ class Desktop(PopupHost, QWidget):
                     {"label": "取消", "color": self.accent, "callback": self.close_popup_page},
                 ]},
             ])
+        if popup is not None:
+            def dismissed():
+                if not accepted and isValid(self):
+                    self._clear_drop_highlight()
+
+            popup.closed.connect(dismissed)
 
     def dragMoveEvent(self, event):
         self._scroll_drag_edge(event.position().y())
@@ -3569,16 +3642,17 @@ class Desktop(PopupHost, QWidget):
     def dragLeaveEvent(self, event):
         if self._drag_ghost is not None:
             self._drag_ghost.effect.animate((_TileEffect.ZOOM, 0., 0.), 120)
-        self.grid_preview.hide()
+        self._clear_drop_highlight()
         event.accept()
 
     def dropEvent(self, event):
-        self.grid_preview.hide()
         if not self.apps or not self.board:
+            self._clear_drop_highlight()
             return
         point = event.position().toPoint()
         source = event.source()
         if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
+            self._clear_drop_highlight()
             if not self._tile_drop(source, point):
                 event.ignore()
                 return
@@ -3587,6 +3661,7 @@ class Desktop(PopupHost, QWidget):
             urls = event.mimeData().urls()
             paths = [Path(url.toLocalFile()) for url in urls if url.isLocalFile()]
             if not paths or len(paths) != len(urls) or not all(map(supported, paths)):
+                self._clear_drop_highlight()
                 event.ignore()
                 return
             folder = self._folder_at(point)
@@ -3597,17 +3672,23 @@ class Desktop(PopupHost, QWidget):
                 if folder:
                     destination = folder[1]
                     can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
+                    # 菜单打开期间保留磁贴高亮，直到取消或传输完成
+                    self._drop_highlight = destination
+                    self.grid_preview.display(folder[0].geometry())
                     QTimer.singleShot(0, self, lambda: self._choose_transfer(
                         position, paths, destination, can_move))
                 else:
+                    self._clear_drop_highlight()
                     _, tile_name, target = app
                     QTimer.singleShot(0, self, lambda: self._choose_open_with(
                         position, paths, tile_name, target))
             else:
+                self._clear_drop_highlight()
                 group, _ = self.slot_at(point)
                 self.pin(group, paths, self.drop_position(point, group, QPoint()))
             event.setDropAction(Qt.DropAction.CopyAction)
         else:
+            self._clear_drop_highlight()
             event.ignore()
             return
         event.accept()
@@ -3619,6 +3700,9 @@ class Desktop(PopupHost, QWidget):
                 return
             if self._touch_edit is not None:
                 self._finish_touch_edit()
+                return
+            if self._drop_highlight is not None:
+                self._clear_drop_highlight()
                 return
             if self.apps and not self.grid_preview.isHidden():
                 for handle in self.scroll.widget().findChildren(GroupHeader):
@@ -3666,6 +3750,7 @@ class Desktop(PopupHost, QWidget):
     def hideEvent(self, event):
         self._stop_touch()
         self._finish_touch_edit()
+        self._clear_drop_highlight()
         self._scroller.stop()
         self.wallpaper.stop()
         if self.sidebar.isWindow():
