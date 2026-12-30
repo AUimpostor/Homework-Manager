@@ -175,7 +175,7 @@ class DashboardPage(QWidget):
             control = SettingsBrowseEdit(file_types=spec.get("file_types"))
             signal = control.textChanged
         elif kind == "long_text":
-            control = LongTextEdit()
+            control = LongTextEdit(disable_rich_text=spec.get("disable_rich_text", False))
             signal = control.textChanged
         elif kind == "color":
             control = SettingsColorButton()

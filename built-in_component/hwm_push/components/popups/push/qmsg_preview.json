@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "type": "item",
+      "control": {"$binding": "preview"},
+      "full_width": true
+    },
+    {
+      "type": "actions",
+      "footer": true,
+      "buttons": [
+        {
+          "label": "关闭",
+          "callback": {"$binding": "close_popup_page"},
+          "color": {"$binding": "accent"}
+        }
+      ]
+    }
+  ]
+}

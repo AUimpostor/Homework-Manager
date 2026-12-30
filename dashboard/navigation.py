@@ -39,6 +39,7 @@ BUILTIN_PAGE_ROUTES = {
     "push/schedule": ("push", "schedule"),
     "push/mail_subscribers": ("push", "mail"),
     "push/dingtalk_subscribers": ("push", "dingtalk"),
+    "push/qmsg_subscribers": ("push", "qmsg"),
     "push/format": ("push", "format"),
     "data/overview": ("data", "overview"),
     "data/backup": ("data", "backup"),

@@ -19,7 +19,7 @@
         },
         {
           "type": "item",
-          "label": "定时邮件",
+          "label": "定时邮件推送",
           "id": "schedule_email_enabled",
           "control_type": "switch",
           "value": {
@@ -28,12 +28,19 @@
         },
         {
           "type": "item",
-          "label": "定时钉钉",
+          "label": "定时钉钉推送",
           "id": "schedule_dingtalk_enabled",
           "control_type": "switch",
           "value": {
             "$binding": "schedule_dingtalk_enabled"
           }
+        },
+        {
+          "type": "item",
+          "label": "定时 QQ 推送",
+          "id": "schedule_qmsg_enabled",
+          "control_type": "switch",
+          "value": {"$binding": "schedule_qmsg_enabled"}
         },
         {
           "type": "item",

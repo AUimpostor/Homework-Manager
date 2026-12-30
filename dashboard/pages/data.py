@@ -177,7 +177,7 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
     def database(total, counts):
         dashboard.show_top_level_popup("管理凭据库", [
             {"type": "title", "label": "推送凭据",
-             "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项".format(**counts)},
+             "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，Qmsg API Key {api_key} 项".format(**counts)},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "关闭", "callback": dashboard.close_popup_page},
                 {"label": "删除全部密文", "callback": confirm_delete},
@@ -343,6 +343,7 @@ class DashboardDataPage(DashboardPage):
             "push_count": stats.get("push_count", 0),
             "push_email_count": stats.get("push_email_count", 0),
             "push_dingtalk_count": stats.get("push_dingtalk_count", 0),
+            "push_qmsg_count": stats.get("push_qmsg_count", 0),
         }
 
     def _build_security_category(self):

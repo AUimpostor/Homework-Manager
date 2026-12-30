@@ -26,7 +26,7 @@
     {
       "type": "secondary",
       "id": "dingtalk_message",
-      "label": "发送消息",
+      "label": "推送消息",
       "callback": {
         "$binding": "dingtalk_message"
       },
@@ -35,11 +35,25 @@
     {
       "type": "primary",
       "id": "send_dingtalk",
-      "label": "发送钉钉",
+      "label": "推送作业",
       "callback": {
         "$binding": "send_dingtalk"
       },
       "category": 2
+    },
+    {
+      "type": "secondary",
+      "id": "qmsg_message",
+      "label": "推送消息",
+      "callback": {"$binding": "qmsg_message"},
+      "category": 3
+    },
+    {
+      "type": "primary",
+      "id": "send_qmsg",
+      "label": "推送作业",
+      "callback": {"$binding": "send_qmsg"},
+      "category": 3
     },
     {
       "type": "secondary",
@@ -48,7 +62,7 @@
       "callback": {
         "$binding": "edit_settings"
       },
-      "category": 3
+      "category": 4
     },
     {
       "type": "primary",
@@ -57,7 +71,7 @@
       "callback": {
         "$binding": "save_format"
       },
-      "category": 3
+      "category": 4
     }
   ]
 }

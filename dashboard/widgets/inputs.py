@@ -749,9 +749,10 @@ class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
         self._preview_key = None
         self.viewport().update()
 
-    def __init__(self, text="", parent=None):
+    def __init__(self, text="", parent=None, *, disable_rich_text=False):
         super().__init__(parent)
         self._init_hover()
+        self.disable_rich_text = disable_rich_text
         self._height_update_pending = False
         self._preview_key = None
         self._preview_document = None
@@ -793,7 +794,7 @@ class LongTextEdit(_TextEditStyle, _HoverAnimation, QPlainTextEdit):
         return super().viewportEvent(event)
 
     def _formatted_preview(self):
-        if not self.isEnabled():
+        if self.disable_rich_text or not self.isEnabled():
             return None
         if self.hasFocus() and not self.isReadOnly():
             return None

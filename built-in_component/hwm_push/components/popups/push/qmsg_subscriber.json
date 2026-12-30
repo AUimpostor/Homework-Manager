@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {"type": "item", "label": "备注名", "control": {"$binding": "name"}},
+    {"type": "item", "label": "API Key", "control": {"$binding": "api_key"}},
+    {"type": "item", "label": "群号（留空为私聊）", "control": {"$binding": "group"}},
+    {"type": "actions", "footer": true, "buttons": [
+      {"label": "取消", "callback": {"$binding": "close_popup_page"}},
+      {"label": "确定", "callback": {"$binding": "commit"}, "color": {"$binding": "accent"}}
+    ]}
+  ]
+}

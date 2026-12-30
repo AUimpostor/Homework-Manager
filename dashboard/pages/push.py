@@ -51,16 +51,18 @@ from subscriptionService import enabled_subscribers, vault_state
 class DashboardPushSignals(QObject):
     smtp_checked = Signal(object)
     push_finished = Signal(object)
+    push_progress = Signal(str)
 
 
 class DashboardPushPage(DashboardPage):
-    """Native dashboard UI for email and DingTalk push channels."""
+    """Native dashboard UI for email, DingTalk and Qmsg push channels."""
 
     SIDEBAR_GROUP_LABEL = "推送"
     PUSH_CATEGORIES = (
         ("定时推送", "设置自动推送计划", "\uE121"),
         ("邮件", "管理收件邮箱和发件邮箱", "\uE715"),
         ("钉钉", "管理钉钉接收群组", "\uE902"),
+        ("QQ", "管理 QQ 接收目标", "\uE8BD"),
         ("格式", "编辑消息格式", "\uE790"),
     )
     CATEGORY_DEFINITIONS = tuple(
@@ -73,9 +75,9 @@ class DashboardPushPage(DashboardPage):
         }
         for (title, description, glyph), category, builder in zip(
             PUSH_CATEGORIES,
-            ("schedule", "mail", "dingtalk", "format"),
+            ("schedule", "mail", "dingtalk", "qmsg", "format"),
             ("_build_schedule", "_build_subscribers",
-             "_build_dingtalk_subscribers", "_build_format"),
+             "_build_dingtalk_subscribers", "_build_qmsg_subscribers", "_build_format"),
         )
     )
     SALUTATIONS = ("无", "同学", "妈妈", "爸爸", "爷爷", "奶奶", "家长", "老师", "自定义")
@@ -101,9 +103,11 @@ class DashboardPushPage(DashboardPage):
         self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self._update_send_push_button()
+        self._update_save_format_button()
         self._push_signals = DashboardPushSignals(self)
         self._push_signals.smtp_checked.connect(self._show_smtp_result)
         self._push_signals.push_finished.connect(self._show_push_result)
+        self._push_signals.push_progress.connect(self.status.setText)
 
     def reload_credentials(self):
         from subscriptionService import load_settings
@@ -113,7 +117,11 @@ class DashboardPushPage(DashboardPage):
             self.subscriber_list.set_data(self.push_settings["subscribers"])
         if hasattr(self, "dingtalk_list"):
             self.dingtalk_list.set_data(self.push_settings["dingtalk_subscribers"])
+        if hasattr(self, "qmsg_list"):
+            self.qmsg_list.set_data(self.push_settings.get("qmsg_subscribers", []))
+            self.qmsg_list.clear_selection()
         self._update_send_push_button()
+        self._update_save_format_button()
 
     def _build_footer(self, layout):
         entries = _load_dashboard_entries("push/footer.json", {
@@ -121,6 +129,8 @@ class DashboardPushPage(DashboardPage):
             "send_push": self._show_send_push_confirm,
             "dingtalk_message": self._open_dingtalk_message_popup,
             "send_dingtalk": self._show_send_dingtalk_confirm,
+            "qmsg_message": self._open_qmsg_message_popup,
+            "send_qmsg": self._show_send_qmsg_confirm,
             "edit_settings": self._open_settings_file,
             "save_format": self._save_format,
         })
@@ -132,8 +142,11 @@ class DashboardPushPage(DashboardPage):
         self.send_push_button = widgets["send_push"]
         self.dingtalk_message_button = widgets["dingtalk_message"]
         self.send_dingtalk_button = widgets["send_dingtalk"]
+        self.qmsg_message_button = widgets["qmsg_message"]
+        self.send_qmsg_button = widgets["send_qmsg"]
         self.edit_settings_button = widgets["edit_settings"]
         self.save_format_button = widgets["save_format"]
+        self.save_format_button.setEnabled(False)
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
@@ -188,6 +201,11 @@ class DashboardPushPage(DashboardPage):
                 and not self.push_settings.locked
                 and not self._push_in_progress
             )
+        has_qmsg = bool(enabled_subscribers(self.push_settings.get("qmsg_subscribers", [])))
+        for name in ("send_qmsg_button", "qmsg_message_button"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(has_qmsg and not self._push_in_progress and not self.push_settings.locked)
 
     def _show_send_push_confirm(self):
         if self._push_in_progress:
@@ -223,11 +241,10 @@ class DashboardPushPage(DashboardPage):
         settings["dingtalk_subscribers"] = list(
             self.push_settings.get("dingtalk_subscribers", [])
         )
+        settings["qmsg_subscribers"] = list(self.push_settings.get("qmsg_subscribers", []))
         self._push_in_progress = True
         self._update_send_push_button()
-        status = (
-            "正在发送邮件…" if channel == "email" else "正在发送钉钉消息…"
-        )
+        status = {"email": "正在发送邮件…", "dingtalk": "正在发送钉钉消息…", "qmsg": "正在提交 QQ 消息…"}[channel]
         self.status.setText(status)
 
         def worker():
@@ -238,19 +255,25 @@ class DashboardPushPage(DashboardPage):
                         settings, recipients=recipients
                     ), [])
                 elif manual:
-                    from subscriptionService import send_dingtalk_message
-                    send_dingtalk_message(recipients[0], text)
-                    result = ("dingtalk_manual", True, 1, [])
+                    from subscriptionService import send_dingtalk_message, send_qmsg_message
+                    if channel == "qmsg":
+                        send_qmsg_message(recipients[0], text, progress=lambda status: self._emit_worker_signal("push_progress", status))
+                    else:
+                        send_dingtalk_message(recipients[0], text)
+                    result = (channel + "_manual", True, 1, [])
                 else:
-                    from subscriptionService import send_dingtalk
-                    outcome = send_dingtalk(settings, recipients=recipients)
+                    from subscriptionService import send_dingtalk, send_qmsg
+                    if channel == "qmsg":
+                        outcome = send_qmsg(settings, recipients=recipients, progress=lambda status: self._emit_worker_signal("push_progress", status))
+                    else:
+                        outcome = send_dingtalk(settings, recipients=recipients)
                     result = (
                         channel, not outcome["errors"], outcome["sent"],
                         outcome["errors"],
                     )
             except Exception as error:
                 result = (
-                    "dingtalk_manual" if manual else channel,
+                    channel + "_manual" if manual else channel,
                     False, 0, [str(error)],
                 )
             self._emit_worker_signal("push_finished", result)
@@ -261,13 +284,14 @@ class DashboardPushPage(DashboardPage):
         channel, succeeded, count, errors = result
         self._push_in_progress = False
         self._update_send_push_button()
-        if count and channel != "dingtalk_manual":
+        if count and not channel.endswith("_manual"):
             try:
                 update_stats(
                     APPLICATION_DIR,
                     push_count=1,
                     push_emails=count if channel == "email" else 0,
                     push_dingtalks=count if channel.startswith("dingtalk") else 0,
+                    push_qmsgs=count if channel == "qmsg" else 0,
                 )
             except OSError:
                 pass
@@ -277,6 +301,16 @@ class DashboardPushPage(DashboardPage):
             self.status.setText("钉钉消息已发送")
         elif channel == "dingtalk" and not errors:
             self.status.setText("钉钉消息已发送至 {} 个接收群组".format(count))
+        elif channel == "qmsg_manual" and succeeded:
+            self.status.setText("QQ 消息已提交至 Qmsg 酱")
+        elif channel == "qmsg" and not errors:
+            self.status.setText("已向 Qmsg 酱提交 {} 条消息".format(count))
+        elif channel == "qmsg" and count and errors:
+            self.status.setText(
+                "QQ 已提交 {} 条，{} 条失败：{}".format(
+                    count, len(errors), "；".join(errors)
+                )
+            )
         elif count and errors:
             self.status.setText(
                 "{} 个目标发送成功，{} 个失败：{}".format(
@@ -289,7 +323,7 @@ class DashboardPushPage(DashboardPage):
     def _subscriber_bindings(self, key, identity, editor, confirmation):
         def find(record, position):
             items = self.push_settings.get(key, [])
-            if not record.get(identity):
+            if identity is None or not record.get(identity):
                 if 0 <= position < len(items) and items[position] == record:
                     return position
                 return None
@@ -320,6 +354,9 @@ class DashboardPushPage(DashboardPage):
 
             def confirm():
                 if key == "dingtalk_subscribers" and (record.get("webhook") or record.get("secret")):
+                    show_vault(self.dashboard, action="credential", resume=remove_record)
+                    return
+                if key == "qmsg_subscribers" and record.get("api_key"):
                     show_vault(self.dashboard, action="credential", resume=remove_record)
                     return
                 remove_record()
@@ -355,7 +392,11 @@ class DashboardPushPage(DashboardPage):
         return self._save_subscribers(key, items)
 
     def _save_subscribers(self, key, items, *, reordered=False):
-        view = self.subscriber_list if key == "subscribers" else self.dingtalk_list
+        view = getattr(self, {
+            "subscribers": "subscriber_list",
+            "dingtalk_subscribers": "dingtalk_list",
+            "qmsg_subscribers": "qmsg_list",
+        }[key])
         original = self.push_settings.get(key, [])
         self.push_settings[key] = items
         if not self._save_push_settings():
@@ -365,6 +406,8 @@ class DashboardPushPage(DashboardPage):
             return False
         if not reordered:
             view.set_data(items)
+            if key == "qmsg_subscribers":
+                view.clear_selection()
         return True
 
     def _open_subscriber_editor(self, account_index=None):
@@ -605,6 +648,110 @@ class DashboardPushPage(DashboardPage):
             }),
         )
 
+    def _build_qmsg_subscribers(self):
+        page, _ = self._new_category()
+        entries = _load_dashboard_entries("push/qmsg_subscribers.json", {
+            **self._subscriber_bindings("qmsg_subscribers", None, self._open_qmsg_editor, "确定移除接收目标"),
+        })
+        self._render_schema(page, entries)
+        self.qmsg_list = self._category_components[page]["subscribers"]
+        self._update_send_push_button()
+        return page
+
+    def _open_qmsg_editor(self, subscriber_index=None, *, authorized=False):
+        if not authorized:
+            snapshot = self.push_settings.snapshot
+
+            def open_verified():
+                self.reload_credentials()
+                if subscriber_index is not None and snapshot != self.push_settings.snapshot:
+                    self.status.setText("推送配置已变化，请重新选择要编辑的接收目标")
+                    return
+                self._open_qmsg_editor(subscriber_index, authorized=True)
+
+            show_vault(self.dashboard, action="credential", after_verify=open_verified)
+            return
+        if self.push_settings.locked:
+            show_vault(self.dashboard)
+            return
+        editing = subscriber_index is not None
+        original = dict(self.push_settings["qmsg_subscribers"][subscriber_index]) if editing else {}
+        name = self._configure_component(SettingsLineEdit(str(original.get("name", ""))), track=False)
+        api_key = self._configure_component(SensitiveLineEdit(str(original.get("api_key", ""))), track=False)
+        group = self._configure_component(SettingsLineEdit(str(original.get("group", ""))), track=False)
+
+        def commit():
+            from subscriptionService import validate_qmsg_subscriber
+            subscriber = {
+                **original,
+                "name": name.text().strip(),
+                "api_key": api_key.text().strip(),
+                "group": group.text().strip(),
+                "enabled": original.get("enabled", True),
+            }
+            if not subscriber["name"]:
+                self.dashboard.show_message_popup("信息不完整", "请填写接收目标名称")
+                return
+            try:
+                validate_qmsg_subscriber(subscriber)
+            except ValueError as error:
+                self.dashboard.show_message_popup("接收目标无效", str(error))
+                return
+            for index, existing in enumerate(self.push_settings.get("qmsg_subscribers", [])):
+                if (index != subscriber_index
+                        and existing.get("api_key") == subscriber["api_key"]
+                        and existing.get("group", "") == subscriber["group"]):
+                    self.dashboard.show_message_popup("接收目标已存在", "该 API Key 和群号组合已添加")
+                    return
+            if self._save_subscriber("qmsg_subscribers", subscriber_index, subscriber):
+                self.status.setText("已{}接收目标：{}".format("编辑" if editing else "添加", subscriber["name"]))
+                self.dashboard.close_popup_page()
+
+        self.dashboard.show_top_level_popup(
+            "编辑接收目标" if editing else "添加接收目标",
+            description="注意：若填写群号，**此处的群号应该在 Qmsg 酱的控制台中已经绑定**",
+            entries=_load_dashboard_entries("popup/push/qmsg_subscriber.json", {
+                "name": name, "api_key": api_key, "group": group,
+                "close_popup_page": self.dashboard.close_popup_page, "commit": commit, "accent": ACCENT,
+            }),
+        )
+
+    def _show_send_qmsg_confirm(self):
+        if not self._push_in_progress:
+            self.dashboard.show_confirmation_menu(
+                self.send_qmsg_button, "\u00a0\u00a0确定发送 QQ 作业",
+                lambda: self._send_push_now("qmsg", "qmsg_subscribers"), icon="\uE73E",
+            )
+
+    def _open_qmsg_message_popup(self):
+        if self._push_in_progress:
+            return
+        subscriber = self.qmsg_list.selected_data()
+        if subscriber is None:
+            self.dashboard.show_message_popup("尚未选择接收目标", "请先选择一个接收目标")
+            return
+        if subscriber.get("enabled") is False:
+            self.dashboard.show_message_popup("接收目标已禁用", "请先启用所选的接收目标")
+            return
+        message = self._configure_component(LongTextEdit(), track=False)
+
+        def commit():
+            text = message.toPlainText().strip()
+            if not text or len(text) > 1800:
+                self.dashboard.show_message_popup("消息内容无效", "请输入 1 至 1800 个字符")
+                return
+            self.dashboard.close_popup_page()
+            self._start_push_worker("qmsg", [dict(subscriber)], manual=True, text=text)
+
+        self.dashboard.show_top_level_popup(
+            "发送 QQ 消息",
+            description="以纯文本发送给“{}”，最多 1800 个字符".format(subscriber.get("name", "所选目标")),
+            entries=_load_dashboard_entries("popup/push/dingtalk_message.json", {
+                "message": message, "close_popup_page": self.dashboard.close_popup_page,
+                "commit": commit, "accent": ACCENT,
+            }),
+        )
+
     def _build_schedule(self):
         page, _ = self._new_category()
         schedule_channels = self.push_settings.get("schedule_channels", ["email"])
@@ -612,6 +759,7 @@ class DashboardPushPage(DashboardPage):
             "schedule_enabled": self.push_settings.get("schedule_enabled", False),
             "schedule_email_enabled": "email" in schedule_channels,
             "schedule_dingtalk_enabled": "dingtalk" in schedule_channels,
+            "schedule_qmsg_enabled": "qmsg" in schedule_channels,
             "schedule_notification": self.push_settings.get("schedule_notification_enabled", True),
             "schedule_time": self.push_settings.get("schedule_time", "18:00:00"),
             "select_schedule_weekdays": self._open_schedule_weekdays,
@@ -621,6 +769,7 @@ class DashboardPushPage(DashboardPage):
         self.schedule_enabled = self._configure_component(controls["schedule_enabled"])
         self.schedule_email_enabled = self._configure_component(controls["schedule_email_enabled"])
         self.schedule_dingtalk_enabled = self._configure_component(controls["schedule_dingtalk_enabled"])
+        self.schedule_qmsg_enabled = self._configure_component(controls["schedule_qmsg_enabled"])
         self.schedule_notification = self._configure_component(controls["schedule_notification"])
         self.schedule_time = self._configure_component(controls["schedule_time"])
         self.schedule_weekdays_link = controls["schedule_weekdays_link"]
@@ -635,6 +784,7 @@ class DashboardPushPage(DashboardPage):
         for control in (
             self.schedule_email_enabled,
             self.schedule_dingtalk_enabled,
+            self.schedule_qmsg_enabled,
             self.schedule_notification,
             self.schedule_time,
             self.schedule_weekdays_link,
@@ -645,6 +795,7 @@ class DashboardPushPage(DashboardPage):
             for channel in (
                 self.schedule_email_enabled,
                 self.schedule_dingtalk_enabled,
+                self.schedule_qmsg_enabled,
             ):
                 channel.setChecked(False)
 
@@ -685,6 +836,8 @@ class DashboardPushPage(DashboardPage):
                 channels.append("email")
             if self.schedule_dingtalk_enabled.isChecked():
                 channels.append("dingtalk")
+            if self.schedule_qmsg_enabled.isChecked():
+                channels.append("qmsg")
             if enabled and not channels:
                 raise ValueError("启用定时推送时至少选择一个推送渠道")
             if enabled and (
@@ -871,6 +1024,8 @@ class DashboardPushPage(DashboardPage):
             "open_push_preview": self._open_push_preview,
             "dingtalk_template": self.push_settings.get("dingtalk_template", DEFAULTS["dingtalk_template"]),
             "open_dingtalk_preview": self._open_dingtalk_preview,
+            "qmsg_template": self.push_settings.get("qmsg_template", DEFAULTS["qmsg_template"]),
+            "open_qmsg_preview": self._open_qmsg_preview,
             "open_custom_info_settings": self._open_custom_info_settings,
         })
         self._render_schema(page, entries)
@@ -878,11 +1033,25 @@ class DashboardPushPage(DashboardPage):
         self.title_template = self._configure_component(controls["title_template"])
         self.body_template = self._configure_component(controls["body_template"])
         self.dingtalk_template = self._configure_component(controls["dingtalk_template"])
+        self.qmsg_template = self._configure_component(controls["qmsg_template"])
         common_tokens = ("%date%", "%time%", "%s%", "%c%", "%asg%")
         self.dingtalk_template.set_template_tokens(*common_tokens)
+        self.qmsg_template.set_template_tokens(*common_tokens)
         for editor in (self.title_template, self.body_template):
             editor.set_template_tokens(*common_tokens, "%n%", "%t%")
+        for key in ("title_template", "body_template", "dingtalk_template", "qmsg_template"):
+            getattr(self, key).textChanged.connect(self._update_save_format_button)
+        self._update_save_format_button()
         return page
+
+    def _update_save_format_button(self, *_args):
+        if not hasattr(self, "save_format_button") or not hasattr(self, "qmsg_template"):
+            return
+        from subscriptionService import DEFAULTS
+        self.save_format_button.setEnabled(any(
+            self._control_value(getattr(self, key)) != self.push_settings.get(key, DEFAULTS[key])
+            for key in ("title_template", "body_template", "dingtalk_template", "qmsg_template")
+        ))
 
     def _open_custom_info_settings(self):
         self.dashboard.open_page("settings", "custom_info")
@@ -892,7 +1061,7 @@ class DashboardPushPage(DashboardPage):
         previous = {
             key: self.push_settings.get(key, DEFAULTS[key])
             for key in (
-                "title_template", "body_template", "dingtalk_template",
+                "title_template", "body_template", "dingtalk_template", "qmsg_template",
             )
         }
         self.push_settings.update({
@@ -900,6 +1069,7 @@ class DashboardPushPage(DashboardPage):
         })
         if not self._save_push_settings():
             self.push_settings.update(previous)
+        self._update_save_format_button()
 
     def _open_settings_file(self):
         from subscriptionService import load_settings, save_settings
@@ -942,6 +1112,10 @@ class DashboardPushPage(DashboardPage):
                         for subscriber in dingtalk_subscribers
                     ):
                         raise ValueError("每个接收群组必须是 JSON 对象")
+                    if not isinstance(document.get("qmsg_subscribers", []), list):
+                        raise ValueError("qmsg_subscribers 必须是 JSON 数组")
+                    if any(not isinstance(item, dict) for item in document.get("qmsg_subscribers", [])):
+                        raise ValueError("每个 QQ 接收目标必须是 JSON 对象")
                     # The editor handles references only, never resolved credentials.
                     if "schedule_channels" in document and not isinstance(
                         document["schedule_channels"], list
@@ -963,6 +1137,9 @@ class DashboardPushPage(DashboardPage):
                     self.dingtalk_list.set_data(
                         self.push_settings.get("dingtalk_subscribers", [])
                     )
+                if hasattr(self, "qmsg_list"):
+                    self.qmsg_list.set_data(self.push_settings.get("qmsg_subscribers", []))
+                    self.qmsg_list.clear_selection()
                 self._update_send_push_button()
                 if hasattr(self, "schedule_enabled"):
                     self.schedule_weekdays = list(self.push_settings.get("schedule_weekdays", range(7)))
@@ -984,6 +1161,7 @@ class DashboardPushPage(DashboardPage):
                     self.schedule_dingtalk_enabled.setChecked(
                         "dingtalk" in schedule_channels
                     )
+                    self.schedule_qmsg_enabled.setChecked("qmsg" in schedule_channels)
                     self._update_schedule_controls_enabled()
                 if self._source_vars and self.security is not None:
                     for key, field in self._source_vars.items():
@@ -1009,6 +1187,7 @@ class DashboardPushPage(DashboardPage):
                     self.dingtalk_template.setPlainText(
                         self.push_settings.get("dingtalk_template", "")
                     )
+                    self.qmsg_template.setPlainText(self.push_settings.get("qmsg_template", ""))
                 self.status.setText("推送配置文件已保存")
                 self.dashboard.close_popup_page()
 
@@ -1021,7 +1200,7 @@ class DashboardPushPage(DashboardPage):
             self.dashboard.show_top_level_popup(
                 "编辑订阅配置",
                 description=(
-                    "保留原凭据 ID，请在发件服务或接收群组中修改私密信息"
+                    "保留原凭据 ID，请在邮件、钉钉或 QQ 页面修改私密信息"
                 ),
                 entries=entries,
             )
@@ -1079,6 +1258,28 @@ class DashboardPushPage(DashboardPage):
             "钉钉消息预览",
             entries=_load_dashboard_entries("popup/push/dingtalk_preview.json", {
                 "text": text or '（消息为空）',
+                "close_popup_page": self.dashboard.close_popup_page,
+                "accent": ACCENT,
+            }),
+        )
+
+    def _open_qmsg_preview(self):
+        from subscriptionService import render_qmsg_content
+        preview_settings = dict(self.push_settings)
+        preview_settings["qmsg_template"] = self.qmsg_template.toPlainText()
+        try:
+            text = render_qmsg_content(preview_settings)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.dashboard.show_message_popup("无法生成 QQ 预览", str(error))
+            return
+        preview = self._configure_component(LongTextEdit(disable_rich_text=True), track=False)
+        preview.setReadOnly(True)
+        preview.setPlainText(text or "（消息为空）")
+        self.dashboard.show_top_level_popup(
+            "QQ 消息预览",
+            description="共 {} 个字符，最多 1800 个字符".format(len(text)),
+            entries=_load_dashboard_entries("popup/push/qmsg_preview.json", {
+                "preview": preview,
                 "close_popup_page": self.dashboard.close_popup_page,
                 "accent": ACCENT,
             }),
