@@ -16,10 +16,9 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from PySide6.QtCore import (
-    QEasingCurve,
+    QAbstractAnimation,
     QEvent,
-    QParallelAnimationGroup,
-    QPropertyAnimation,
+    QVariantAnimation,
     QSize,
     QTimer,
     Qt,
@@ -85,9 +84,14 @@ class DashboardPage(QWidget):
         self._nav_icons = []
         self._row_layouts = []
         self._row_text_layouts = []
-        self._sidebar_width_animation = None
-        self._sidebar_toggle_animation = None
-        self._sidebar_button_slide_animation = None
+        self._sidebar_progress = float(dashboard._sidebar_collapsed)
+        self._sidebar_width_progress = self._sidebar_progress
+        self._sidebar_animation = QVariantAnimation(self)
+        self._sidebar_animation.setDuration(260)
+        self._sidebar_animation.setStartValue(0.0)
+        self._sidebar_animation.setEndValue(1.0)
+        self._sidebar_animation.valueChanged.connect(self._animate_sidebar)
+        self._sidebar_animation.finished.connect(self._finish_sidebar_transition)
         self._category_components = {}
         self._height_refresh_timer = QTimer(self)
         self._height_refresh_timer.setSingleShot(True)
@@ -360,112 +364,66 @@ class DashboardPage(QWidget):
             self.sidebar._selection_bar.select(button)
 
     def _toggle_sidebar(self):
-        if self.dashboard._sidebar_transitioning:
+        dashboard = self.dashboard
+        dashboard._sidebar_collapsed = not dashboard._sidebar_collapsed
+        animation = self._sidebar_animation
+        animation.setDirection(
+            QAbstractAnimation.Direction.Forward
+            if dashboard._sidebar_collapsed
+            else QAbstractAnimation.Direction.Backward
+        )
+        if dashboard._sidebar_transitioning:
             return
 
-        collapsed = not self.dashboard._sidebar_collapsed
-        self.dashboard._sidebar_collapsed = collapsed
-        self.dashboard._sidebar_transitioning = True
-        self._set_expanded_sidebar_button_widths()
+        dashboard._sidebar_transitioning = True
+        self._sidebar_slots = [
+            self.sidebar_toggle_slot, self.sidebar.home_button_slot,
+            *(button.parentWidget() for button, *_ in self._category_buttons),
+        ]
+        animation.start()
 
-        start_width = self.sidebar.width()
-        if collapsed:
-            target_width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
-            slide_out = -start_width
-            easing = QEasingCurve.Type.OutCubic
-        else:
-            target_width = self._expanded_sidebar_width(
-                self.dashboard._stack.width()
-            )
-            slide_out = self.sidebar_toggle_slot.width()
-            easing = QEasingCurve.Type.InCubic
-
-        self._sidebar_width_animation = QPropertyAnimation(
-            self.sidebar, b"animatedWidth", self
-        )
-        self._sidebar_width_animation.setDuration(260)
-        self._sidebar_width_animation.setStartValue(start_width)
-        self._sidebar_width_animation.setEndValue(target_width)
-        self._sidebar_width_animation.setEasingCurve(easing)
-        self._sidebar_width_animation.finished.connect(
-            lambda: self._finish_sidebar_transition(collapsed, easing)
-        )
-
-        self._sidebar_toggle_animation = QPropertyAnimation(
-            self.sidebar_toggle_slot, b"slideOffset", self
-        )
-        self._sidebar_toggle_animation.setDuration(90)
-        self._sidebar_toggle_animation.setStartValue(
-            self.sidebar_toggle_slot.slideOffset
-        )
-        self._sidebar_toggle_animation.setEndValue(slide_out)
-        self._sidebar_toggle_animation.setEasingCurve(easing)
-
-        self._sidebar_width_animation.start()
-        self._sidebar_toggle_animation.start()
-
-    def _finish_sidebar_transition(self, collapsed, easing):
-        self._apply_sidebar_mode(collapsed)
-        self.apply_sidebar_width(
-            self.dashboard._stack.width(), force=True
-        )
-        self.dashboard._sync_settings_titlebar()
-
-        if not collapsed:
-            sidebar_layout = self.sidebar.layout()
-            if sidebar_layout is not None:
-                sidebar_layout.activate()
-            nav_stack_layout = self.sidebar.category_nav_stack.layout()
-            if nav_stack_layout is not None:
-                nav_stack_layout.activate()
-            nav = self.sidebar.category_nav_stack.currentWidget()
-            nav_layout = nav.layout() if nav is not None else None
-            if nav_layout is not None:
-                nav_layout.activate()
-
-            animation = QParallelAnimationGroup(self)
-            for slot in self.sidebar._button_slide_slots:
-                slot.slideOffset = -slot.width()
-                button_animation = QPropertyAnimation(
-                    slot, b"slideOffset", animation
-                )
-                button_animation.setDuration(80)
-                button_animation.setStartValue(-slot.width())
-                button_animation.setEndValue(0)
-                button_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-                animation.addAnimation(button_animation)
-            animation.finished.connect(self._complete_sidebar_transition)
-            self._sidebar_button_slide_animation = animation
-            animation.start()
+    def _animate_sidebar(self, progress):
+        self._sidebar_progress = progress
+        expanded = self._expanded_sidebar_width(self.dashboard._stack.width())
+        compact = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+        # 中点速度最大，按钮完全移出后从另一侧滑入
+        collapsed = progress >= 0.5
+        distance = 2 * (1 - progress if collapsed else progress)
+        offset = distance ** 3
+        eased = 1 - offset / 2 if collapsed else offset / 2
+        self._sidebar_width_progress = eased
+        width = round(expanded + (compact - expanded) * eased)
+        if self.sidebar_toggle.property("sidebarCollapsed") != collapsed:
+            self._apply_sidebar_mode(collapsed)
+            self._size_sidebar_buttons(collapsed, compact)
+            for widget in (self.sidebar, self.sidebar.category_nav_stack,
+                           self.category_nav_scroll, self.category_nav_content):
+                if widget.layout() is not None:
+                    widget.layout().activate()
             self._sync_selection_bar()
-            return
 
-        slide_in = (
-            self.sidebar_toggle_slot.width()
-        )
-        self.sidebar_toggle_slot.slideOffset = slide_in
-        self._sidebar_toggle_animation = QPropertyAnimation(
-            self.sidebar_toggle_slot, b"slideOffset", self
-        )
-        self._sidebar_toggle_animation.setDuration(90)
-        self._sidebar_toggle_animation.setStartValue(slide_in)
-        self._sidebar_toggle_animation.setEndValue(0)
-        self._sidebar_toggle_animation.setEasingCurve(easing)
-        self._sidebar_toggle_animation.finished.connect(
-            self._complete_sidebar_transition
-        )
-        self._sidebar_toggle_animation.start()
-        # 折叠会隐藏搜索和分组并改变行高，先完成布局再读取选中行位置
-        for widget in (
-            self.sidebar,
-            self.sidebar.category_nav_stack,
-            self.category_nav_scroll,
-            self.category_nav_content,
-        ):
-            widget_layout = widget.layout()
-            if widget_layout is not None:
-                widget_layout.activate()
-        self._sync_selection_bar()
+        self.sidebar.set_sidebar_width(width)
+        self.dashboard._title_bar.set_sidebar_width(width)
+        for slot in self._sidebar_slots:
+            slot.set_slide(offset if collapsed else -offset, expanded)
+
+        for widget in (self.search_container, self.group_container):
+            effect = widget.graphicsEffect()
+            effect.setEnabled(0 < progress < 0.5)
+            if effect.isEnabled():
+                effect.setOpacity(1 - offset)
+        self.sidebar._selection_bar.set_slide_opacity(1 - offset)
+
+    def _finish_sidebar_transition(self):
+        if not self.dashboard._sidebar_transitioning:
+            return
+        self._sidebar_animation.stop()
+        target = float(self.dashboard._sidebar_collapsed)
+        if self._sidebar_progress != target:
+            self._animate_sidebar(target)
+        self.dashboard._sidebar_transitioning = False
+        self.apply_sidebar_width()
+        self.dashboard._sync_settings_titlebar()
 
     def _apply_sidebar_mode(self, collapsed=None):
         if collapsed is None:
@@ -491,9 +449,6 @@ class DashboardPage(QWidget):
 
         self.search_container.setVisible(not collapsed)
         self.group_container.setVisible(not collapsed)
-
-    def _complete_sidebar_transition(self):
-        self.dashboard._sidebar_transitioning = False
 
     def _set_expanded_sidebar_button_widths(self):
         for button, _title, _description in self._category_buttons:
@@ -544,27 +499,31 @@ class DashboardPage(QWidget):
         )
         return expanded_sidebar_width(available, self._scale, reserved)
 
-    def apply_sidebar_width(self, width=None, force=False):
-        if self.dashboard._sidebar_transitioning and not force:
+    def apply_sidebar_width(self, width=None):
+        if self.dashboard._sidebar_transitioning:
             return
         width = self.dashboard._stack.width() if width is None else width
-        if self.dashboard._sidebar_collapsed:
-            width = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
-            self.sidebar.set_sidebar_width(width)
+        compact = max(1, round(CAPTION_BUTTON_WIDTH * self._scale))
+        collapsed = self.dashboard._sidebar_collapsed
+        self.sidebar.set_sidebar_width(
+            compact if collapsed else self._expanded_sidebar_width(width)
+        )
+        self._size_sidebar_buttons(collapsed, compact)
+        self._sync_selection_bar()
+
+    def _size_sidebar_buttons(self, collapsed, width):
+        if collapsed:
             for slot in self.sidebar._button_slide_slots:
                 slot.setFixedHeight(width)
             for button, _title, _description in self._category_buttons:
                 button.setFixedSize(width, width)
             self.home_button.setFixedSize(width, width)
             self.sidebar_toggle.setFixedSize(width, width)
-            self._sync_selection_bar()
             return
         for slot in self.sidebar._button_slide_slots:
             slot.setMinimumHeight(0)
             slot.setMaximumHeight(16777215)
-        self.sidebar.set_sidebar_width(self._expanded_sidebar_width(width))
         self._set_expanded_sidebar_button_widths()
-        self._sync_selection_bar()
 
     @staticmethod
     def _scale_control(control, scale):
@@ -699,7 +658,7 @@ class DashboardPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._scale:
+        if self._scale and not self.dashboard._sidebar_transitioning:
             self.apply_sidebar_width(self.dashboard._stack.width())
             self.dashboard._sync_settings_titlebar()
 

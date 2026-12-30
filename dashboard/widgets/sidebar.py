@@ -32,6 +32,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QSizePolicy,
     QSpacerItem,
@@ -198,6 +199,7 @@ class SidebarSelectionBar(QWidget):
         self._start = QRectF()
         self._end = QRectF()
         self._progress = 1.0
+        self._slide_opacity = 1.0
         self._retries = 0
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
@@ -334,12 +336,17 @@ class SidebarSelectionBar(QWidget):
         self._target = None
         self.hide()
 
+    def set_slide_opacity(self, opacity):
+        self._slide_opacity = opacity
+        self.update()
+
     def paintEvent(self, event):
         rect = self._current_rect()
         if rect.width() < 0.5 or rect.height() < 0.5:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setOpacity(self._slide_opacity)
         painter.fillRect(rect, QColor(ACCENT))
         painter.end()
 
@@ -369,14 +376,6 @@ class AnimatedSidebar(QWidget):
                 painter.drawPoint(x, y)
             painter.end()
             AnimatedSidebar._acrylic_noise_tile = tile
-
-    @Property(int)
-    def animatedWidth(self):
-        return self.width()
-
-    @animatedWidth.setter
-    def animatedWidth(self, width):
-        self.set_sidebar_width(width)
 
     def set_sidebar_width(self, width):
         """固定宽度并立即刷新父布局，避免调整窗口时内容区滞后于侧边栏"""
@@ -461,22 +460,28 @@ class AnimatedSidebar(QWidget):
 
 
 class SidebarButtonSlideSlot(QWidget):
-    def __init__(self, button, parent=None):
+    def __init__(self, button, parent=None, *, keep_click_area=False):
         super().__init__(parent)
         self._button = button
-        self._slide_offset = 0
+        self._keep_click_area = keep_click_area
+        self._slide_fraction = 0.0
+        self._expanded_width = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         button.setParent(self)
         button.setGeometry(self.rect())
 
-    @Property(int)
-    def slideOffset(self):
-        return self._slide_offset
-
-    @slideOffset.setter
-    def slideOffset(self, offset):
-        self._slide_offset = offset
+    def set_slide(self, fraction, expanded_width):
+        self._slide_fraction = fraction
+        self._expanded_width = expanded_width
         self._position_button()
+
+    def mousePressEvent(self, event):
+        # 切换按钮离场后，原位置仍可点击反向播放
+        if self._keep_click_area and event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self._button.click()
+            return
+        super().mousePressEvent(event)
 
     def sizeHint(self):
         return self._button.sizeHint().expandedTo(self._button.minimumSize())
@@ -486,9 +491,9 @@ class SidebarButtonSlideSlot(QWidget):
         self._position_button()
 
     def _position_button(self):
-        self._button.setGeometry(
-            self._slide_offset, 0, self.width(), self.height()
-        )
+        # 图文按钮保持展开宽度，由槽位裁剪，避免文字在滑动中重新排版
+        width = self._expanded_width if self._slide_fraction < 0 else self.width()
+        self._button.setGeometry(round(self._slide_fraction * width), 0, width, self.height())
 
 
 def build_shared_dashboard_sidebar(dashboard):
@@ -514,7 +519,9 @@ def build_shared_dashboard_sidebar(dashboard):
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
     )
     sidebar.sidebar_toggle.clicked.connect(dashboard._toggle_sidebar)
-    sidebar.sidebar_toggle_slot = SidebarButtonSlideSlot(sidebar.sidebar_toggle)
+    sidebar.sidebar_toggle_slot = SidebarButtonSlideSlot(
+        sidebar.sidebar_toggle, keep_click_area=True
+    )
     sidebar._button_slide_slots = [sidebar.sidebar_toggle_slot]
 
     sidebar.home_button = SidebarButton(mouse_navigation_only=True)
@@ -552,6 +559,11 @@ def build_shared_dashboard_sidebar(dashboard):
     sidebar.group_label = MarkdownLabel("设置")
     sidebar.group_label.setObjectName("settingsGroupLabel")
     group_layout.addWidget(sidebar.group_label)
+
+    for container in (sidebar.search_container, sidebar.group_container):
+        effect = QGraphicsOpacityEffect(container)
+        effect.setEnabled(False)
+        container.setGraphicsEffect(effect)
 
     sidebar.category_nav_stack = QStackedWidget()
     sidebar.category_nav_stack.setObjectName("settingsSidebarNavStack")

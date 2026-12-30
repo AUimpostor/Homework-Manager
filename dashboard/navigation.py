@@ -322,6 +322,8 @@ class DashboardNavigation:
         self._sync_settings_titlebar()
 
     def _switch_page(self, page, entering, prepare=None, fade_only=False):
+        if self._sidebar_transitioning and self._active_page is not None:
+            self._active_page._finish_sidebar_transition()
         outgoing = self._reveal_overlay.capture_outgoing(
             self._stack.currentWidget(), self._capture_page_transition_frame
         )

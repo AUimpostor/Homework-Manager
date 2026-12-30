@@ -252,14 +252,25 @@ class TitleBar(QWidget):
         for button in (self._back, self._minimize, self._maximize, self._close):
             button.apply_scale(scale, height)
 
+    def set_sidebar_width(self, width):
+        # 过渡中标题留在返回按钮外侧，避免随侧栏变窄被裁切
+        if self._title.parentWidget() is self._leading_area:
+            self.set_settings_mode(True, width)
+        progress = self._window._active_page._sidebar_width_progress
+        expanded_gap = self._leading_layout.spacing()
+        compact_gap = round(24 * self._window._scale)
+        self._leading_area.setFixedWidth(self._back.width())
+        self._caption_title_spacer.setFixedWidth(
+            round(expanded_gap + (compact_gap - expanded_gap) * progress)
+        )
+
     def set_settings_mode(self, enabled, sidebar_width=None):
         self._back.setVisible(enabled)
         if enabled:
             self._layout.setContentsMargins(0, 0, 0, 0)
             if sidebar_width is not None:
                 self._leading_area.setFixedWidth(max(1, sidebar_width))
-            current_page = self._window._active_page
-            collapsed = self._window._sidebar_collapsed
+            collapsed = self._window._sidebar_collapsed or self._window._sidebar_transitioning
             if collapsed:
                 self._leading_layout.removeWidget(self._title)
                 self._layout.removeWidget(self._caption_title_spacer)
