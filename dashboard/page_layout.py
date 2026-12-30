@@ -51,7 +51,14 @@ class _CategoryStack(QStackedWidget):
         current = self.currentWidget()
         if current is None:
             return super().sizeHint()
-        return current.sizeHint().grownBy(self.contentsMargins())
+        hint = current.sizeHint()
+        width = self.contentsRect().width()
+        # 自动换行后的高度取决于实际可用宽度，默认建议尺寸可能裁掉首尾行
+        if width > 0 and current.hasHeightForWidth():
+            height = current.heightForWidth(width)
+            if height >= 0:
+                hint.setHeight(height)
+        return hint.grownBy(self.contentsMargins())
 
 
 def build_standard_dashboard_page(page, categories):
