@@ -204,6 +204,16 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 ## 按钮动作
 
+页面和浮窗可使用 `separator` 条目，省略 `buttons` 或传入空列表时仅显示分隔线；提供按钮时，按钮在线下方从右向左按声明顺序排列，空间不足时换行。最多可提供 8 个按钮，按钮字段、动作和权限检查与 `actions.buttons` 相同，`style` 默认为 `secondary`。
+
+```json
+{"type": "separator", "buttons": [
+  {"label": "打开项目网站", "style": "primary", "run": {"type": "open_web", "target": "https://example.com"}}
+]}
+```
+
+内置页面模板使用相同的 `separator` 条目，按钮以 `type: "primary"` 或 `type: "secondary"` 指定样式，并使用 `callback` 绑定动作。
+
 页面和浮窗的 `actions.buttons` 中，每个按钮必填 `label`，并从 `open_page`、`open_popup`、`action` 和 `run` 中选择一个。`action` 支持 `save_data`、`close_popup` 和 `add_record`，`run` 的 `type` 必须在清单的 `permissions` 中声明
 
 浮窗的顶层 `actions` 可设置 `"footer": true`，将按钮组放在浮窗底部、正文滚动区域之外；省略或设为 `false` 时显示在正文中。多个底栏按钮组按声明顺序排列，页面不支持此字段，例如：

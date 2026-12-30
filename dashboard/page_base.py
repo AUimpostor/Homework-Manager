@@ -41,6 +41,7 @@ from dashboard.constants import (
 from dashboard.page_layout import (
     build_page_content,
     build_standard_dashboard_page,
+    standard_dashboard_footer_style,
     standard_dashboard_menu_style,
     standard_dashboard_page_chrome_style,
 )
@@ -630,12 +631,8 @@ class DashboardPage(QWidget):
             standard_dashboard_page_chrome_style(
                 scale, search_pad_left, search_pad_right
             )
+            + standard_dashboard_footer_style(scale)
             + f"""
-            QWidget#settingsFooter {{
-                background: #ffffff;
-                border-top: 1px solid #e8e8e8;
-                padding: {round(10 * scale)}px {round(30 * scale)}px;
-            }}
             QLabel#settingsStatus {{
                 color: #77747b;
                 font-size: {max(9, round(12 * scale))}px;

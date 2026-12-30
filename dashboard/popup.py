@@ -46,7 +46,7 @@ from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import (
     build_page_content, build_standard_popup_footer, standard_dashboard_list_style,
-    standard_dashboard_menu_style,
+    standard_dashboard_menu_style, standard_dashboard_footer_style,
 )
 from dashboard.widgets.inputs import LongTextEdit, PopupExpansion
 from dashboard.widgets.scrolling import (
@@ -537,7 +537,7 @@ class DashboardPopupLayer(QWidget):
         self.stack.setObjectName("dashboardPopupStack")
         panel_layout.addWidget(self.stack, 1)
         self.setStyleSheet(theme_stylesheet(
-            standard_dashboard_list_style(scale) + f"""
+            standard_dashboard_list_style(scale) + standard_dashboard_footer_style(scale) + f"""
             QWidget#dashboardPopupPanel {{
                 background: #ffffff;
                 border: 1px solid #a0a0a0;

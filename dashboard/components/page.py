@@ -62,9 +62,12 @@ class DashboardPackagePageMixin:
                 self._bind_package_actions(entry.get("children", []), save=save, popup=popup, controls=controls)
             elif entry["type"] == "list":
                 self._bind_package_list(entry, save=save, popup=popup)
-            elif entry["type"] == "actions":
-                for button in entry["buttons"]:
-                    if button.pop("style", "secondary") == "primary":
+            elif entry["type"] in ("actions", "separator"):
+                for button in entry.get("buttons", []):
+                    style = button.pop("style", "secondary")
+                    if entry["type"] == "separator":
+                        button["type"] = style
+                    elif style == "primary":
                         button["color"] = ACCENT
                     if "open_page" in button:
                         target = self.package_route(button.pop("open_page"))

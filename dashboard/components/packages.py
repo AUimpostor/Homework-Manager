@@ -889,14 +889,14 @@ def _entries(
                     raise ValueError("switch 控件不支持范围或 max_length")
             else:
                 raise ValueError(f"不支持的组件控件类型：{control_type!r}")
-        elif kind == "actions":
+        elif kind in ("actions", "separator"):
             if depth:
                 raise ValueError("按钮组必须位于页面顶层")
-            _fields(entry, {"type", "buttons", "footer"} if popup else {"type", "buttons"})
+            _fields(entry, {"type", "buttons", "footer"} if popup and kind == "actions" else {"type", "buttons"})
             if "footer" in entry and type(entry["footer"]) is not bool:
                 raise ValueError("footer 必须是布尔值")
-            buttons = entry.get("buttons")
-            if not isinstance(buttons, list) or not 1 <= len(buttons) <= 8:
+            buttons = entry.get("buttons", [] if kind == "separator" else None)
+            if not isinstance(buttons, list) or len(buttons) > 8 or (kind == "actions" and not buttons):
                 raise ValueError("无效的按钮列表")
             for button in buttons:
                 _fields(button, {"label", "style", "open_page", "open_popup", "action", "run", "data_key", "record"})

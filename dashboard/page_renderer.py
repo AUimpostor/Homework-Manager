@@ -144,6 +144,7 @@ def build_page_content(
     color_button_class,
     schema_list_class,
     action_connector,
+    separator_builder,
     accent,
 ):
     """Build settings/dashboard content from a small declarative schema."""
@@ -368,6 +369,24 @@ def build_page_content(
             return add_checkbox(layout, spec)
         if kind == "actions":
             return add_actions(layout, spec)
+        if kind == "separator":
+            buttons = spec.get("buttons", [])
+            if not isinstance(buttons, (list, tuple)):
+                raise TypeError("separator.buttons 必须是 list 或 tuple")
+            if any(not isinstance(button, dict) or button.get("type") not in ("primary", "secondary")
+                   for button in buttons):
+                raise ValueError("separator.buttons 仅支持 primary/secondary 按钮")
+            host, button_components = separator_builder(page, list(reversed(buttons)), flow=True)
+            if not buttons:
+                host.setFixedHeight(1)
+            for button, widget in zip(reversed(buttons), button_components.buttons):
+                button["button"] = widget
+                components.register(button, widget)
+                components.buttons.append(widget)
+            spec["widget"] = host
+            components.register(spec, host)
+            layout.addWidget(host)
+            return host
         raise ValueError(f"未知页面内容类型: {kind!r}")
 
     for entry in entries:

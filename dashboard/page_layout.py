@@ -30,6 +30,7 @@ from dashboard.widgets.text import MarkdownLabel
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.inputs import DashboardColorButton
+from dashboard.widgets.layouts import FlowLayout
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.painting import _standard_button_color, make_icon
 from dashboard.widgets.scrolling import (
@@ -357,10 +358,21 @@ def connect_dashboard_action(button, spec, page):
     button.clicked.connect(open_menu)
 
 
-def build_standard_dashboard_footer(page, entries):
+def standard_dashboard_footer_style(scale):
+    return f"""
+        QWidget#settingsFooter {{
+            background: #ffffff;
+            border-top: 1px solid #e8e8e8;
+            padding: {round(10 * scale)}px {round(30 * scale)}px;
+        }}
+    """
+
+
+def build_standard_dashboard_footer(page, entries, *, flow=False):
     footer = QWidget(page)
     footer.setObjectName("settingsFooter")
-    row = QHBoxLayout(footer)
+    row = (FlowLayout(footer, spacing=0, alignment=Qt.AlignmentFlag.AlignRight)
+           if flow else QHBoxLayout(footer))
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(0)
     components = DashboardComponents()
@@ -397,7 +409,7 @@ def build_standard_dashboard_footer(page, entries):
         else:
             raise ValueError(f"未知页底栏项目类型: {kind!r}")
         components.register(spec, widget)
-    if not any(spec["type"] == "text" for spec in entries):
+    if not flow and not any(spec["type"] == "text" for spec in entries):
         row.insertStretch(0, 1)
     components.refresh()
     return footer, components
@@ -426,5 +438,6 @@ def build_page_content(content, entries, page=None, *, components=None):
         color_button_class=DashboardColorButton,
         schema_list_class=DashboardSchemaList,
         action_connector=connect_dashboard_action,
+        separator_builder=build_standard_dashboard_footer,
         accent=ACCENT,
     )
