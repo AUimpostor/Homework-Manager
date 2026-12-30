@@ -317,7 +317,15 @@ DEFAULT_CONFIG = {
                 "title": "希沃管家",
             },
             "enabled": True,
-        }
+        },
+        {
+            "match": {
+                "process": "seewo_widgets.exe",
+                "class_name": "WIDGETS_RUNNER_WIN32_WINDOW",
+                "title": "seewo_widgets",
+            },
+            "enabled": True,
+        },
     ],
     "desktop_lower_start_sidebar": True,
     "desktop_info_enabled": True,
