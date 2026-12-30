@@ -203,14 +203,7 @@ class DashboardAppPage(DashboardPage):
         if builtin_only and self._components_list is not None:
             self._components_list[0].set_data(entries[-1]["data"])
             return
-        entries.extend([
-            {"type": "title", "label": "外部组件"},
-            {"type": "actions", "buttons": [
-                {"label": "添加组件", "callback": self._add_component},
-                {"label": "打开组件目录", "callback": self.dashboard.open_component_directory},
-                {"label": "重新扫描", "callback": self._refresh_components},
-            ]},
-        ])
+        entries.append({"type": "title", "label": "外部组件"})
         packages, enabled, error = dashboard.scan_component_packages(reuse=reuse)
         self._append_component_list(entries, packages, enabled, error)
         lists = [entry for entry in entries if entry.get("type") == "list"]
@@ -218,6 +211,11 @@ class DashboardAppPage(DashboardPage):
         if self._components_list is None:
             status = {"type": "text", "text": " "}
             entries.insert(-1, status)
+            entries.append({"type": "separator", "buttons": [
+                {"type": "secondary", "label": "添加组件", "callback": self._add_component},
+                {"type": "secondary", "label": "打开组件目录", "callback": self.dashboard.open_component_directory},
+                {"type": "secondary", "label": "重新扫描", "callback": self._refresh_components},
+            ]})
             build_page_content(content, entries, self)
             self._components_status = status["widget"]
             self._components_list = [entry["widget"] for entry in lists]
@@ -865,21 +863,21 @@ class DashboardAppPage(DashboardPage):
         )
         display_name = f"{name}（{published}）" if published else name
         body = str(release.get("body") or "").strip()
-        buttons = [{
-            "type": "secondary", "label": "查看更新日志",
-            "callback": lambda: self._show_release_notes(tag or name, body),
-        }]
+        buttons = []
         url = str(release.get("html_url") or "")
         if url:
             buttons.append({
                 "type": "primary", "label": "在 GitHub 上查看此版本",
                 "callback": lambda: self.dashboard.open_builtin_target(url),
             })
+        buttons.append({
+            "type": "secondary", "label": "查看更新日志",
+            "callback": lambda: self._show_release_notes(tag or name, body),
+        })
         build_page_content(layout, [
             {"type": "text", "text": display_name},
+            {"type": "separator", "buttons": buttons},
         ], self)
-        footer, _ = build_standard_dashboard_footer(self, buttons)
-        layout.addWidget(footer)
 
     @staticmethod
     def _format_release_date(value):

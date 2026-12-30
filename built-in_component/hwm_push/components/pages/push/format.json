@@ -27,9 +27,10 @@
       ]
     },
     {
-      "type": "actions",
+      "type": "separator",
       "buttons": [
         {
+          "type": "secondary",
           "label": "预览邮件",
           "callback": {
             "$binding": "open_push_preview"
@@ -55,9 +56,10 @@
       ]
     },
     {
-      "type": "actions",
+      "type": "separator",
       "buttons": [
         {
+          "type": "secondary",
           "label": "预览钉钉消息",
           "callback": {
             "$binding": "open_dingtalk_preview"
