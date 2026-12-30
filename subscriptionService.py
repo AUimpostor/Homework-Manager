@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""SMTP delivery, subscription persistence, and scheduled-push services."""
+"""Email, DingTalk and Qmsg delivery, subscription persistence and scheduling."""
 
 import base64
 import copy
@@ -38,6 +38,7 @@ from assignment_schedule import visible_assignment_sections
 from config import (
     ASSIGNMENT_SUBJECT_NAMES, assignment_marker, numbered_assignments, data_directory,
     load_config, load_assignment_data, subject_names, read_json_file, _save_json,
+    _file_lock, _storage_lock, _load_storage_unlocked, _save_storage_unlocked,
 )
 from appInfo import APP_ID, application_dir
 
@@ -48,7 +49,7 @@ SETTINGS_NAME = "subscriptions.json"
 
 DEFAULTS = {
     "source": {"host": "", "port": 465, "security": "SSL", "email": "", "username": "", "password": ""},
-    "subscribers": [], "dingtalk_subscribers": [],
+    "subscribers": [], "dingtalk_subscribers": [], "qmsg_subscribers": [],
     "schedule_enabled": False, "schedule_time": "18:00:00",
     "schedule_channels": ["email"],
     "schedule_weekdays": list(range(7)),
@@ -56,9 +57,11 @@ DEFAULTS = {
     "title_template": "%date% Homework",
     "body_template": "<b>%n% %t%，你好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
     "dingtalk_template": "**%date% Homework**\n\n%s% %c%\n\n%asg%",
+    "qmsg_template": "%date% 作业\n%asg%\n%s% %c%",
 }
 
 _schedule_lock = threading.Lock()
+_qmsg_lock = threading.Lock()
 
 
 def normalize_schedule_weekdays(value):
@@ -97,7 +100,8 @@ def _fields(settings):
         raise VaultError("推送配置格式错误")
     source = settings.get("source", {})
     groups = settings.get("dingtalk_subscribers", [])
-    if not isinstance(source, dict) or not isinstance(groups, list):
+    qmsg = settings.get("qmsg_subscribers", [])
+    if not isinstance(source, dict) or not isinstance(groups, list) or not isinstance(qmsg, list):
         raise VaultError("推送配置格式错误")
     yield source, "password"
     for group in groups:
@@ -105,6 +109,10 @@ def _fields(settings):
             raise VaultError("接收群组格式错误")
         yield group, "webhook"
         yield group, "secret"
+    for subscriber in qmsg:
+        if not isinstance(subscriber, dict):
+            raise VaultError("QQ 接收账户格式错误")
+        yield subscriber, "api_key"
 
 
 def _values(settings):
@@ -192,7 +200,7 @@ def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
             vault.save()
         if password is not None:
             # Only non-secret metadata crosses the management UI boundary.
-            counts = {"password": 0, "webhook": 0, "secret": 0}
+            counts = {"password": 0, "webhook": 0, "secret": 0, "api_key": 0}
             for component, purpose, _ in vault.records.values():
                 if component == "hwm_push" and purpose in counts:
                     counts[purpose] += 1
@@ -268,12 +276,13 @@ def load_settings(directory=APP_DIR, *, allow_locked=False):
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
         result["subscribers"] = loaded.get("subscribers", [])
         result["dingtalk_subscribers"] = loaded.get("dingtalk_subscribers", [])
+        result["qmsg_subscribers"] = loaded.get("qmsg_subscribers", [])
         channels = result.get("schedule_channels", ["email"])
         if not isinstance(channels, list):
             channels = ["email"]
         result["schedule_channels"] = [
             channel for channel in channels
-            if channel in ("email", "dingtalk")
+            if channel in ("email", "dingtalk", "qmsg")
         ]
         result["schedule_weekdays"] = normalize_schedule_weekdays(
             result.get("schedule_weekdays", list(range(7)))
@@ -302,16 +311,19 @@ def save_settings(settings, directory=APP_DIR, *, edited_snapshot=None):
         vault = Vault(directory)
         if edited_snapshot is not None:
             if _values(value) != _values(raw):
-                raise VaultError("请通过发件服务或接收群组修改凭据，配置编辑器只保留原 ID")
+                raise VaultError("请在邮件、钉钉或 QQ 页面修改凭据，配置编辑器只保留原 ID")
             _resolve(value, vault)
         if getattr(settings, "locked", False):
             # Allow schedule, templates and email recipients to change while locked.
             if any(_values(value)) or value["dingtalk_subscribers"] != [
                 dict(group, webhook="", secret="") for group in raw.get("dingtalk_subscribers", [])
+            ] or value.get("qmsg_subscribers", []) != [
+                dict(subscriber, api_key="") for subscriber in raw.get("qmsg_subscribers", [])
             ]:
                 raise VaultError("请先在仪表盘的 数据 - 安全 中解锁凭据库")
             value["source"] = dict(value["source"], password=raw.get("source", {}).get("password", ""))
             value["dingtalk_subscribers"] = raw.get("dingtalk_subscribers", [])
+            value["qmsg_subscribers"] = raw.get("qmsg_subscribers", [])
             _save_json(data_directory(directory) / SETTINGS_NAME, value)
             settings.snapshot = copy.deepcopy(value)
             return
@@ -383,7 +395,7 @@ def _render_assignment_html(sections, app_config):
     return '<div style="text-align: {}">{}</div>'.format(alignment, content)
 
 
-def _render_push_content(settings, person, sections, app_config, now):
+def _plain_assignments(sections, app_config):
     lines = []
     for name, assignments in sections:
         lines.append(name + "：")
@@ -393,7 +405,10 @@ def _render_push_content(settings, person, sections, app_config, now):
             text = marker + body_text if app_config.get("assignment_marker_side") == "left" else body_text + marker
             lines.append("  " + text)
         lines.append("")
+    return "\n".join(lines) if lines else "（今天没有作业）"
 
+
+def _render_push_content(settings, person, sections, app_config, now):
     replacements = {
         "%date%": now.strftime("%Y-%m-%d"),
         "%time%": now.strftime("%H:%M"),
@@ -401,7 +416,7 @@ def _render_push_content(settings, person, sections, app_config, now):
         "%t%": str(person.get("salutation", "")),
         "%s%": str(app_config.get("school", "")),
         "%c%": str(app_config.get("class", "")),
-        "%asg%": "\n".join(lines) if lines else "（今天没有作业）",
+        "%asg%": _plain_assignments(sections, app_config),
     }
     title = str(settings.get("title_template", DEFAULTS["title_template"]))
     body_template = str(settings.get("body_template", DEFAULTS["body_template"]))
@@ -596,6 +611,133 @@ def send_dingtalk_message(subscriber, text):
     )
 
 
+def render_qmsg_content(settings, directory=APP_DIR, now=None):
+    now = now or datetime.now()
+    sections, app_config = _assignment_snapshot(directory, now)
+    replacements = {
+        "%date%": now.strftime("%Y-%m-%d"),
+        "%time%": now.strftime("%H:%M"),
+        "%s%": str(app_config.get("school", "")).strip(),
+        "%c%": str(app_config.get("class", "")).strip(),
+        "%asg%": _plain_assignments(sections, app_config),
+    }
+    text = str(settings.get("qmsg_template", DEFAULTS["qmsg_template"]))
+    for token, value in replacements.items():
+        text = text.replace(token, value)
+    return text.strip()
+
+
+def validate_qmsg_subscriber(subscriber):
+    key = subscriber.get("api_key", "")
+    group = subscriber.get("group", "")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError("请填写有效的 Qmsg 酱 Key")
+    if not isinstance(group, str) or (group and not re.fullmatch(r"[0-9]+", group)):
+        raise ValueError("QQ群号必须为空或仅包含数字")
+
+
+def _post_qmsg_message(subscriber, text, timeout=15, *, directory=APP_DIR, progress=None):
+    from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    validate_qmsg_subscriber(subscriber)
+    if not text or len(text) > 1800:
+        raise ValueError("QQ 消息内容不能为空且不能超过 1800 个字符")
+    key = subscriber["api_key"]
+    payload = {"msg": text}
+    if subscriber.get("group"):
+        payload["group"] = subscriber["group"]
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    request = Request(
+        "https://qmsg.zendee.cn/v3/jsend/" + key,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    storage = data_directory(directory) / "storage.json"
+    key_id = hashlib.sha256(key.encode("ascii")).hexdigest()
+    if progress:
+        progress("QQ 消息正在排队…")
+    # Keep the lock until the request completes so a later process cannot
+    # overtake a request that has reserved its slot but not yet started.
+    with _file_lock(_qmsg_lock, storage, "Qmsg"):
+        with _storage_lock(storage):
+            saved = _load_storage_unlocked(storage)
+            timestamps = saved.get("qmsg_last_requests", {})
+            if not isinstance(timestamps, dict):
+                timestamps = {}
+            last = timestamps.get(key_id, 0)
+            if not isinstance(last, (int, float)) or isinstance(last, bool):
+                last = 0
+        delay = max(0, min(3, 3 - (time.time() - last)))
+        if delay:
+            time.sleep(delay)
+        with _storage_lock(storage):
+            saved = _load_storage_unlocked(storage)
+            timestamps = saved.get("qmsg_last_requests", {})
+            if not isinstance(timestamps, dict):
+                timestamps = {}
+            now = time.time()
+            timestamps = {
+                k: v for k, v in timestamps.items()
+                if isinstance(k, str) and isinstance(v, (int, float))
+                and now - 86400 <= v <= now + 3
+            }
+            timestamps[key_id] = now
+            saved["qmsg_last_requests"] = timestamps
+            _save_storage_unlocked(storage, saved)
+        if progress:
+            progress("正在提交 QQ 消息…")
+        try:
+            with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            raise ValueError("Qmsg 酱请求失败（HTTP {}），请检查 API Key 和服务状态".format(error.code)) from None
+        except URLError:
+            raise ValueError("无法连接 Qmsg 酱，请检查网络、代理和系统证书") from None
+        except (OSError, HTTPException):
+            raise ValueError("连接 Qmsg 酱时发生网络错误，请稍后重试") from None
+        except ValueError:
+            raise ValueError("Qmsg 酱返回了无法识别的响应") from None
+        finally:
+            with _storage_lock(storage):
+                saved = _load_storage_unlocked(storage)
+                timestamps = saved.get("qmsg_last_requests", {})
+                if not isinstance(timestamps, dict):
+                    timestamps = {}
+                timestamps[key_id] = time.time()
+                saved["qmsg_last_requests"] = timestamps
+                _save_storage_unlocked(storage, saved)
+    if not isinstance(result, dict) or result.get("success") is not True:
+        raise ValueError("Qmsg 酱未接受消息，请检查机器人绑定、消息内容和推送额度")
+
+
+def send_qmsg(settings, directory=APP_DIR, recipients=None, *, now=None, progress=None):
+    targets = recipients if recipients is not None else settings.get("qmsg_subscribers", [])
+    targets = enabled_subscribers(targets)
+    if not targets:
+        raise ValueError("没有已启用的 QQ 接收账户")
+    text = render_qmsg_content(settings, directory, now=now)
+    sent = 0
+    errors = []
+    for subscriber in targets:
+        try:
+            _post_qmsg_message(subscriber, text, directory=directory, progress=progress)
+            sent += 1
+        except ValueError as error:
+            errors.append("{}：{}".format(subscriber.get("name", "QQ 接收账户"), error))
+    return {"sent": sent, "errors": errors}
+
+
+def send_qmsg_message(subscriber, text, directory=APP_DIR, *, progress=None):
+    _post_qmsg_message(subscriber, str(text).strip(), directory=directory, progress=progress)
+
+
 @contextmanager
 def _smtp_session(source, timeout):
     import smtplib
@@ -671,10 +813,11 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
         ):
             return 0
         channels = settings.get("schedule_channels", ["email"])
-        results = {"email": 0, "dingtalk": 0}
+        results = {"email": 0, "dingtalk": 0, "qmsg": 0}
         errors = []
         email_subscribers = enabled_subscribers(settings.get("subscribers", []))
         dingtalk_subscribers = enabled_subscribers(settings.get("dingtalk_subscribers", []))
+        qmsg_subscribers = enabled_subscribers(settings.get("qmsg_subscribers", []))
         if "email" in channels and email_subscribers:
             try:
                 results["email"] = send_push(
@@ -692,21 +835,29 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
                     errors.append("dingtalk")
             except ValueError:
                 errors.append("dingtalk")
+        if "qmsg" in channels and qmsg_subscribers:
+            try:
+                qmsg_result = send_qmsg(settings, directory, recipients=qmsg_subscribers, now=now)
+                results["qmsg"] = qmsg_result["sent"]
+                if qmsg_result["errors"]:
+                    errors.append("qmsg")
+            except ValueError:
+                errors.append("qmsg")
         if errors:
             with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
                 for error in errors:
                     log.write("{} scheduled push failed: {}\n".format(
                         now.isoformat(timespec="seconds"), error
                     ))
-        if not results["email"] and not results["dingtalk"]:
+        if not any(results.values()):
             return 0
         if settings.get("schedule_notification_enabled", True):
             _show_scheduled_push_notification(directory, results, now)
         with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
             log.write(
-                "{} scheduled push sent to {} email addresses and {} dingtalk groups\n".format(
+                "{} scheduled push sent to {} email addresses, {} dingtalk groups and {} qmsg recipients\n".format(
                     now.isoformat(timespec="seconds"),
-                    results["email"], results["dingtalk"],
+                    results["email"], results["dingtalk"], results["qmsg"],
                 )
             )
         return results
@@ -722,8 +873,8 @@ def _show_scheduled_push_notification(directory, results, sent_at):
         notification = Notification(
             app_id=APP_ID,
             title="推送完成",
-            msg="邮件 {} 封，钉钉 {} 个群".format(
-                results["email"], results["dingtalk"]
+            msg="邮件 {} 封，钉钉 {} 个群，QQ 已提交 {} 条".format(
+                results["email"], results["dingtalk"], results.get("qmsg", 0)
             ),
             duration="long",
         )

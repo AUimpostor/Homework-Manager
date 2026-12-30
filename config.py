@@ -980,6 +980,7 @@ def default_stats():
         "push_count": 0,
         "push_email_count": 0,
         "push_dingtalk_count": 0,
+        "push_qmsg_count": 0,
     }
 
 
@@ -1037,7 +1038,7 @@ def record_first_launch(application_dir):
 
 def update_stats(
     application_dir, settings_saved=0, push_count=0, push_emails=0,
-    push_dingtalks=0,
+    push_dingtalks=0, push_qmsgs=0,
 ):
     with _stats_write_lock(application_dir):
         stats = load_stats(application_dir)
@@ -1045,6 +1046,7 @@ def update_stats(
         stats["push_count"] += push_count
         stats["push_email_count"] += push_emails
         stats["push_dingtalk_count"] += push_dingtalks
+        stats["push_qmsg_count"] += push_qmsgs
         save_stats(application_dir, stats)
         return stats
 
