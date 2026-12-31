@@ -237,7 +237,7 @@ DESKTOP_INFO_FIELDS = {
 DESKTOP_INFO_VALUE_FORMATS = {
     "date": "%YY%-%MM%-%DD%",
     "modified": "%hh%:%mm%:%ss%",
-    "clock": "%hh%:%mm%",
+    "clock": "%hh%:%mm%:%ss%",
 }
 DESKTOP_DATE_TOKENS = ("%YY%", "%MM%", "%DD%")
 DESKTOP_TIME_TOKENS = ("%hh%", "%mm%", "%ss%")
@@ -316,7 +316,7 @@ DEFAULT_CONFIG = {
                 "class_name": "Chrome_WidgetWin_0",
                 "title": "希沃管家",
             },
-            "enabled": True,
+            "enabled": False,
         },
         {
             "match": {

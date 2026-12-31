@@ -3819,7 +3819,7 @@ class Desktop(PopupHost, QWidget):
             button.setGeometry(0, y, width, side)
             button.update()
 
-    def _fit_subjects(self, tiles, sections, available):
+    def _fit_subjects(self, tiles, sections, available, margins=None):
         screen = self.screen()
         pixels = screen.geometry().height()
         physical = screen.physicalSize()
@@ -3836,7 +3836,6 @@ class Desktop(PopupHost, QWidget):
         anchor = max(26, min(64, round(size)))
         scale = anchor / 22
         preferred_width = round(18 * anchor * max(1., math.sqrt(available / (80 * anchor))))
-        limit = max(1, self.height() - 44)
         indices = range(len(tiles))
         measured = [None] * len(tiles)
 
@@ -3868,10 +3867,13 @@ class Desktop(PopupHost, QWidget):
             header = math.ceil((26 if compact else 36) * scale)
             gutter = math.ceil((8 if compact else 20) * scale)
             gap = round((16 if compact else 32) * scale)
-            minimum = (220 if compact else 280) * scale
+            # Compact tiles can use the smallest text level to fit another column.
+            minimum = 220 * levels[-1] / 22 if compact else 280 * scale
             maximum = min(len(tiles), max(1, int((available + gap) / (minimum + gap))))
             for count in range(1, maximum + 1):
                 width = min(2 * preferred_width, (available + gap) // count - gap)
+                span = count * width + (count - 1) * gap
+                limit = self.height() - (sum(margins(span)) if margins else 44)
                 grades = [0] * len(tiles)
                 rows = [0] * len(tiles)
                 sizes = [0] * len(tiles)
@@ -3891,10 +3893,10 @@ class Desktop(PopupHost, QWidget):
                         best = height, positions, header, width, gap, count, grades.copy(), compact
                     if height <= limit or (best_score[0] == 0 and sum(grades) >= best_score[2]):
                         break
-                    # Only reduce a long tile on the critical column, one step at a time.
+                    # Compact layouts may need to shrink several short subjects too.
                     tallest = max(indices, key=lambda i: positions[i][1] + sizes[i])
                     candidates = [i for i in indices if positions[i][0] == positions[tallest][0]
-                                  and rows[i] >= 5 and grades[i] + 1 < len(levels)]
+                                  and (compact or rows[i] >= 5) and grades[i] + 1 < len(levels)]
                     if not candidates:
                         break
                     index = max(candidates, key=lambda i: (sizes[i], -grades[i]))
@@ -3963,6 +3965,25 @@ class Desktop(PopupHost, QWidget):
             self.group_headers = {}
         height = 0 if apps else 48
         has_info = bool(not apps and self.sections and self.sections[0][2] == INFO_TILE)
+        if has_info:
+            badge = Tile(canvas, self, "信息磁贴")
+            badge.setObjectName("desktopInfoTile")
+            self._style_subject(badge, INFO_TILE)
+            entries = self.sections[0][1]
+            natural = max(_text_advance(text, font(size)) for text, size, _ in entries)
+            badge_width = min(available, 320, math.ceil(natural) + 22)
+            badge.prepare_subject(entries, badge_width, compact=True, info=True)
+            corner = self.config["desktop_info_position"]
+            badge.move(width - badge_width - 12 if corner.endswith("right") else 12, 0)
+
+        def margins(span):
+            # Use the same badge clearance when scoring columns and placing the canvas.
+            start = (self.width() - span) // 2 - left
+            if has_info and start + span > badge.x() - 8 and start <= badge.x() + badge_width + 8:
+                clearance = badge.height() + 20
+                return (8, clearance) if corner.startswith("bottom") else (max(36, clearance), 8)
+            return 36, 8
+
         if apps:
             self.grid_left = margin
             groups = [(g["name"], group_tiles(g)) for g in board_groups]
@@ -3976,17 +3997,19 @@ class Desktop(PopupHost, QWidget):
             if groups:
                 tiles = [Tile(canvas, self, title) for title, _, _ in sections]
                 height, positions, header_height, scale, columns, group_width, gap = self._fit_subjects(
-                    tiles, sections, available
+                    tiles, sections, available, margins
                 )
-                margin = (self.width() - columns * group_width - (columns - 1) * gap) // 2 - left
+                span = columns * group_width + (columns - 1) * gap
+                margin = (self.width() - span) // 2 - left
         if not groups:
             height = 48
+            span = max(1, self.width() - 2 * left)
             message = "无法读取磁贴布局，请检查 tiles.json" if apps else self.error or "当前没有作业"
             empty = QLabel(message, canvas)
             empty.setFont(font(20))
             empty.setStyleSheet(f"color: {self.ink.name()}")
             empty.setAlignment(ALIGN.AlignCenter)
-            empty.setGeometry(0, 0, max(1, self.width() - 2 * left), 48)
+            empty.setGeometry(0, 0, span, 48)
         for group, (title, items) in enumerate(groups):
             if apps:
                 gx, gy, gw, gh = self.group_boxes[group]
@@ -4061,24 +4084,9 @@ class Desktop(PopupHost, QWidget):
             top = 36
         bottom = 220 if apps else 8
         if has_info:
-            bounds = canvas.childrenRect()
-            badge = Tile(canvas, self, "信息磁贴")
-            badge.setObjectName("desktopInfoTile")
-            self._style_subject(badge, INFO_TILE)
-            entries = self.sections[0][1]
-            natural = max(_text_advance(text, font(size)) for text, size, _ in entries)
-            badge_width = min(available, 320, math.ceil(natural) + 22)
-            badge.prepare_subject(entries, badge_width, compact=True, info=True)
-            # Leave enough scroll travel to uncover the first or last row under the badge.
-            corner = self.config["desktop_info_position"]
-            clearance = badge.height() + 20
-            badge.move(width - badge_width - 12 if corner.endswith("right") else 12, 0)
-            if bounds.right() >= badge.x() - 8 and bounds.left() <= badge.x() + badge_width + 8:
-                if corner.startswith("bottom"):
-                    bottom = clearance
-                    top = max(8, min(top, self.height() - height - bottom))
-                else:
-                    top = max(top, clearance)
+            badge.raise_()
+            minimum_top, bottom = margins(span)
+            top = max(minimum_top, min(top, self.height() - height - bottom))
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
         canvas.resize(width, max(self.height(), height + top + bottom))
