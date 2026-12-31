@@ -82,6 +82,7 @@ from desktop_tile_assets import (
 )
 from desktop_wallpaper import Wallpaper
 from display import (
+    AssignmentScroll, apply_scroll_settings,
     assignment_text, draw_assignment_item, format_assignment, marker_widths,
     wrapped_assignment_lines,
 )
@@ -1154,6 +1155,7 @@ class Tile(QWidget):
         config = self.desktop.config
         self.lines.clear()
         self.subject_scale = scale
+        self.subject_compact = compact
         self.subject_width = math.floor(width / scale)
         self.padding = 8 if compact else 16
         inner = self.subject_width - 2 * self.padding
@@ -1640,6 +1642,68 @@ class DesktopLayer:
                 self.position(sidebar, after, 0, 0, 0, 0, flags)
 
 
+class DesktopScroll(AssignmentScroll):
+    max_alpha = alpha = 1.
+    fading = False
+    generation = 0
+
+    def __init__(self, desktop):
+        self.desktop = desktop
+        self.timer = QTimer(desktop)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.tick)
+
+    def stop(self):
+        self.timer.stop()
+        self.generation += 1
+        self.callback = None
+        if self.fading:
+            self.fading = False
+            self.alpha = 1.
+            self.desktop.fade.setEnabled(False)
+
+    def restart(self):
+        self.stop()
+        board = self.desktop
+        canvas = board.scroll.widget()
+        if board.apps or not board.isVisible() or canvas is None or canvas.height() <= board.height():
+            return
+        self.config = board.config
+        self.block_height = canvas.height()
+        self.loop_start = self.block_height - board.height()
+        self.schedule(100, self.auto_scroll)
+
+    def height(self):
+        return self.desktop.height()
+
+    def schedule(self, delay, callback, *args):
+        self.callback = callback, args
+        self.timer.start(delay)
+
+    def tick(self):
+        board = self.desktop
+        if (board._scroll_tiles is not None or board._touch_origin is not None
+                or QApplication.activePopupWidget() or QApplication.mouseButtons()
+                or board.scroll.verticalScrollBar().isSliderDown()):
+            self.restart()
+            return
+        callback, args = self.callback
+        if callback == self.auto_scroll:
+            self.offset = board.scroll.verticalScrollBar().value()
+        callback(*args)
+
+    def update(self):
+        board = self.desktop
+        board.scroll.verticalScrollBar().setValue(round(self.offset))
+        if self.alpha < 1.:
+            self.fading = True
+            board.fade.setOpacity(self.alpha)
+            board.fade.setEnabled(True)
+        elif self.fading:
+            self.fading = False
+            board.fade.setEnabled(False)
+
+
 class Desktop(PopupHost, QWidget):
     property_ready = Signal(object)
     transfer_checked = Signal(object)
@@ -1731,6 +1795,7 @@ class Desktop(PopupHost, QWidget):
         self.fade.setOpacity(1)
         self.fade.setEnabled(False)
         self.scroll.setGraphicsEffect(self.fade)
+        self.assignment_scroll = DesktopScroll(self)
         self.sidebar = Sidebar(self)
         self.desktop_layer = DesktopLayer(self) if QApplication.platformName() == "windows" else None
         QApplication.instance().installEventFilter(self)
@@ -2158,6 +2223,10 @@ class Desktop(PopupHost, QWidget):
             self._scroll_state_changed(QScroller.State.Inactive)
 
     def _scroll_state_changed(self, state):
+        if state == QScroller.State.Inactive:
+            self.assignment_scroll.restart()
+        else:
+            self.assignment_scroll.stop()
         if state in (QScroller.State.Dragging, QScroller.State.Scrolling):
             if self._scroll_tiles is None:
                 self._scroll_tiles = {}
@@ -3733,6 +3802,7 @@ class Desktop(PopupHost, QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.assignment_scroll.restart()
         self.wallpaper.start()
         if self.desktop_layer:
             self.desktop_layer.schedule()
@@ -3747,6 +3817,7 @@ class Desktop(PopupHost, QWidget):
         self._finish_touch_edit()
         self._clear_drop_highlight()
         self._scroller.stop()
+        self.assignment_scroll.stop()
         self.wallpaper.stop()
         if self.sidebar.isWindow():
             self.sidebar.hide()
@@ -3944,6 +4015,7 @@ class Desktop(PopupHost, QWidget):
         canvas.setAutoFillBackground(False)
         bar.setValue(position)
         self._position_info()
+        self.assignment_scroll.restart()
 
     def _build_canvas(self, left, apps):
         width = max(160, self.width() - left - 14)
@@ -4010,7 +4082,14 @@ class Desktop(PopupHost, QWidget):
             empty.setStyleSheet(f"color: {self.ink.name()}")
             empty.setAlignment(ALIGN.AlignCenter)
             empty.setGeometry(0, 0, span, 48)
-        for group, (title, items) in enumerate(groups):
+        loop_start = 0
+        if not apps and groups and self.config.get("display_animation") == "seamless_scroll":
+            block = height + sum(margins(span))
+            if block > self.height():
+                loop_start = block + max(1, round(self.screen().geometry().height()
+                                                  * self.config["seamless_loop_gap_permill"] / 1000))
+        for index, (title, items) in enumerate(groups * 2 if loop_start else groups):
+            group = index % len(groups)
             if apps:
                 gx, gy, gw, gh = self.group_boxes[group]
                 x, y = margin + gx * CELL, gy * CELL
@@ -4018,6 +4097,14 @@ class Desktop(PopupHost, QWidget):
                 group_bottom = y + gh * CELL
             else:
                 column, y = positions[group]
+                if index >= len(groups):
+                    if y >= self.height():
+                        continue
+                    y += loop_start
+                    original = tiles[group]
+                    copy = Tile(canvas, self, title)
+                    copy.prepare_subject(items, group_width, original.subject_scale, original.subject_compact)
+                    tiles[group] = copy
                 x = margin + column * (group_width + gap)
             if title or apps:
                 header = GroupHeader(canvas, self, group) if apps else QLabel(canvas)
@@ -4089,7 +4176,7 @@ class Desktop(PopupHost, QWidget):
             top = max(minimum_top, min(top, self.height() - height - bottom))
         for child in canvas.children():
             child.move(child.x(), child.y() + top)
-        canvas.resize(width, max(self.height(), height + top + bottom))
+        canvas.resize(width, loop_start + self.height() if loop_start else max(self.height(), height + top + bottom))
         if apps:
             for rect, _ in self.group_rects:
                 rect.translate(0, top)
@@ -4113,6 +4200,7 @@ class Desktop(PopupHost, QWidget):
 
 def _load_desktop_config(startup=None):
     config = load_config(CONFIG_FILE)
+    apply_scroll_settings(config)
     if startup is None:
         startup = json.loads(os.environ.get("HWM_DESKTOP_SETTINGS", "{}"))
     config.update({key: startup[key] for key in DESKTOP_RESTART_KEYS if key in startup})

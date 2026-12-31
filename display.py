@@ -219,42 +219,19 @@ def load_document(assignment_data=None):
     return config, format_assignment(data, config), data
 
 
-def _load_display_config():
-    config = load_config(CONFIG_FILE)
+def apply_scroll_settings(config):
     animation_name = config.get("display_animation", DEFAULT_CONFIG["display_animation"])
     animation_defaults = DISPLAY_ANIMATION_DEFAULTS.get(
         animation_name
     ) or next(iter(DISPLAY_ANIMATION_DEFAULTS.values()))
     config.update(load_display_animation_params(APPLICATION_DIR, animation_name))
-    theme_name = config.get("title_theme", DEFAULT_CONFIG["title_theme"])
-    theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name)
-    if theme_name == "none":
-        theme_defaults = TITLE_THEME_DEFAULTS.get(
-            DEFAULT_CONFIG["title_theme"], {}
-        )
-        config.update(theme_defaults)
-    else:
-        if theme_defaults is None:
-            theme_name = DEFAULT_CONFIG["title_theme"]
-            config["title_theme"] = theme_name
-            theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name, {})
-        config.update(load_title_theme_params(APPLICATION_DIR, theme_name))
-    defaults = dict(DEFAULT_CONFIG)
-    defaults.update(animation_defaults)
-    defaults.update(theme_defaults)
+    defaults = dict(animation_defaults)
     for spec in DISPLAY_ANIMATION_REGISTRY.values():
         defaults.update(spec["defaults"])
 
     for key in (
-        "title_width_permill", "title_length_permill", "title_font_size", "assignment_font_size", "secondary_assignment_font_size",
-        "title_guide_line_width_permill",
-        "display_range_left_percent", "display_range_right_percent", "display_range_top_percent",
-        "display_range_bottom_percent",
-        "section_spacing_permill", "scroll_step_interval",
-        "scroll_step_size",
-        "scroll_end_pause", "restart_pause", "fade_interval",
-        "seamless_step_interval",
-        "seamless_step_size",
+        "scroll_step_interval", "scroll_step_size", "scroll_end_pause", "restart_pause",
+        "fade_interval", "seamless_step_interval", "seamless_step_size",
     ):
         try:
             config[key] = max(1, int(config[key]))
@@ -278,6 +255,37 @@ def _load_display_config():
         config["fade_step"] = min(100, max(1, int(round(fade_step))))
     except (TypeError, ValueError, KeyError):
         config["fade_step"] = defaults["fade_step"]
+
+
+def _load_display_config():
+    config = load_config(CONFIG_FILE)
+    apply_scroll_settings(config)
+    theme_name = config.get("title_theme", DEFAULT_CONFIG["title_theme"])
+    theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name)
+    if theme_name == "none":
+        theme_defaults = TITLE_THEME_DEFAULTS.get(
+            DEFAULT_CONFIG["title_theme"], {}
+        )
+        config.update(theme_defaults)
+    else:
+        if theme_defaults is None:
+            theme_name = DEFAULT_CONFIG["title_theme"]
+            config["title_theme"] = theme_name
+            theme_defaults = TITLE_THEME_DEFAULTS.get(theme_name, {})
+        config.update(load_title_theme_params(APPLICATION_DIR, theme_name))
+    defaults = dict(DEFAULT_CONFIG)
+    defaults.update(theme_defaults)
+    for key in (
+        "title_width_permill", "title_length_permill", "title_font_size", "assignment_font_size", "secondary_assignment_font_size",
+        "title_guide_line_width_permill",
+        "display_range_left_percent", "display_range_right_percent", "display_range_top_percent",
+        "display_range_bottom_percent",
+        "section_spacing_permill",
+    ):
+        try:
+            config[key] = max(1, int(config[key]))
+        except (TypeError, ValueError, KeyError):
+            config[key] = defaults[key]
     for key in ("display_range_left_percent", "display_range_right_percent", "display_range_top_percent", "display_range_bottom_percent"):
         config[key] = min(100, config[key])
     for key in (
@@ -332,7 +340,119 @@ def blend_color(color, opacity):
     )
 
 
-class AssignmentDisplay(QWidget):
+class AssignmentScroll:
+    def auto_scroll(self):
+        self.generation += 1
+        generation = self.generation
+        self.alpha = self.max_alpha
+        self.update()
+        animation_name = self.config.get(
+            "display_animation",
+            DEFAULT_CONFIG["display_animation"],
+        )
+        if animation_name == "seamless_scroll":
+            self.run_seamless_scroll(generation)
+        else:
+            self.run_fade_out(generation)
+
+    def run_fade_out(self, generation):
+        viewport = self.height()
+        if self.block_height <= viewport:
+            return
+        limit = float(self.block_height - viewport)
+        step = max(1, int(self.config["scroll_step_size"]))
+        fade_step = self.config["fade_step"] / 100.0
+
+        def scroll_step():
+            if generation != self.generation:
+                return
+            if self.offset >= limit:
+                if self.config.get("fast_rewind") is True:
+                    self.schedule(self.config["scroll_end_pause"], rewind)
+                else:
+                    self.schedule(self.config["scroll_end_pause"], fade_out, self.alpha)
+                return
+            self.offset = min(self.offset + step, limit)
+            self.update()
+            self.schedule(self.config["scroll_step_interval"], scroll_step)
+
+        def rewind(started=None):
+            if generation != self.generation:
+                return
+            now = time.monotonic()
+            if started is None:
+                started = now
+            progress = min(1.0, (now - started) / 0.35)
+            self.offset = limit * (1.0 - progress) ** 2
+            self.update()
+            if progress < 1.0:
+                self.schedule(16, rewind, started)
+            else:
+                self.schedule(self.config["restart_pause"], scroll_step)
+
+        def fade_out(alpha):
+            if generation != self.generation:
+                return
+            alpha -= fade_step
+            if alpha <= 0:
+                self.alpha = 0.0
+                self.offset = 0.0
+                self.update()
+                self.schedule(self.config["restart_pause"], fade_in)
+                return
+            self.alpha = alpha
+            self.update()
+            self.schedule(self.config["fade_interval"], fade_out, alpha)
+
+        def fade_in(alpha=0.0):
+            if generation != self.generation:
+                return
+            alpha += fade_step
+            if alpha >= self.max_alpha:
+                self.alpha = self.max_alpha
+                self.update()
+                self.schedule(0, scroll_step)
+                return
+            self.alpha = alpha
+            self.update()
+            self.schedule(self.config["fade_interval"], fade_in, alpha)
+
+        self.schedule(0, scroll_step)
+
+    def run_seamless_scroll(self, generation):
+        if self.block_height <= 0 or self.block_height <= self.height():
+            return
+        loop_start = float(self.loop_start)
+        if loop_start <= 0:
+            return
+        step = max(1, int(self.config["seamless_step_size"]))
+        self.offset = max(0.0, min(loop_start, self.offset))
+
+        def scroll_step():
+            if generation != self.generation:
+                return
+            next_position = self.offset + step
+            if next_position >= loop_start:
+                if self.config["seamless_loop_pause"] > 0:
+                    self.schedule(self.config["seamless_loop_pause"], reset_to_start)
+                else:
+                    reset_to_start()
+                return
+            self.offset = next_position
+            self.update()
+            self.schedule(self.config["seamless_step_interval"], scroll_step)
+
+        def reset_to_start():
+            if generation != self.generation:
+                return
+            self.offset = 0.0
+            self.update()
+            self.schedule(self.config["seamless_step_interval"], scroll_step)
+
+        self.schedule(0, scroll_step)
+
+
+class AssignmentDisplay(QWidget, AssignmentScroll):
     LAYOUT_CACHE_LIMIT = 128
     reload_requested = Signal()
     assignment_snapshot_requested = Signal(object)
@@ -768,116 +888,6 @@ class AssignmentDisplay(QWidget):
         if self.config.get("display_animation", DEFAULT_CONFIG["display_animation"]) == "seamless_scroll":
             return float(self.loop_start)
         return float(self.block_height - viewport)
-
-    def auto_scroll(self):
-        self.generation += 1
-        generation = self.generation
-        self.alpha = self.max_alpha
-        self.update()
-        animation_name = self.config.get(
-            "display_animation",
-            DEFAULT_CONFIG["display_animation"],
-        )
-        if animation_name == "seamless_scroll":
-            self.run_seamless_scroll(generation)
-        else:
-            self.run_fade_out(generation)
-
-    def run_fade_out(self, generation):
-        viewport = self.height()
-        if self.block_height <= viewport:
-            return
-        limit = float(self.block_height - viewport)
-        step = max(1, int(self.config["scroll_step_size"]))
-        fade_step = self.config["fade_step"] / 100.0
-
-        def scroll_step():
-            if generation != self.generation:
-                return
-            if self.offset >= limit:
-                if self.config.get("fast_rewind") is True:
-                    self.schedule(self.config["scroll_end_pause"], rewind)
-                else:
-                    self.schedule(self.config["scroll_end_pause"], fade_out, self.alpha)
-                return
-            self.offset = min(self.offset + step, limit)
-            self.update()
-            self.schedule(self.config["scroll_step_interval"], scroll_step)
-
-        def rewind(started=None):
-            if generation != self.generation:
-                return
-            now = time.monotonic()
-            if started is None:
-                started = now
-            progress = min(1.0, (now - started) / 0.35)
-            self.offset = limit * (1.0 - progress) ** 2
-            self.update()
-            if progress < 1.0:
-                self.schedule(16, rewind, started)
-            else:
-                self.schedule(self.config["restart_pause"], scroll_step)
-
-        def fade_out(alpha):
-            if generation != self.generation:
-                return
-            alpha -= fade_step
-            if alpha <= 0:
-                self.alpha = 0.0
-                self.offset = 0.0
-                self.update()
-                self.schedule(self.config["restart_pause"], fade_in)
-                return
-            self.alpha = alpha
-            self.update()
-            self.schedule(self.config["fade_interval"], fade_out, alpha)
-
-        def fade_in(alpha=0.0):
-            if generation != self.generation:
-                return
-            alpha += fade_step
-            if alpha >= self.max_alpha:
-                self.alpha = self.max_alpha
-                self.update()
-                self.schedule(0, scroll_step)
-                return
-            self.alpha = alpha
-            self.update()
-            self.schedule(self.config["fade_interval"], fade_in, alpha)
-
-        self.schedule(0, scroll_step)
-
-    def run_seamless_scroll(self, generation):
-        if self.block_height <= 0 or self.block_height <= self.height():
-            return
-        loop_start = float(self.loop_start)
-        if loop_start <= 0:
-            return
-        step = max(1, int(self.config["seamless_step_size"]))
-        self.offset = max(0.0, min(loop_start, self.offset))
-
-        def scroll_step():
-            if generation != self.generation:
-                return
-            next_position = self.offset + step
-            if next_position >= loop_start:
-                if self.config["seamless_loop_pause"] > 0:
-                    self.schedule(self.config["seamless_loop_pause"], reset_to_start)
-                else:
-                    reset_to_start()
-                return
-            self.offset = next_position
-            self.update()
-            self.schedule(self.config["seamless_step_interval"], scroll_step)
-
-        def reset_to_start():
-            if generation != self.generation:
-                return
-            self.offset = 0.0
-            self.update()
-            self.schedule(self.config["seamless_step_interval"], scroll_step)
-
-        self.schedule(0, scroll_step)
 
     # --- 绘制 ---------------------------------------------------------
     def paintEvent(self, _event):
