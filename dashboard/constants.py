@@ -26,7 +26,7 @@ SENSITIVE_COMPONENT_PERMISSIONS = {
     "admin": ("以管理员权限运行程序或脚本", "组件获得其他所需权限后，可以请求以管理员身份运行程序或脚本"),
 }
 
-WINDOW_TITLE = "Homework Manager 仪表盘"
+WINDOW_TITLE = "仪表盘"
 
 VAULT_SETUP_DESCRIPTION = (
     "凭据库会记录敏感信息，例如：SMTP 密码\n"
