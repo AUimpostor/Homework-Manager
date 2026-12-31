@@ -24,7 +24,7 @@ from dashboard.resources import CONFIG_FILE
 
 
 def windows_uses_dark_colors():
-    """读取 Windows 应用颜色设置，读取失败时使用浅色"""
+    """读取 Windows 应用颜色设置，读取失败时使用亮色"""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:

@@ -24,7 +24,7 @@
           "label": "整体",
           "choices": [
             ["windows", "Windows（默认）"],
-            ["light", "浅色"],
+            ["light", "亮色"],
             ["dark", "深色"]
           ]
         },
@@ -36,7 +36,7 @@
           "choices": [
             ["preset", "当前整体预设（默认）"],
             ["windows", "Windows"],
-            ["light", "浅色"],
+            ["light", "亮色"],
             ["dark", "深色"],
             ["custom", "自定义"]
           ]
