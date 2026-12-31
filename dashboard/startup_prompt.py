@@ -22,7 +22,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
 from appIdentity import (
@@ -36,19 +37,24 @@ from appIdentity import (
 )
 from appInfo import APP_NAME, APP_VERSION
 from config import (
+    DEFAULT_CONFIG,
+    DISPLAY_ANIMATION_REGISTRY,
+    TRAY_MENU_ACTIONS,
     data_directory,
     default_assignment_data,
     initialize_custom_params,
     load_config,
+    load_stats,
     save_assignment_data,
     save_config,
 )
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
 from dashboard.popup import PopupHost
-from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, LICENSE_BUNDLE_DIR
 from dashboard.scaling import _target_screen, compute_ui_scale
-from dashboard.widgets.inputs import SensitiveLineEdit, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import SensitiveLineEdit, SettingsComboBox, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.window_effects import InputGuard
 from runtime import update_display_startup
 
@@ -103,13 +109,9 @@ class StartupPrompt:
         ):
             self._show_registry_mismatch(registered_version)
             return
-        config = load_config(CONFIG_FILE)
-        missing_information = not all(
-            isinstance(config.get(key), str) and config[key].strip()
-            for key in ("school", "class")
-        )
+        first_launch_pending = not load_stats(APPLICATION_DIR)["first_launch_at"]
         if (registered_version == APP_VERSION and is_app_registered()
-                and missing_information and registered_install_location_differs()):
+                and first_launch_pending and registered_install_location_differs()):
             self._show_registry_mismatch(registered_version, same_version=True)
             return
         if not self._show_welcome(force=False):
@@ -199,58 +201,178 @@ class StartupPrompt:
         ))
 
     def _show_welcome(self, force):
+        if load_stats(APPLICATION_DIR)["first_launch_at"]:
+            return False
         config = load_config(CONFIG_FILE)
-        if all(
-            isinstance(config.get(key), str) and config[key].strip()
-            for key in ("school", "class")
-        ):
-            return False
-        if is_app_registered() and not force:
-            return False
+        self._guide_config = config
+        self._guide_vault_password = None
+        # 在首页与完成页之间添加配置页方法
+        self._guide_pages = [self._show_guide_start, self._show_guide_program, self._show_guide_display,
+                             self._show_guide_school, self._show_guide_vault,
+                             self._show_guide_finish]
+        self._show_guide_start()
+        return True
 
-        school = SettingsLineEdit(str(config.get("school", "")))
-        class_name = SettingsLineEdit(str(config.get("class", "")))
-        auto_start = SettingsSwitch()
-        auto_start.setChecked(bool(config.get("auto_start_display", False)))
-
-        def save():
-            school_name = school.text().strip()
-            class_value = class_name.text().strip()
-            if not school_name or not class_value:
-                self.window.show_message_popup("信息不完整", "学校和班级均为必填项")
-                return
-            self._save_welcome(
-                config, school_name, class_value, auto_start.isChecked()
-            )
-
+    def _show_guide_start(self):
         entries = _load_dashboard_entries("popup/welcome.json", {
-            "school": school,
-            "class_name": class_name,
-            "auto_start": auto_start,
+            "license": self._open_guide_license,
             "exit": lambda: self._finish("exit"),
-            "save": save,
+            "next": self._guide_pages[1],
             "accent": ACCENT,
         })
         title = f"欢迎使用 {APP_NAME}"
-        description = "坐和放宽，好东西就要来了，我们正在为你准备一切"
         width = round(720 * self.window._scale)
         height = round(760 * self.window._scale)
         layer = self.window._popup_layer
         if layer is not None and layer.isVisible():
             layer.replace_current_page(
-                title, entries, description, width=width, height=height, animate=True
+                title, entries, width=width, height=height, animate=True
             )
         else:
             self._attach(self.window.show_top_level_popup(
                 title,
                 entries=entries,
-                description=description,
                 fullscreen=True,
                 width=width,
                 height=height,
             ))
-        QTimer.singleShot(0, school.setFocus)
-        return True
+
+    def _open_guide_license(self):
+        path = LICENSE_BUNDLE_DIR / "LICENSE.md"
+        if not path.is_file():
+            path = APPLICATION_DIR / "LICENSE.md"
+        if not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.window.show_message_popup("无法打开", "无法打开本地许可证副本")
+
+    def _show_guide_program(self):
+        config = self._guide_config
+        startup = SettingsSwitch()
+        startup.setChecked(bool(config.get("auto_start_display", DEFAULT_CONFIG["auto_start_display"])))
+        startup.toggled.connect(lambda value: config.update(auto_start_display=value))
+
+        def combo(key, choices):
+            control = SettingsComboBox()
+            current = config.get(key, DEFAULT_CONFIG[key])
+            for value, label in choices:
+                control.addItem(label, value)
+            if control.findData(current) < 0:
+                control.addItem("Homework Manager 桌面" if current == "desktop" else str(current), current)
+            control.setCurrentIndex(control.findData(current))
+            control.currentIndexChanged.connect(lambda _index: config.update({key: control.currentData()}))
+            return control
+
+        open_action = combo("open_action", (("dashboard", "仪表盘"), ("assignment_edit", "编辑作业")))
+        tray_action = combo("tray_click_action", tuple(item for item in TRAY_MENU_ACTIONS if item[0] != "desktop") + (("menu", "托盘菜单"),))
+        entries = [
+            {"type": "item", "label": "开机启动", "note": "随 Windows 启动 Homework Manager", "control": startup},
+            {"type": "item", "label": "打开应用时", "control": open_action},
+            {"type": "item", "label": "点击托盘图标时", "control": tray_action},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._guide_pages[2], "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置程序", entries, width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
+        )
+
+    def _show_guide_display(self):
+        config = self._guide_config
+        animation = SettingsComboBox()
+        for key, spec in DISPLAY_ANIMATION_REGISTRY.items():
+            animation.addItem(spec["label"], key)
+        index = animation.findData(config.get("display_animation", DEFAULT_CONFIG["display_animation"]))
+        animation.setCurrentIndex(max(0, index))
+        animation.currentIndexChanged.connect(
+            lambda _index: config.update(display_animation=animation.currentData())
+        )
+        entries = [
+            {"type": "text", "text": "作业浮窗将会常驻在桌面上用于展示作业信息\n\n选择作业浮窗在屏幕上的显示区域，以及作业超出区域时使用的转换动画\n之后可在设置中继续调整"},
+            {"type": "actions", "buttons": [
+                {"label": "选择显示区域", "callback": self._select_guide_range, "color": ACCENT},
+            ]},
+            {"type": "item", "label": "转换动画", "control": animation},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._guide_pages[3], "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置作业浮窗", entries, width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
+        )
+
+    def _select_guide_range(self):
+        keys = tuple(f"display_range_{side}_percent" for side in ("left", "right", "top", "bottom"))
+        defaults = tuple(DEFAULT_CONFIG[key] for key in keys)
+        bounds = tuple(self._guide_config.get(key, DEFAULT_CONFIG[key]) for key in keys)
+        picker = DisplayRangePicker(bounds, defaults, self.window._scale, self.window)
+
+        def finish(result):
+            if result == picker.DialogCode.Accepted:
+                self._guide_config.update(zip(keys, picker.bounds))
+            picker.deleteLater()
+            self.window.show()
+
+        picker.finished.connect(finish)
+        self.window.hide()
+        picker.showFullScreen()
+        picker.activateWindow()
+
+    def _show_guide_finish(self):
+        entries = [
+            {"type": "text", "text": "**Homework Manager 准备就绪**\n\n刚刚你写入的内容将会被应用"},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "完成", "callback": self._complete_guide, "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "准备开始", entries, width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
+        )
+
+    def _show_guide_school(self):
+        school = SettingsLineEdit(str(self._guide_config.get("school", "")))
+        class_name = SettingsLineEdit(str(self._guide_config.get("class", "")))
+        school.textChanged.connect(lambda value: self._guide_config.update(school=value.strip()))
+        class_name.textChanged.connect(lambda value: self._guide_config.update({"class": value.strip()}))
+        entries = [
+            {"type": "text", "text": "学校和班级可以留空，之后可在设置中修改\n我们建议你现在填写，以免之后某些地方（如邮件格式）无法引用学校和班级"},
+            {"type": "item", "label": "学校", "control": school},
+            {"type": "item", "label": "班级", "control": class_name},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._guide_pages[4], "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "填写学校和班级", entries, width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
+        )
+
+    def _show_guide_vault(self):
+        entries = [
+            {"type": "text", "text": "你可以提前设置密码以免之后受到打扰"},
+            {"type": "title", "label": "凭据库密码", "children": []},
+            {"type": "actions", "buttons": [
+                {"label": "设置凭据库密码", "callback": self._show_vault_setup, "color": ACCENT},
+            ]},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._guide_pages[5], "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置密码", entries, width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
+        )
+
+    def _complete_guide(self):
+        config = self._guide_config
+        self._save_welcome(config, config.get("school", ""), config.get("class", ""),
+                           config.get("auto_start_display", False))
 
     def _save_welcome(self, config, school, class_name, auto_start):
         config = dict(config)
@@ -258,6 +380,10 @@ class StartupPrompt:
         config["class"] = class_name
         config["auto_start_display"] = bool(auto_start)
         try:
+            if self._guide_vault_password is not None:
+                from subscriptionService import manage_vault
+                manage_vault(APPLICATION_DIR, new=self._guide_vault_password)
+                self._guide_vault_password = None
             save_config(CONFIG_FILE, config)
             initialize_custom_params(APPLICATION_DIR)
             assignment_file = data_directory(APPLICATION_DIR) / "assignment.json"
@@ -265,17 +391,12 @@ class StartupPrompt:
                 save_assignment_data(assignment_file, default_assignment_data(config))
             register_app()
             update_display_startup(bool(auto_start))
-        except OSError as error:
+        except (OSError, ValueError, TypeError) as error:
             self.window.show_message_popup("保存或应用注册失败", str(error))
             return
-        if (data_directory(APPLICATION_DIR) / "credentials.json").is_file():
-            self._finish("continue")
-        else:
-            self._show_vault_setup()
+        self._finish("continue")
 
     def _show_vault_setup(self):
-        from subscriptionService import manage_vault
-
         password = SensitiveLineEdit()
         confirmation = SensitiveLineEdit()
 
@@ -283,27 +404,25 @@ class StartupPrompt:
             if password.text() != confirmation.text():
                 self.window.show_message_popup("无法保存", "两次输入的密码不一致")
                 return
-            try:
-                manage_vault(APPLICATION_DIR, new=password.text())
-            except (OSError, ValueError, TypeError) as error:
-                self.window.show_message_popup("设置凭据库密码失败", str(error))
+            if not password.text():
+                self.window.show_message_popup("无法保存", "密码不能为空")
                 return
-            self._finish("continue")
+            self._guide_vault_password = password.text()
+            self.window._popup_layer.go_back()
 
         entries = [
             {"type": "item", "label": "新库密码", "control": password},
             {"type": "item", "label": "确认密码", "control": confirmation},
             {"type": "actions", "footer": True, "buttons": [
-                {"label": "先不设置", "callback": lambda: self._finish("continue")},
-                {"label": "保存", "callback": save, "color": ACCENT},
+                {"label": "取消", "callback": self.window._popup_layer.go_back},
+                {"label": "确定", "callback": save, "color": ACCENT},
             ]},
         ]
-        self.window._popup_layer.replace_current_page(
+        self.window._popup_layer.push_page(
             "设置凭据库密码", entries,
             description=VAULT_SETUP_DESCRIPTION,
-            width=round(700 * self.window._scale),
-            height=round(620 * self.window._scale),
-            animate=True,
+            width=round(720 * self.window._scale),
+            height=round(760 * self.window._scale),
         )
 
     def _finish(self, result):

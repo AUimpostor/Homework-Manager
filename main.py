@@ -37,6 +37,7 @@ from config import (
     default_assignment_data,
     initialize_data_directory,
     load_config,
+    load_stats,
     load_storage,
     load_assignment_data,
     next_backup_path,
@@ -614,15 +615,9 @@ def startup_prompt_needed():
         registered_version is None and not is_app_registered()
     ):
         return True
-    config = load_config(CONFIG_FILE)
-    if all(
-        isinstance(config.get(key), str) and config[key].strip()
-        for key in ("school", "class")
-    ):
+    if load_stats(RESOURCE_DIR)["first_launch_at"]:
         return False
-    return not is_app_registered() or (
-        registered_version == APP_VERSION and registered_install_location_differs()
-    )
+    return True
 
 
 def _startup_prompt_result(result_file):

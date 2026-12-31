@@ -143,7 +143,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                 else BUILTIN_PAGE_ROUTES.get(route, (None, None))
             )
         self._initial_page = initial_page if initial_page in self._page_registry else None
-        QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
         self.setObjectName("dashboard")
         self.setWindowTitle(WINDOW_TITLE)
         self.setWindowFlags(

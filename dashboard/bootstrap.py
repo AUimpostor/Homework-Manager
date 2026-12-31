@@ -305,6 +305,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Homework Manager")
     app.setStyle("windowsvista")
+    # 引导和仪表盘共用自定义下拉动画，避免 Qt 先播放一次原生动画
+    QApplication.setEffectEnabled(Qt.UIEffect.UI_AnimateCombo, False)
     if DARK_MODE:
         palette = app.palette()
         for role, color in (
