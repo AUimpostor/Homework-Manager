@@ -452,6 +452,15 @@ class StartupPrompt:
                 pass
 
 
+def run_error_prompt(title, message):
+    """主程序启动或退出失败时没有仪表盘可承载提示"""
+    app = QApplication.instance() or QApplication([])
+    host = PromptHost()
+    popup = host.show_message_popup(title, message, fullscreen=True)
+    popup.closed.connect(app.quit)
+    return app.exec()
+
+
 def run_startup_prompt(result_file):
     app = QApplication.instance()
     host = PromptHost()

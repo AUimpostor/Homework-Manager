@@ -849,8 +849,8 @@ def main():
         try:
             register_app()
         except OSError as error:
-            from tkinter import messagebox
-            messagebox.showerror("应用注册失败", str(error))
+            from dashboard.startup_prompt import run_error_prompt
+            run_error_prompt("应用注册失败", str(error))
             return
     initialize_data_directory(RESOURCE_DIR)
     from dashboard.components.packages import builtin_registry, builtin_enabled, read_enabled_components
@@ -1162,8 +1162,8 @@ def main():
             for path in (RESOURCE_DIR / "push.log", RESOURCE_DIR / "crash.log", SPLASH_IMAGE_FILE):
                 path.unlink(missing_ok=True)
         except (OSError, ValueError) as error:
-            from tkinter import messagebox
-            messagebox.showerror("移除数据失败", "部分数据可能已移除，请检查后重试\n{}".format(error))
+            from dashboard.startup_prompt import run_error_prompt
+            run_error_prompt("移除数据失败", "部分数据可能已移除，请检查后重试\n{}".format(error))
 
 
 def run_entry_point():

@@ -24,7 +24,7 @@ from datetime import datetime
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout,
-    QLabel, QMessageBox, QPushButton, QScrollArea, QSlider, QTreeWidget,
+    QLabel, QPushButton, QScrollArea, QSlider, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from appInfo import application_dir
@@ -35,6 +35,7 @@ from runtime import (
     close_shutdown_event,
     create_shutdown_event,
     enable_high_dpi,
+    show_windows_notification,
     wait_for_shutdown,
 )
 
@@ -245,7 +246,7 @@ class Assignmentpreview(QWidget):
                 raise ValueError("作业档案必须按科目分组")
             sections = visible_sections(data, now=backup_created_at(path))
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-            QMessageBox.critical(self, "无法读取档案", str(error))
+            show_windows_notification(str(error), "无法读取档案")
             return False
         self.viewing_today = False
         self.sections = sections

@@ -354,9 +354,10 @@ class PopupHost:
     _popup_layer = None
     _popup_backdrop = None
 
-    def show_message_popup(self, title, message):
-        self.show_top_level_popup(
+    def show_message_popup(self, title, message, *, fullscreen=False):
+        return self.show_top_level_popup(
             title,
+            fullscreen=fullscreen,
             entries=_load_dashboard_entries("popup/message.json", {
                 "text": str(message),
                 "close_popup_page": self.close_popup_page,
