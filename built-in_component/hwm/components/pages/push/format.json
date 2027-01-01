@@ -74,16 +74,16 @@
     },
     {
       "type": "title",
-      "label": "QQ 格式",
+      "label": "QQ Bot 格式",
       "note": "可用的变量：%date% 日期、%time% 时间、%s% 学校、%c% 班级、%asg% 作业内容",
       "children": [
         {
           "type": "item",
           "label": "消息（纯文本）",
-          "id": "qmsg_template",
+          "id": "qq_bot_template",
           "control_type": "long_text",
           "value": {
-            "$binding": "qmsg_template"
+            "$binding": "qq_bot_template"
           },
           "full_width": true
         }
@@ -94,9 +94,9 @@
       "buttons": [
         {
           "type": "secondary",
-          "label": "预览 QQ 推送",
+          "label": "预览 QQ Bot 推送",
           "callback": {
-            "$binding": "open_qmsg_preview"
+            "$binding": "open_qq_bot_preview"
           }
         }
       ]

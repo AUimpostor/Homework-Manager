@@ -27,7 +27,7 @@
           "text_source": {
             "$binding": "stats"
           },
-          "text_template": "推送总数：{push_count} 次，邮件 {push_email_count} 封，钉钉 {push_dingtalk_count} 个群，QQ 已提交 {push_qmsg_count} 条"
+          "text_template": "推送总数：{push_count} 次，邮件 {push_email_count} 封，钉钉 {push_dingtalk_count} 个群，QQ Bot 已提交 {push_qq_bot_count} 条"
         }
       ]
     },

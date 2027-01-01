@@ -584,7 +584,7 @@ def _scheduled_push_loop(stop_event):
                 delay = min(delay, 60 - now.second - now.microsecond / 1_000_000)
             if (
                 isinstance(sent, dict)
-                and (sent.get("email") or sent.get("dingtalk") or sent.get("qmsg"))
+                and (sent.get("email") or sent.get("dingtalk") or sent.get("qq_bot"))
             ):
                 try:
                     update_stats(
@@ -592,7 +592,7 @@ def _scheduled_push_loop(stop_event):
                         push_count=1,
                         push_emails=sent.get("email", 0),
                         push_dingtalks=sent.get("dingtalk", 0),
-                        push_qmsgs=sent.get("qmsg", 0),
+                        push_qq_bot_messages=sent.get("qq_bot", 0),
                     )
                 except OSError:
                     pass

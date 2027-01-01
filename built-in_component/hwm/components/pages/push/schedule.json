@@ -44,14 +44,14 @@
         },
         {
           "type": "item",
-          "label": "定时 QQ 推送",
-          "id": "schedule_qmsg_enabled",
+          "label": "定时 QQ Bot 推送",
+          "id": "schedule_qq_bot_enabled",
           "enabled_when": {
             "id": "schedule_enabled"
           },
           "control_type": "switch",
           "value": {
-            "$binding": "schedule_qmsg_enabled"
+            "$binding": "schedule_qq_bot_enabled"
           }
         },
         {

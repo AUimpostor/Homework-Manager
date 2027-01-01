@@ -155,7 +155,7 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
 
     def database(total, counts):
         dashboard.show_top_level_popup("管理凭据库", _load_dashboard_entries("popup/data/vault_manage.json", {
-            "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，QQ 机器人 AppSecret {app_secret} 项，旧 Qmsg Key {api_key} 项".format(**counts),
+            "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，QQ Bot AppSecret {app_secret} 项".format(**counts),
             "close": dashboard.close_popup_page, "delete": confirm_delete,
         }), description=f"凭据库共保存 {total} 项加密凭据")
 
@@ -301,7 +301,7 @@ class DashboardDataPage(DashboardPage):
             "push_count": stats.get("push_count", 0),
             "push_email_count": stats.get("push_email_count", 0),
             "push_dingtalk_count": stats.get("push_dingtalk_count", 0),
-            "push_qmsg_count": stats.get("push_qmsg_count", 0),
+            "push_qq_bot_count": stats.get("push_qq_bot_count", 0),
         }
 
     def _bindings_security(self):

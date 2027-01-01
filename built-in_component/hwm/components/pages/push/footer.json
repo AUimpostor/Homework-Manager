@@ -43,17 +43,17 @@
     },
     {
       "type": "secondary",
-      "id": "qmsg_message",
+      "id": "qq_bot_message",
       "label": "推送消息",
-      "callback": {"$binding": "qmsg_message"},
-      "category": {"$binding": "qmsg_category"}
+      "callback": {"$binding": "qq_bot_message"},
+      "category": {"$binding": "qq_bot_category"}
     },
     {
       "type": "primary",
-      "id": "send_qmsg",
+      "id": "send_qq_bot",
       "label": "推送作业",
-      "callback": {"$binding": "send_qmsg"},
-      "category": {"$binding": "qmsg_category"}
+      "callback": {"$binding": "send_qq_bot"},
+      "category": {"$binding": "qq_bot_category"}
     },
     {
       "type": "secondary",

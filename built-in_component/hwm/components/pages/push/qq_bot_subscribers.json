@@ -1,12 +1,12 @@
 {
-  "category": {"id": "qmsg", "display_name": "QQ", "content": "管理 QQ 接收目标", "glyph": "E8BD", "index": 3},
+  "category": {"id": "qq_bot", "display_name": "QQ Bot", "content": "管理 QQ Bot 接收目标", "glyph": "E8BD", "index": 3},
   "entries": [
     {
       "type": "title",
-      "label": "QQ 接收目标"
+      "label": "QQ Bot 接收目标"
     },
     {"type": "list", "id": "subscribers", "data": {"$binding": "subscribers"},
-      "object_name": "qmsgSubscriberList", "schema": {
+      "object_name": "qqBotSubscriberList", "schema": {
         "selection": "single", "add_entry": true, "add_title": "添加接收目标", "add_icon": "E710",
         "add_callback": {"$binding": "add_subscriber"},
         "icon": {"field": "enabled", "enabled": "E902", "disabled": "EA39"},
@@ -16,7 +16,7 @@
           {"label": "移除", "callback": {"$binding": "remove_subscriber"}, "pass_button": true},
           {"label": {"$binding": "subscriber_toggle_label"}, "callback": {"$binding": "toggle_subscriber"}}
         ]},
-        "empty_text": "暂无 QQ 接收目标", "item": {"title": "name"}
+        "empty_text": "暂无 QQ Bot 接收目标", "item": {"title": "name"}
       }
     },
     {

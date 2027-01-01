@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""Email, DingTalk and QQ bot delivery, subscription persistence and scheduling."""
+"""Email, DingTalk and QQ Bot delivery, subscription persistence and scheduling."""
 
 import base64
 import copy
@@ -48,7 +48,7 @@ SETTINGS_NAME = "subscriptions.json"
 
 DEFAULTS = {
     "source": {"host": "", "port": 465, "security": "SSL", "email": "", "username": "", "password": ""},
-    "subscribers": [], "dingtalk_subscribers": [], "qmsg_subscribers": [],
+    "subscribers": [], "dingtalk_subscribers": [], "qq_bot_subscribers": [],
     "schedule_enabled": False, "schedule_time": "18:00:00",
     "schedule_channels": ["email"],
     "schedule_weekdays": list(range(7)),
@@ -56,7 +56,7 @@ DEFAULTS = {
     "title_template": "%date% Homework",
     "body_template": "<b>%n% %t%，你好。这是今天的作业：</b>\n<hr style='height:1px;border-width:0;color:gray;background-color:gray'><blockquote style='border-left: 3px solid #318CE7; padding-left: 12px; margin-left: 0;'>%asg%</blockquote>\n<div style='text-align: right;'><b>%s% %c%</b></div><hr style='height:2px;border-width:0;color:gray;background-color:gray'><div style='text-align: center;'><small>此邮件由 <a href='https://github.com/AUimpostor/Homework-Manager'>Homework Manager</a> 自动发送，请不要回复。\n%date% %time%</small></div>",
     "dingtalk_template": "**%date% Homework**\n\n%s% %c%\n\n%asg%",
-    "qmsg_template": "%date% 作业\n%asg%\n%s% %c%",
+    "qq_bot_template": "%date% 作业\n%asg%\n%s% %c%",
 }
 
 _schedule_lock = threading.Lock()
@@ -99,8 +99,8 @@ def _fields(settings):
         raise VaultError("推送配置格式错误")
     source = settings.get("source", {})
     groups = settings.get("dingtalk_subscribers", [])
-    qmsg = settings.get("qmsg_subscribers", [])
-    if not isinstance(source, dict) or not isinstance(groups, list) or not isinstance(qmsg, list):
+    qq_bot_subscribers = settings.get("qq_bot_subscribers", [])
+    if not isinstance(source, dict) or not isinstance(groups, list) or not isinstance(qq_bot_subscribers, list):
         raise VaultError("推送配置格式错误")
     yield source, "password"
     for group in groups:
@@ -108,11 +108,9 @@ def _fields(settings):
             raise VaultError("接收群组格式错误")
         yield group, "webhook"
         yield group, "secret"
-    for subscriber in qmsg:
+    for subscriber in qq_bot_subscribers:
         if not isinstance(subscriber, dict):
-            raise VaultError("QQ 接收账户格式错误")
-        if "api_key" in subscriber:
-            yield subscriber, "api_key"
+            raise VaultError("QQ Bot 接收账户格式错误")
         yield subscriber, "app_secret"
 
 
@@ -201,7 +199,7 @@ def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
             vault.save()
         if password is not None:
             # Only non-secret metadata crosses the management UI boundary.
-            counts = {"password": 0, "webhook": 0, "secret": 0, "api_key": 0, "app_secret": 0}
+            counts = {"password": 0, "webhook": 0, "secret": 0, "app_secret": 0}
             for component, purpose, _ in vault.records.values():
                 if component == "hwm_push" and purpose in counts:
                     counts[purpose] += 1
@@ -277,13 +275,13 @@ def load_settings(directory=APP_DIR, *, allow_locked=False):
         result["source"] = dict(DEFAULTS["source"], **loaded.get("source", {}))
         result["subscribers"] = loaded.get("subscribers", [])
         result["dingtalk_subscribers"] = loaded.get("dingtalk_subscribers", [])
-        result["qmsg_subscribers"] = loaded.get("qmsg_subscribers", [])
+        result["qq_bot_subscribers"] = loaded.get("qq_bot_subscribers", [])
         channels = result.get("schedule_channels", ["email"])
         if not isinstance(channels, list):
             channels = ["email"]
         result["schedule_channels"] = [
             channel for channel in channels
-            if channel in ("email", "dingtalk", "qmsg")
+            if channel in ("email", "dingtalk", "qq_bot")
         ]
         result["schedule_weekdays"] = normalize_schedule_weekdays(
             result.get("schedule_weekdays", list(range(7)))
@@ -312,19 +310,19 @@ def save_settings(settings, directory=APP_DIR, *, edited_snapshot=None):
         vault = Vault(directory)
         if edited_snapshot is not None:
             if _values(value) != _values(raw):
-                raise VaultError("请在邮件、钉钉或 QQ 页面修改凭据，配置编辑器只保留原 ID")
+                raise VaultError("请在邮件、钉钉或 QQ Bot 页面修改凭据，配置编辑器只保留原 ID")
             _resolve(value, vault)
         if getattr(settings, "locked", False):
             # Allow schedule, templates and email recipients to change while locked.
             if any(_values(value)) or value["dingtalk_subscribers"] != [
                 dict(group, webhook="", secret="") for group in raw.get("dingtalk_subscribers", [])
-            ] or value.get("qmsg_subscribers", []) != [
-                dict(subscriber, app_secret="", **({"api_key": ""} if "api_key" in subscriber else {})) for subscriber in raw.get("qmsg_subscribers", [])
+            ] or value.get("qq_bot_subscribers", []) != [
+                dict(subscriber, app_secret="") for subscriber in raw.get("qq_bot_subscribers", [])
             ]:
                 raise VaultError("请先在仪表盘的 数据 - 安全 中解锁凭据库")
             value["source"] = dict(value["source"], password=raw.get("source", {}).get("password", ""))
             value["dingtalk_subscribers"] = raw.get("dingtalk_subscribers", [])
-            value["qmsg_subscribers"] = raw.get("qmsg_subscribers", [])
+            value["qq_bot_subscribers"] = raw.get("qq_bot_subscribers", [])
             _save_json(data_directory(directory) / SETTINGS_NAME, value)
             settings.snapshot = copy.deepcopy(value)
             return
@@ -612,7 +610,7 @@ def send_dingtalk_message(subscriber, text):
     )
 
 
-def render_qmsg_content(settings, directory=APP_DIR, now=None):
+def render_qq_bot_content(settings, directory=APP_DIR, now=None):
     now = now or datetime.now()
     sections, app_config = _assignment_snapshot(directory, now)
     replacements = {
@@ -622,7 +620,7 @@ def render_qmsg_content(settings, directory=APP_DIR, now=None):
         "%c%": str(app_config.get("class", "")).strip(),
         "%asg%": _plain_assignments(sections, app_config),
     }
-    text = str(settings.get("qmsg_template", DEFAULTS["qmsg_template"]))
+    text = str(settings.get("qq_bot_template", DEFAULTS["qq_bot_template"]))
     for token, value in replacements.items():
         text = text.replace(token, value)
     return text.strip()
@@ -705,14 +703,14 @@ def qq_gateway(subscriber):
     return token, url
 
 
-def _post_qmsg_message(subscriber, text, *, progress=None, tokens=None):
+def _post_qq_bot_message(subscriber, text, *, progress=None, tokens=None):
     group = subscriber.get("group_openid")
     if not isinstance(group, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", group):
         raise ValueError("请编辑接收目标并重新绑定 QQ 群")
     if not text or len(text) > 1800:
-        raise ValueError("QQ 消息内容不能为空且不能超过 1800 个字符")
+        raise ValueError("QQ Bot 消息内容不能为空且不能超过 1800 个字符")
     if progress:
-        progress("正在提交 QQ 消息…")
+        progress("正在提交 QQ Bot 消息…")
     tokens = {} if tokens is None else tokens
     validate_qq_bot(subscriber)
     key = (subscriber["app_id"], subscriber["app_secret"])
@@ -722,29 +720,29 @@ def _post_qmsg_message(subscriber, text, *, progress=None, tokens=None):
         "msg_type": 0, "content": text,
     }, tokens[key])
     if not result.get("id"):
-        raise ValueError("QQ 未返回消息 ID，请检查群主动消息权限")
+        raise ValueError("QQ Bot 未返回消息 ID，请检查群主动消息权限")
 
 
-def send_qmsg(settings, directory=APP_DIR, recipients=None, *, now=None, progress=None):
-    targets = recipients if recipients is not None else settings.get("qmsg_subscribers", [])
+def send_qq_bot(settings, directory=APP_DIR, recipients=None, *, now=None, progress=None):
+    targets = recipients if recipients is not None else settings.get("qq_bot_subscribers", [])
     targets = enabled_subscribers(targets)
     if not targets:
-        raise ValueError("没有已启用的 QQ 接收账户")
-    text = render_qmsg_content(settings, directory, now=now)
+        raise ValueError("没有已启用的 QQ Bot 接收账户")
+    text = render_qq_bot_content(settings, directory, now=now)
     sent = 0
     errors = []
     tokens = {}
     for subscriber in targets:
         try:
-            _post_qmsg_message(subscriber, text, tokens=tokens, progress=progress)
+            _post_qq_bot_message(subscriber, text, tokens=tokens, progress=progress)
             sent += 1
         except ValueError as error:
-            errors.append("{}：{}".format(subscriber.get("name", "QQ 接收账户"), error))
+            errors.append("{}：{}".format(subscriber.get("name", "QQ Bot 接收账户"), error))
     return {"sent": sent, "errors": errors}
 
 
-def send_qmsg_message(subscriber, text, directory=APP_DIR, *, progress=None):
-    _post_qmsg_message(subscriber, str(text).strip(), progress=progress)
+def send_qq_bot_message(subscriber, text, directory=APP_DIR, *, progress=None):
+    _post_qq_bot_message(subscriber, str(text).strip(), progress=progress)
 
 
 @contextmanager
@@ -822,11 +820,11 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
         ):
             return 0
         channels = settings.get("schedule_channels", ["email"])
-        results = {"email": 0, "dingtalk": 0, "qmsg": 0}
+        results = {"email": 0, "dingtalk": 0, "qq_bot": 0}
         errors = []
         email_subscribers = enabled_subscribers(settings.get("subscribers", []))
         dingtalk_subscribers = enabled_subscribers(settings.get("dingtalk_subscribers", []))
-        qmsg_subscribers = enabled_subscribers(settings.get("qmsg_subscribers", []))
+        qq_bot_subscribers = enabled_subscribers(settings.get("qq_bot_subscribers", []))
         if "email" in channels and email_subscribers:
             try:
                 results["email"] = send_push(
@@ -844,29 +842,29 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
                     errors.append("dingtalk")
             except ValueError:
                 errors.append("dingtalk")
-        if "qmsg" in channels and qmsg_subscribers:
+        if "qq_bot" in channels and qq_bot_subscribers:
             try:
-                qmsg_result = send_qmsg(settings, directory, recipients=qmsg_subscribers, now=now)
-                results["qmsg"] = qmsg_result["sent"]
-                if qmsg_result["errors"]:
-                    errors.append("qmsg")
+                qq_bot_result = send_qq_bot(settings, directory, recipients=qq_bot_subscribers, now=now)
+                results["qq_bot"] = qq_bot_result["sent"]
+                if qq_bot_result["errors"]:
+                    errors.append("qq_bot")
             except ValueError:
-                errors.append("qmsg")
+                errors.append("qq_bot")
         if errors:
             with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
                 for error in errors:
                     log.write("{} scheduled push failed: {}\n".format(
                         now.isoformat(timespec="seconds"), error
                     ))
-        if settings.get("schedule_notification_enabled", True) and (any(results.values()) or "qmsg" in errors):
-            _show_scheduled_push_notification(directory, results, now, qq_failed="qmsg" in errors)
+        if settings.get("schedule_notification_enabled", True) and (any(results.values()) or "qq_bot" in errors):
+            _show_scheduled_push_notification(directory, results, now, qq_failed="qq_bot" in errors)
         if not any(results.values()):
             return 0
         with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
             log.write(
-                "{} scheduled push sent to {} email addresses, {} dingtalk groups and {} qmsg recipients\n".format(
+                "{} scheduled push sent to {} email addresses, {} dingtalk groups and {} QQ Bot recipients\n".format(
                     now.isoformat(timespec="seconds"),
-                    results["email"], results["dingtalk"], results["qmsg"],
+                    results["email"], results["dingtalk"], results["qq_bot"],
                 )
             )
         return results
@@ -881,9 +879,9 @@ def _show_scheduled_push_notification(directory, results, sent_at, *, qq_failed=
 
         notification = Notification(
             app_id=APP_ID,
-            title="QQ 群推送有失败，请检查绑定和主动消息权限" if qq_failed else "推送完成",
-            msg="邮件 {} 封，钉钉 {} 个群，QQ 已提交 {} 条".format(
-                results["email"], results["dingtalk"], results.get("qmsg", 0)
+            title="QQ Bot 群推送有失败，请检查绑定和主动消息权限" if qq_failed else "推送完成",
+            msg="邮件 {} 封，钉钉 {} 个群，QQ Bot 已提交 {} 条".format(
+                results["email"], results["dingtalk"], results.get("qq_bot", 0)
             ),
             duration="long",
         )
