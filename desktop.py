@@ -22,6 +22,7 @@ from ctypes import wintypes as wt
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -29,6 +30,7 @@ import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -64,7 +66,7 @@ from dashboard.search import matches_query
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
-from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import DashboardColorButton, SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
 from dashboard.widgets.layouts import _ActionFlowHost
 from dashboard.widgets.scrolling import (
     enable_touch_scrolling,
@@ -103,6 +105,26 @@ TITLE = f"{APP_NAME} 桌面"
 ASSIGNMENTS = CONFIG_FILE.with_name("assignment.json")
 WORKSPACE = custom_directory(APPLICATION_DIR) / "desktop_workspace"
 _WORKSPACE_LOCK = threading.Lock()
+
+
+def _is_workspace_tile(path):
+    if isinstance(path, str) and is_application(path):
+        return False
+    try:
+        root = os.path.normcase(os.path.abspath(WORKSPACE))
+        target = os.path.normcase(os.path.abspath(path))
+        return target != root and os.path.commonpath((root, target)) == root
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _is_file_tile_path(path):
+    if not isinstance(path, str) or is_application(path):
+        return False
+    target = Path(path)
+    return target.is_absolute() and bool(target.name) and ".." not in target.parts
+
+
 INFO_TILE = "\0desktop_info"
 ALIGN = Qt.AlignmentFlag
 INFO_ALIGNMENT = {"left": ALIGN.AlignLeft, "center": ALIGN.AlignHCenter, "right": ALIGN.AlignRight}
@@ -262,25 +284,83 @@ def _open_with_tile(target, paths, name):
         show_windows_notification(f"无法用 {name} 打开所选项目：{error}", "桌面")
 
 
-def _transfer_size_check(paths):
+@dataclass(eq=False)
+class _FileOperation:
+    action: str
+    paths: tuple
+    destination: Path | None = None
+    placement: tuple | None = None
+    slot: tuple | None = None
+    original_path: str | None = None
+    permanent: bool = False
+    sync: bool = True
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+
+def _transfer_size_check(paths, cancelled=None):
     size = count = 0
-    pending = [path for path in paths if path.is_dir()]
+    pending = list(paths)
     try:
-        pending = [path.resolve(strict=True) for path in pending]
         while pending:
+            if cancelled and cancelled.is_set():
+                return False, False
             path = pending.pop()
-            stat = path.lstat()
-            if path.is_dir() and not path.is_symlink():
+            info = path.lstat()
+            # 不跟随符号链接和 Windows 目录联接，避免统计到目录树以外
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                continue
+            if stat.S_ISDIR(info.st_mode):
                 with os.scandir(path) as entries:
-                    pending.extend(Path(entry.path) for entry in entries)
-            else:
-                count += 1
-                size += stat.st_size
-            if size >= 400 * 1024 * 1024 or count >= 10:
-                return True, False
+                    for entry in entries:
+                        if cancelled and cancelled.is_set():
+                            return False, False
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        else:
+                            count += 1
+                            size += entry.stat(follow_symlinks=False).st_size
+                            if size >= 400 * 1024 * 1024 or count >= 10:
+                                return True, False
         return False, False
-    except OSError:
+    except (OSError, ValueError):
         return True, True
+
+
+def _execute_file_operation(owner, job):
+    paths, folder = job.paths, job.destination
+    if job.action == "快捷方式":
+        return paths if _create_folder_shortcuts(paths, folder) else []
+    if job.slot is None:
+        if job.placement is not None:
+            with _WORKSPACE_LOCK:
+                return _transfer_to_folder(owner, paths, folder, job.action == "移动", workspace=True)
+        return _transfer_to_folder(owner, paths, folder, job.action == "移动")
+
+    source = paths[0]
+    if not os.path.lexists(source):
+        raise FileNotFoundError(source)
+    if job.action == "删除":
+        sources = ct.create_unicode_buffer(str(source) + "\0")
+        flags = 0x0010 if job.permanent else 0x0050
+        request = _ShellFileOperation(owner, 3, ct.cast(sources, wt.LPCWSTR), None, flags)
+        result = ct.windll.shell32.SHFileOperationW(ct.byref(request))
+        if result:
+            raise OSError(f"Windows 文件操作错误 0x{result:X}")
+        if request.aborted:
+            return []
+        if os.path.lexists(source):
+            raise OSError("无法确认文件已删除")
+        return paths
+
+    folder = folder.resolve(strict=True)
+    target = folder / source.name
+    if os.path.lexists(target):
+        raise FileExistsError(target)
+    if not _transfer_to_folder(owner, paths, folder, True):
+        return []
+    if os.path.lexists(source) or not os.path.lexists(target):
+        raise OSError("无法确认文件已移动到目标文件夹")
+    return [target]
 
 
 def _create_folder_shortcuts(paths, destination):
@@ -934,17 +1014,25 @@ class _TileEditButtons(QWidget):
         box.setSize(box.size() * _TileEffect.ZOOM)
         box.moveCenter(center)
         bounds = self.parentWidget().rect().adjusted(radius, radius, -radius, -radius)
-        x = min(box.right(), bounds.right())
+        workspace = tile.path and _is_workspace_tile(tile.path)
+        right = min(box.right(), bounds.right())
+        top = max(bounds.top(), box.top())
+        if workspace:
+            left = max(bounds.left(), box.left())
+            right = max(right, left + 2 * radius + 1)
+            box.setRight(max(box.right(), right))
         self.setGeometry(box.adjusted(-radius, -radius, radius, radius))
 
-        def button(y):
+        def button(x, y):
             rect = QRect(0, 0, radius * 2, radius * 2)
             rect.moveCenter(self.mapFromParent(QPoint(x, y)))
             return rect
 
-        self.buttons["remove_add" if tile.slot[1] == -1 else "remove"] = button(
-            max(bounds.top(), box.top()))
-        self.buttons["more"] = button(min(bounds.bottom(), box.bottom()))
+        self.remove_icon = "\uE74D" if workspace else "\uE77A"
+        self.buttons["remove_add" if tile.slot[1] == -1 else "remove"] = button(right, top)
+        if workspace:
+            self.buttons["move"] = button(left, top)
+        self.buttons["more"] = button(right, min(bounds.bottom(), box.bottom()))
 
     def button_at(self, global_point):
         point = self.mapFromGlobal(global_point)
@@ -965,7 +1053,7 @@ class _TileEditButtons(QWidget):
         painter.setBrush(QColor("white"))
         for name, rect in self.buttons.items():
             painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
-            icon = {"remove": "\uE77A", "remove_add": "\uE74D"}.get(name, "\uE712")
+            icon = {"remove": self.remove_icon, "remove_add": "\uE74D", "move": "\uE8DE"}.get(name, "\uE712")
             paint_icon(painter, rect, icon, QColor("#25252a"), 18)
         painter.end()
 
@@ -1756,6 +1844,8 @@ class Desktop(PopupHost, QWidget):
         self._dragging_tile = None
         self._drag_ghost = None
         self._drop_highlight = None
+        self._pending_transfer = self._running_transfer = None
+        self._transfer_popup = None
         self._touch_ghost = None
         self._touch_edit = None
         self._touch_button = None
@@ -2360,8 +2450,18 @@ class Desktop(PopupHost, QWidget):
                 edit, button = self._touch_edit, self._touch_button
                 self._stop_touch()
                 if edit and edit.button_at(point.toPoint()) == button:
-                    if button == "remove":
-                        self._unpin_tile(tile.slot)
+                    if button == "move":
+                        path = str(tile.path)
+                        if _is_workspace_tile(path) and self._file_tile_at(tile.slot, path) is not None:
+                            self._finish_touch_edit()
+                            self._request_file_tile("移动", tile.slot, path)
+                    elif button == "remove":
+                        item = self.board["groups"][tile.slot[0]]["tiles"][tile.slot[1]]
+                        if _is_workspace_tile(item["path"]):
+                            self._finish_touch_edit()
+                            self._request_file_tile("删除", tile.slot, item["path"])
+                        else:
+                            self._unpin_tile(tile.slot)
                     elif button == "remove_add":
                         self._remove_add_tile(tile.slot[0])
                     else:
@@ -2543,6 +2643,7 @@ class Desktop(PopupHost, QWidget):
             self.toggle_menu()
         if apps == self.apps and (not apps or self.board):
             return
+        self._cancel_transfer(self._pending_transfer)
         self._stop_touch()
         self._finish_touch_edit()
         self._scroller.stop()
@@ -2643,6 +2744,11 @@ class Desktop(PopupHost, QWidget):
             save_board(TILES_FILE, board)
         except OSError as error:
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
+            return
+        if not self.apps:
+            # 后台文件操作可能在切回作业页后完成，下次显示应用页时重建磁贴
+            self.board = board
+            self._app_layout = None
             return
         self._finish_touch_edit()
         before_styles = self._tile_styles() if not moves else {}
@@ -3253,6 +3359,17 @@ class Desktop(PopupHost, QWidget):
         board["groups"][group]["tiles"].pop(index)
         self.commit(board, removed=slot)
 
+    def _file_tile_at(self, slot, path):
+        try:
+            item = self.board["groups"][slot[0]]["tiles"][slot[1]]
+        except (IndexError, KeyError, TypeError):
+            return None
+        return item if item.get("path") == path and _is_file_tile_path(path) else None
+
+    def _request_file_tile(self, action, slot, path):
+        if self._file_tile_at(slot, path) is not None:
+            self._request_transfer(_FileOperation(action, (Path(path),), slot=slot, original_path=path))
+
     def _remove_add_tile(self, group):
         board = deepcopy(self.board)
         board["groups"][group]["add_tile"] = False
@@ -3285,7 +3402,10 @@ class Desktop(PopupHost, QWidget):
             if index != -1:
                 actions[_menu_icon(menu.addAction("打开"), "\uE8E5")] = ("open", None)
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
-                if touch_tile is None:
+                if _is_workspace_tile(item["path"]):
+                    actions[_menu_icon(menu.addAction("删除"), "\uE74D")] = ("delete_file", None)
+                    actions[_menu_icon(menu.addAction("移动"), "\uE8DE")] = ("move_file", None)
+                elif touch_tile is None:
                     actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
                 more = AnimatedActionMenu.for_dashboard(menu)
                 more.setTitle("更多")
@@ -3294,6 +3414,9 @@ class Desktop(PopupHost, QWidget):
                 actions[_menu_icon(more.addAction("属性"), "\uE946")] = ("properties", None)
                 if not is_application(item["path"]):
                     actions[_menu_icon(more.addAction("重命名"), "\uE8AC")] = ("rename_file", None)
+                    if _is_file_tile_path(item["path"]) and not _is_workspace_tile(item["path"]):
+                        actions[_menu_icon(more.addAction("删除"), "\uE74D")] = ("delete_file", None)
+                        actions[_menu_icon(more.addAction("移动"), "\uE8DE")] = ("move_file", None)
                 try:
                     path = Path(item["path"])
                     if not is_application(item["path"]) and path.is_file() and path.suffix.lower() not in {".lnk", ".url", ".exe"}:
@@ -3332,13 +3455,6 @@ class Desktop(PopupHost, QWidget):
                     if current == value:
                         _menu_icon(action, "\uE73E")
                     actions[action] = ("icon_size", value)
-            if index != -1 and len(groups) > 1:
-                move = AnimatedActionMenu.for_dashboard(menu)
-                move.setTitle("移动到分组")
-                menu.addMenu(move)
-                for i, other in enumerate(groups):
-                    if i != group:
-                        actions[move.addAction(other["name"].replace("&", "&&"))] = ("move", i)
             if index == -1 and touch_tile is None:
                 actions[_menu_icon(menu.addAction("移除“添加”"), "\uE74D")] = ("remove_add", None)
         if index is None and group is not None:
@@ -3448,8 +3564,6 @@ class Desktop(PopupHost, QWidget):
             return self.choose_folder(group, position=tile_position)
         if command == "add_application":
             return self.choose_application(group, position=tile_position)
-        if command == "move":
-            return self.move_tile((group, index), (value, None))
         if command == "rename_group":
             return self.rename_group(group)
         if command == "size":
@@ -3478,6 +3592,10 @@ class Desktop(PopupHost, QWidget):
             item["icon_size"] = value
         elif command == "remove":
             return self._unpin_tile((group, index))
+        elif command == "delete_file":
+            return self._request_file_tile("删除", (group, index), item["path"])
+        elif command == "move_file":
+            return self._request_file_tile("移动", (group, index), item["path"])
         elif command == "remove_add":
             return self._remove_add_tile(group)
         elif command == "restore_add":
@@ -3515,7 +3633,8 @@ class Desktop(PopupHost, QWidget):
             self._drag_ghost.effect.animate((_TileEffect.ZOOM, 1., 0.), 150)
 
     def _accept_drag(self, event):
-        if not self.apps or not self.board:
+        if self._pending_transfer or self._running_transfer or not self.apps or not self.board:
+            event.ignore()
             return
         source = event.source()
         if isinstance(source, Tile) and source.desktop is self and source.slot is not None:
@@ -3639,16 +3758,12 @@ class Desktop(PopupHost, QWidget):
         selected = menu.exec_at(point)
         menu.deleteLater()
         if selected in (copy, move):
-            move_selected = selected == move
-            def check():
-                check_result = _transfer_size_check(paths)
-                if isValid(self):
-                    self.transfer_checked.emit((paths, destination, move_selected, placement, check_result))
-            threading.Thread(target=check, daemon=True).start()
+            action = "移动" if selected == move else "复制"
+            self._request_transfer(_FileOperation(action, tuple(paths), destination, placement))
         elif selected == shortcut and placement is not None:
             self._pin_drop(paths, placement)
         elif selected == shortcut:
-            self._start_transfer(paths, destination, None)
+            self._request_transfer(_FileOperation("快捷方式", tuple(paths), destination))
         else:
             self._clear_drop_highlight()
 
@@ -3660,21 +3775,109 @@ class Desktop(PopupHost, QWidget):
             group, position = 0, None
         self.pin(group, paths, position)
 
-    def _start_transfer(self, paths, destination, move, placement=None):
+    def _request_transfer(self, job):
+        if self.closing:
+            return
+        if self._running_transfer or self._pending_transfer:
+            show_windows_notification("请等待当前文件操作完成", "桌面")
+            return
+        self._pending_transfer = job
+        if job.action == "快捷方式":
+            self._start_transfer(job)
+            return
+
+        def check():
+            result = _transfer_size_check(job.paths, job.cancelled)
+            if not job.cancelled.is_set():
+                try:
+                    self.transfer_checked.emit((job, result))
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=check, daemon=True).start()
+        QTimer.singleShot(350, self, lambda: self._show_transfer_progress(job))
+
+    def _cancel_transfer(self, job):
+        if job is None or self._pending_transfer is not job:
+            return
+        job.cancelled.set()
+        self._pending_transfer = None
+        popup, self._transfer_popup = self._transfer_popup, None
+        if popup is not None and popup is self._popup_layer and isValid(popup):
+            popup.close_popup()
+        if job.slot is None:
+            self._clear_drop_highlight()
+
+    def _transfer_current(self, job):
+        if self._pending_transfer is not job:
+            return False
+        popup = self._transfer_popup
+        if (self.closing or self._popup_layer is not popup
+                or (popup is not None and (not isValid(popup) or popup._closing_popup or not popup.isVisible()))
+                or (job.slot is not None and self._file_tile_at(job.slot, job.original_path) is None)):
+            self._cancel_transfer(job)
+            return False
+        return True
+
+    def _show_transfer_page(self, job, title, entries, submit=None, *, confirmation=False):
+        nested = confirmation and job.slot is not None
+
+        def cancel():
+            if not self._transfer_current(job) or popup.stack.currentWidget() is not page:
+                return
+            if nested:
+                popup.go_back()
+            else:
+                self._cancel_transfer(job)
+
+        def accept():
+            if self._transfer_current(job) and popup.stack.currentWidget() is page:
+                submit()
+
+        buttons = [{"label": "取消", "callback": cancel}]
+        if submit:
+            if confirmation:
+                buttons[0]["color"] = self.accent
+                buttons.insert(0, {"label": "继续", "callback": accept})
+            else:
+                buttons.append({"label": job.action, "color": self.accent, "callback": accept})
+        entries.append({"type": "actions", "footer": True, "buttons": buttons})
+        popup = self._transfer_popup
+        if nested:
+            popup.push_page(title, entries=entries)
+        elif popup is not None:
+            popup.replace_current_page(title, entries)
+        else:
+            popup = self.show_top_level_popup(title, entries=entries, fullscreen=True, width=560, height=420)
+            self._transfer_popup = popup
+            popup.closed.connect(lambda: self._cancel_transfer(job))
+        page = popup.stack.currentWidget()
+
+    def _show_transfer_progress(self, job):
+        if self._transfer_popup is None and self._transfer_current(job):
+            self._show_transfer_page(job, "正在检查", [{"type": "text", "text": "正在检查文件夹大小和文件数量"}])
+
+    def _start_transfer(self, job):
+        if not self._transfer_current(job):
+            return
+        self._pending_transfer = None
+        self._running_transfer = job
+        popup, self._transfer_popup = self._transfer_popup, None
+        if popup is not None:
+            popup.close_popup()
         owner = int(self.winId())
 
         def run():
-            if move is None:
-                result = paths if _create_folder_shortcuts(paths, destination) else []
-            elif placement is not None:
-                with _WORKSPACE_LOCK:
-                    result = _transfer_to_folder(owner, paths, destination, move, workspace=True)
-            else:
-                result = _transfer_to_folder(owner, paths, destination, move)
+            transferred, error = [], None
             try:
-                self.transfer_done.emit((destination, result, placement))
-            except RuntimeError:
-                pass
+                transferred = _execute_file_operation(owner, job)
+            except (OSError, ValueError, RuntimeError, ct.ArgumentError) as exc:
+                error = str(exc)
+            finally:
+                try:
+                    self.transfer_done.emit((job, transferred, error))
+                except RuntimeError:
+                    pass
 
         threading.Thread(target=run).start()
 
@@ -3708,17 +3911,33 @@ class Desktop(PopupHost, QWidget):
         tile.animate_tile((_TileEffect.ZOOM, 1., 1.), finish=settle)
 
     def _finish_transfer(self, result):
-        destination, transferred, placement = result
+        job, transferred, error = result
+        if self._running_transfer is not job:
+            return
+        self._running_transfer = None
         if self.closing:
             return
-        if placement is not None:
-            if transferred:
-                self._pin_drop(transferred, placement)
+        if error:
+            show_windows_notification(f"无法{job.action} {job.paths[0]}：{error}", "桌面")
+        if job.slot is not None:
+            if not transferred or self._file_tile_at(job.slot, job.original_path) is None:
+                return
+            if job.action == "删除" or not job.sync:
+                self._unpin_tile(job.slot)
+            else:
+                group, index = job.slot
+                board = deepcopy(self.board)
+                board["groups"][group]["tiles"][index]["path"] = str(transferred[0])
+                self.commit(board)
             return
-        if self._drop_highlight == destination:
+        if job.placement is not None:
+            if transferred:
+                self._pin_drop(transferred, job.placement)
+            return
+        if self._drop_highlight == job.destination:
             self._clear_drop_highlight()
         if transferred:
-            tile = self._folder_tile(destination)
+            tile = self._folder_tile(job.destination)
             if tile is not None:
                 self._pulse_tile(tile)
 
@@ -3735,41 +3954,60 @@ class Desktop(PopupHost, QWidget):
             _open_with_tile(target, paths, tile_name)
 
     def _finish_transfer_check(self, result):
-        if self.closing:
+        job, (warn, incomplete) = result
+        if not self._transfer_current(job):
             return
-        paths, destination, move, placement, (confirm, incomplete) = result
-        def start():
-            self._start_transfer(paths, destination, move, placement)
-        if not confirm:
-            start()
-            return
-        operation = "移动" if move else "复制"
-        detail = ("无法完整检查所选文件夹的体积和文件数量" if incomplete else
-                  "所选文件夹达到 400 MiB 或包含至少 10 个文件")
-        names = "、".join(f"“{path.name or str(path)}”" for path in paths if path.is_dir())
-        accepted = []
-        def accept():
-            accepted.append(True)
-            self.close_popup_page()
-            start()
-        popup = self.show_top_level_popup(
-            f"确认{operation}", fullscreen=True, width=560, height=320, entries=[
-                {"type": "text", "text": (
-                    f"{detail}，这可能是误操作\n\n"
-                    f"整个 {names} 下的**所有内容**将会被{operation}到“{destination}”！\n\n"
-                    "你确定吗？"
-                )},
-                {"type": "actions", "footer": True, "buttons": [
-                    {"label": "继续", "callback": accept},
-                    {"label": "取消", "color": self.accent, "callback": self.close_popup_page},
-                ]},
-            ])
-        if popup is not None:
-            def dismissed():
-                if not accepted and isValid(self):
-                    self._clear_drop_highlight()
+        sources = "\n".join(path.name or path.drive for path in job.paths)
 
-            popup.closed.connect(dismissed)
+        def proceed():
+            if not warn:
+                self._start_transfer(job)
+                return
+            detail = ("无法完整检查所选文件夹的体积和文件数量" if incomplete else
+                      "所选文件夹达到 400 MiB 或包含至少 10 个文件")
+            if job.action == "删除":
+                consequence = "将彻底删除以下项目及其全部内容，不经过回收站" if job.permanent else "将删除以下项目及其全部内容"
+            else:
+                target = "桌面工作区" if job.placement is not None else job.destination.name or job.destination.drive
+                consequence = f"将以下项目及其全部内容{job.action}到“{target}”"
+            self._show_transfer_page(job, f"确认{job.action}", [
+                {"type": "text", "text": f"**{detail}**\n\n{consequence}\n{sources}\n\n确定继续吗？"},
+            ], lambda: self._start_transfer(job), confirmation=True)
+
+        if job.slot is None:
+            proceed()
+            return
+
+        if job.action == "删除":
+            message = f"确定删除“{sources}”并移除磁贴吗？"
+        else:
+            message = f"移动“{sources}”"
+        entries = [{"type": "text", "text": message}]
+        if job.action == "删除":
+            permanent = SettingsSwitch(show_state_text=False)
+            entries.append({"type": "item", "label": "彻底删除而不要移动到回收站", "control": permanent})
+        else:
+            destination = SettingsBrowseEdit(title="选择移动目标文件夹", directory=True)
+            sync = SettingsSwitch(show_state_text=False)
+            sync.setChecked(True)
+            entries.extend([
+                {"type": "item", "label": "目标文件夹", "control": destination},
+                {"type": "item", "label": "同时同步此磁贴的指向", "control": sync},
+            ])
+
+        def submit():
+            if job.action == "删除":
+                job.permanent = permanent.isChecked()
+            else:
+                folder = destination.text().strip()
+                if not folder:
+                    show_windows_notification("请选择目标文件夹", "桌面")
+                    return
+                job.destination = Path(folder)
+                job.sync = sync.isChecked()
+            proceed()
+
+        self._show_transfer_page(job, job.action, entries, submit)
 
     def dragMoveEvent(self, event):
         self._scroll_drag_edge(event.position().y())
@@ -3801,7 +4039,8 @@ class Desktop(PopupHost, QWidget):
         event.accept()
 
     def dropEvent(self, event):
-        if not self.apps or not self.board:
+        if self._pending_transfer or self._running_transfer or not self.apps or not self.board:
+            event.ignore()
             self._clear_drop_highlight()
             return
         point = event.position().toPoint()
@@ -3852,6 +4091,9 @@ class Desktop(PopupHost, QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
+            if self._pending_transfer is not None:
+                self._cancel_transfer(self._pending_transfer)
+                return
             if self._touch_ghost is not None:
                 self._stop_touch()
                 return
@@ -3906,6 +4148,7 @@ class Desktop(PopupHost, QWidget):
             self.sidebar.show()
 
     def hideEvent(self, event):
+        self._cancel_transfer(self._pending_transfer)
         self._stop_touch()
         self._finish_touch_edit()
         self._clear_drop_highlight()
@@ -3923,6 +4166,7 @@ class Desktop(PopupHost, QWidget):
 
     def stop(self):
         self.closing = True
+        self._cancel_transfer(self._pending_transfer)
         self.stop_window_rules()
         if self.desktop_layer:
             self.desktop_layer.stop()
