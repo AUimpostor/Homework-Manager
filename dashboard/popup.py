@@ -245,6 +245,9 @@ class _MenuSelectionFade(QWidget):
         self._animation.finished.connect(self._finish)
         _SELECTION_FADES.add(self)
         self.show()
+
+    def start_fade(self):
+        """首帧已经同步提交后再开始计时，避免动画提前流逝"""
         self._animation.start()
 
     @Property(float)
@@ -259,7 +262,7 @@ class _MenuSelectionFade(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setOpacity(self._opacity)
-        painter.drawPixmap(self.rect(), self._pixmap)
+        painter.drawPixmap(0, 0, self._pixmap)
         painter.end()
 
     def _finish(self):
@@ -288,6 +291,7 @@ class AnimatedActionMenu(MarkdownMenu):
         self._popup_animation = PopupExpansion(self)
         self._anchor_y = None
         self._pending_selection = None
+        self._pending_pixmap = None
         self.aboutToHide.connect(self._fade_selected_action)
 
     def mouseReleaseEvent(self, event):
@@ -295,6 +299,7 @@ class AnimatedActionMenu(MarkdownMenu):
         super().mouseReleaseEvent(event)
         if self.isVisible():
             self._pending_selection = None
+            self._pending_pixmap = None
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -302,6 +307,7 @@ class AnimatedActionMenu(MarkdownMenu):
         super().keyPressEvent(event)
         if self.isVisible():
             self._pending_selection = None
+            self._pending_pixmap = None
 
     def _record_selection(self, action):
         valid = (
@@ -311,17 +317,31 @@ class AnimatedActionMenu(MarkdownMenu):
             and not action.isSeparator()
             and action.menu() is None
         )
-        self._pending_selection = action if valid else None
+        if not valid:
+            self._pending_selection = None
+            self._pending_pixmap = None
+            return
+        rect = self.actionGeometry(action)
+        self._pending_selection = action
+        self._pending_pixmap = self.grab(rect) if not rect.isEmpty() else None
 
     def _fade_selected_action(self):
         action = self._pending_selection
+        pixmap = self._pending_pixmap
         self._pending_selection = None
+        self._pending_pixmap = None
         if action is None:
             return
         rect = self.actionGeometry(action)
         if rect.isEmpty():
             return
-        _MenuSelectionFade(self.grab(rect), rect, self.mapToGlobal(rect.topLeft()))
+        if pixmap is None or pixmap.isNull():
+            pixmap = self.grab(rect)
+        fade = _MenuSelectionFade(pixmap, rect, self.mapToGlobal(rect.topLeft()))
+        fade.raise_()
+        # 菜单仍可见时同步提交覆盖层首帧，随后菜单隐藏不会出现空白帧
+        fade.repaint()
+        fade.start_fade()
 
     def paintEvent(self, event):
         super().paintEvent(event)
