@@ -15,8 +15,6 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import random
-
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
@@ -28,7 +26,7 @@ from PySide6.QtCore import (
     Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -352,30 +350,11 @@ class SidebarSelectionBar(QWidget):
 
 
 class AnimatedSidebar(QWidget):
-    _acrylic_noise_tile = None
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        if AnimatedSidebar._acrylic_noise_tile is None:
-            tile = QPixmap(128, 128)
-            tile.fill(QColor(0, 0, 0, 0))
-            painter = QPainter(tile)
-            noise = random.Random(0xAC71C)
-            for _ in range(1200):
-                x = noise.randrange(tile.width())
-                y = noise.randrange(tile.height())
-                color = (
-                    QColor(255, 255, 255, 24)
-                    if noise.randrange(3)
-                    else QColor(45, 70, 88, 16)
-                )
-                painter.setPen(color)
-                painter.drawPoint(x, y)
-            painter.end()
-            AnimatedSidebar._acrylic_noise_tile = tile
 
     def set_sidebar_width(self, width):
         """固定宽度并立即刷新父布局，避免调整窗口时内容区滞后于侧边栏"""
@@ -442,10 +421,6 @@ class AnimatedSidebar(QWidget):
             blended_color((216, 231, 240, 76), (216, 231, 240, 208)),
         )
         painter.fillRect(rect, gradient)
-        if fallback_progress < 1.0:
-            painter.setOpacity(0.4)
-            painter.drawTiledPixmap(rect, AnimatedSidebar._acrylic_noise_tile)
-            painter.setOpacity(1.0)
 
         # 静态顶部柔光增强材质层次，不引入模糊或逐帧效果
         ui_scale = getattr(self.window(), "_scale", 1.0)
