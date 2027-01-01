@@ -38,12 +38,11 @@ from dashboard.page_layout import build_page_content, build_standard_dashboard_f
 from dashboard.releases import (
     PROJECT_URL,
 )
-from dashboard.resources import LICENSE_BUNDLE_DIR
+from dashboard.resources import CONFIG_FILE, LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
 from dashboard.components.packages import ITEM_GROUPS, builtin_enabled
 from config import load_config
-from dashboard.resources import CONFIG_FILE
 from runtime import request_main_action
 from dashboard.widgets.lists import DashboardSchemaList
 

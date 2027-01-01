@@ -277,7 +277,7 @@ def _render_svg_icon(path, pixels):
     if not path.is_file():
         return None
     try:
-        from PySide6.QtCore import QByteArray, QRectF, Qt
+        from PySide6.QtCore import QByteArray, QRectF
         from PySide6.QtGui import QPainter
         from PySide6.QtSvg import QSvgRenderer
 

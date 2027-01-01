@@ -32,9 +32,8 @@ import time
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal, QLockFile
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal, QLockFile, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import QUrl
 
 
 _OUTPUT_LIMIT = 64 * 1024

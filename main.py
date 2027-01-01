@@ -82,7 +82,6 @@ from appIdentity import (
     register_uninstall_entry,
     remove_app_registration,
     registered_app_version,
-    registered_install_location_differs,
 )
 from appInfo import APP_NAME, APP_VERSION, application_dir
 from app_icon import application_icon_path

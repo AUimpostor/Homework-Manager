@@ -2023,7 +2023,6 @@ class Desktop(PopupHost, QWidget):
             self.open_dashboard()
             return
         try:
-            from runtime import request_main_action
             request_file = CONFIG_FILE.with_name("dashboard_page_request.json")
             temporary = request_file.with_suffix(".tmp")
             temporary.write_text(
