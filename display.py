@@ -26,7 +26,7 @@ from collections import OrderedDict
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontInfo, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
 from assignment_schedule import schedule_snapshot, visible_assignment_sections
@@ -564,8 +564,10 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
             config.get("title_theme", DEFAULT_CONFIG["title_theme"]) != "none"
         )
         title_padding = max(2, round(header_metrics.height() / 4))
-        header_height = header_metrics.height() + title_padding * 2
-        header_block = header_height + 4
+        header_em = max(1, QFontInfo(header_font).pixelSize())
+        title_vertical_padding = max(1, round(header_em / 4))
+        header_height = header_em + title_vertical_padding * 2
+        header_block = header_height + title_vertical_padding
         guide_width = (
             self.permill_x(
                 config.get("title_guide_line_width_permill", 10)
@@ -624,9 +626,15 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
                     painter.drawRect(guide_rect)
 
             painter.setFont(header_font)
-            baseline = y + header_height / 2 + (
-                header_metrics.ascent() - header_metrics.descent()
-            ) / 2
+            glyph_bounds = header_metrics.tightBoundingRect(subject_name)
+            if glyph_bounds.isEmpty():
+                baseline = y + header_height / 2 + (
+                    header_metrics.ascent() - header_metrics.descent()
+                ) / 2
+            else:
+                baseline = y + header_height / 2 - (
+                    glyph_bounds.top() + glyph_bounds.bottom()
+                ) / 2
             text_x = (
                 main_x + title_padding
                 if title_is_left
