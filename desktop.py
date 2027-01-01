@@ -57,7 +57,6 @@ from config import (
 )
 from dashboard.archives import _read_json_archive
 from dashboard.builtin_pages import fallback_route_label, registered_page_card_details
-from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 from dashboard.page_layout import populate_dashboard_action_menu
 from dashboard.popup import AnimatedActionMenu, PopupHost
 from dashboard.search import matches_query
@@ -66,7 +65,11 @@ from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
 from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
 from dashboard.widgets.layouts import _ActionFlowHost
-from dashboard.widgets.scrolling import enable_touch_scrolling
+from dashboard.widgets.scrolling import (
+    enable_touch_scrolling,
+    kinetic_scroll_tail,
+    refresh_touch_scrolling,
+)
 from dashboard.window_effects import InputGuard
 from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
@@ -2077,6 +2080,7 @@ class Desktop(PopupHost, QWidget):
             if reload_config:
                 previous = self.config
                 self.config = _load_desktop_config(previous)
+                refresh_touch_scrolling(self.config)
                 if any(previous.get(k) != self.config.get(k)
                        for k in ("desktop_hide_windows", "desktop_window_rules")):
                     self.apply_window_rules()
@@ -2409,12 +2413,17 @@ class Desktop(PopupHost, QWidget):
         if kind == QEvent.Type.TouchEnd:
             self._flush_touch_position()
             velocity = self._touch_velocity if now - self._touch_time < 50 else 0.
-            # 速度单位为逻辑像素/毫秒，轻划不滑行，快划也只保留短尾程
-            if abs(velocity) > .35:
-                travel = max(-42., min(42., velocity * 18))
-                target = max(bar.minimum(), min(bar.maximum(), bar.value() + travel))
+            # 速度单位为逻辑像素/毫秒，尾程与仪表盘共用同一套惯性参数
+            tail = kinetic_scroll_tail(
+                velocity, self._scroll_pixels_per_meter(), self.config
+            )
+            if tail is not None:
+                travel, duration = tail
+                if velocity < 0:
+                    travel = -travel
+                target = max(bar.minimum(), min(bar.maximum(), bar.value() + round(travel)))
                 if target != bar.value():
-                    self._scroller.scrollTo(QPointF(0, target), 160)
+                    self._scroller.scrollTo(QPointF(0, target), round(duration))
             self._stop_touch(keep_cache=self._scroller.state() == QScroller.State.Scrolling)
         return True
 
@@ -2477,6 +2486,12 @@ class Desktop(PopupHost, QWidget):
                     self.sidebar.mapFromGlobal(event.globalPosition().toPoint()))):
             self.toggle_menu()
         return super().eventFilter(watched, event)
+
+    def _scroll_pixels_per_meter(self):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return 0.
+        return screen.physicalDotsPerInch() / 0.0254
 
     def _track_page_swipe(self, delta, position=None):
         """在滚动边界累计同方向越界输入，超过物理距离阈值后切换页面"""
@@ -4209,8 +4224,6 @@ def _load_desktop_config(startup=None):
 def main():
     enable_high_dpi()
     config = _load_desktop_config()
-    if not builtin_enabled(config, "hwm_desktop"):
-        return
     if not acquire_single_instance("desktop"):
         activate_window(TITLE)
         return

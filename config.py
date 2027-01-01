@@ -288,7 +288,6 @@ DEFAULT_CONFIG = {
     "assignment_overview": True,
     "assignment_subjects": {},
     "assignment_subjects_empty": False,
-    "builtin_components": {},
     "title_font_size": 24,
     "assignment_font_size": 22,
     "assignment_dictionary_buttons": [],
@@ -359,10 +358,44 @@ DEFAULT_CONFIG = {
     "window_alpha": 90,
     "section_spacing_permill": 24,
     "display_animation": "fade-out",
+    "touch_scroll_inertia_enabled": True,
+    "touch_scroll_deceleration_percent": 40,
+    "touch_scroll_minimum_velocity_cm_s": 5,
+    "touch_scroll_maximum_velocity_cm_s": 35,
     "desktop_sidebar_items": [
         copy.deepcopy(item) for item in DEFAULT_DESKTOP_SIDEBAR_ITEMS
     ],
 }
+TOUCH_SCROLL_LIMITS = {
+    "touch_scroll_deceleration_percent": (10, 200),
+    "touch_scroll_minimum_velocity_cm_s": (1, 50),
+    "touch_scroll_maximum_velocity_cm_s": (5, 100),
+}
+
+
+def touch_scroll_parameters(config):
+    """Return enabled flag and QScroller metrics in meter and second units."""
+    values = {}
+    for key, (minimum, maximum) in TOUCH_SCROLL_LIMITS.items():
+        try:
+            value = int(config.get(key, DEFAULT_CONFIG[key]))
+        except (TypeError, ValueError):
+            value = DEFAULT_CONFIG[key]
+        values[key] = max(minimum, min(maximum, value))
+    if values["touch_scroll_minimum_velocity_cm_s"] > values["touch_scroll_maximum_velocity_cm_s"]:
+        values["touch_scroll_minimum_velocity_cm_s"] = values["touch_scroll_maximum_velocity_cm_s"]
+    enabled = config.get(
+        "touch_scroll_inertia_enabled",
+        DEFAULT_CONFIG["touch_scroll_inertia_enabled"],
+    )
+    if not isinstance(enabled, bool):
+        enabled = DEFAULT_CONFIG["touch_scroll_inertia_enabled"]
+    return (
+        enabled,
+        values["touch_scroll_deceleration_percent"] / 100.0,
+        values["touch_scroll_minimum_velocity_cm_s"] / 100.0,
+        values["touch_scroll_maximum_velocity_cm_s"] / 100.0,
+    )
 TRAY_MENU_ACTIONS = (
     ("dashboard", "仪表盘"),
     ("assignment_edit", "编辑作业"),
@@ -771,6 +804,15 @@ def load_config(config_file):
     config["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
         config.get("desktop_sidebar_items")
     )
+    for key, (minimum, maximum) in TOUCH_SCROLL_LIMITS.items():
+        try:
+            config[key] = max(minimum, min(maximum, int(config[key])))
+        except (KeyError, TypeError, ValueError):
+            config[key] = DEFAULT_CONFIG[key]
+    if not isinstance(config.get("touch_scroll_inertia_enabled"), bool):
+        config["touch_scroll_inertia_enabled"] = DEFAULT_CONFIG["touch_scroll_inertia_enabled"]
+    if config["touch_scroll_minimum_velocity_cm_s"] > config["touch_scroll_maximum_velocity_cm_s"]:
+        config["touch_scroll_minimum_velocity_cm_s"] = config["touch_scroll_maximum_velocity_cm_s"]
     return config
 
 

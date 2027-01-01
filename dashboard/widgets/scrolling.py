@@ -15,10 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import weakref
+
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QScrollArea, QScroller, QScrollerProperties
-from config import DESKTOP_RESTART_KEYS
+from config import DESKTOP_RESTART_KEYS, load_config, touch_scroll_parameters
+from dashboard.resources import CONFIG_FILE
 from dashboard.theme import DARK_MODE, theme_color
 
 
@@ -31,6 +34,70 @@ def parent_scroll_area(widget):
     return None
 
 
+_ACTIVE_SCROLLERS = weakref.WeakSet()
+
+
+def _touch_scroll_config(config=None):
+    return load_config(CONFIG_FILE) if config is None else config
+
+
+def apply_touch_scroll_properties(scroller, config=None):
+    """按配置写入 QScroller 惯性参数，返回惯性是否启用"""
+    enabled, deceleration, minimum, maximum = touch_scroll_parameters(
+        _touch_scroll_config(config)
+    )
+    properties = scroller.scrollerProperties()
+    metric = QScrollerProperties.ScrollMetric
+    properties.setScrollMetric(metric.DecelerationFactor, deceleration)
+    if enabled:
+        properties.setScrollMetric(metric.MinimumVelocity, minimum)
+        properties.setScrollMetric(metric.MaximumVelocity, maximum)
+    else:
+        # 起滑速度高于最高速度，松手后不产生惯性滑行，拖动本身不受影响
+        properties.setScrollMetric(metric.MinimumVelocity, maximum + 1.0)
+        properties.setScrollMetric(metric.MaximumVelocity, maximum)
+    # 连续划动按新的松手速度重新起滑，不再叠乘加速
+    properties.setScrollMetric(metric.AcceleratingFlickSpeedupFactor, 1.0)
+    properties.setScrollMetric(metric.AcceleratingFlickMaximumTime, 0.0)
+    scroller.setScrollerProperties(properties)
+    return enabled
+
+
+def refresh_touch_scrolling(config=None):
+    """按最新配置刷新已启用的触摸滚动区域"""
+    config = _touch_scroll_config(config)
+    enabled, *_metrics = touch_scroll_parameters(config)
+    for scroller in list(_ACTIVE_SCROLLERS):
+        try:
+            apply_touch_scroll_properties(scroller, config)
+            if not enabled:
+                scroller.stop()
+        except RuntimeError:
+            _ACTIVE_SCROLLERS.discard(scroller)
+
+
+def kinetic_scroll_tail(velocity, pixels_per_meter, config=None):
+    """按惯性参数计算松手后的滑行距离与时长
+
+    velocity 为逻辑像素每毫秒，pixels_per_meter 为屏幕每米逻辑像素数
+    返回滑行距离的绝对值与时长（毫秒），未启用或低于起滑阈值时返回 None
+    """
+    if pixels_per_meter <= 0:
+        return None
+    enabled, deceleration, minimum, maximum = touch_scroll_parameters(
+        _touch_scroll_config(config)
+    )
+    if not enabled:
+        return None
+    speed = abs(velocity) * 1000.0 / pixels_per_meter
+    if speed < minimum:
+        return None
+    speed = min(speed, maximum)
+    duration = speed / deceleration
+    distance = 0.5 * speed * duration * pixels_per_meter
+    return distance, duration * 1000.0
+
+
 def enable_touch_scrolling(scroll_area, *, grab_gesture=True):
     """启用 QScrollArea 的触屏拖动及惯性滚动"""
     viewport = scroll_area.viewport()
@@ -40,15 +107,8 @@ def enable_touch_scrolling(scroll_area, *, grab_gesture=True):
             QScroller.ScrollerGestureType.TouchGesture,
         )
     scroller = QScroller.scroller(viewport)
-    properties = scroller.scrollerProperties()
-    metric = QScrollerProperties.ScrollMetric
-    # 只限制松手后的滑行，连续划动不再叠加速度
-    properties.setScrollMetric(metric.DecelerationFactor, 0.72)
-    properties.setScrollMetric(metric.MinimumVelocity, 0.08)
-    properties.setScrollMetric(metric.MaximumVelocity, 0.12)
-    properties.setScrollMetric(metric.AcceleratingFlickSpeedupFactor, 1.0)
-    properties.setScrollMetric(metric.AcceleratingFlickMaximumTime, 0.0)
-    scroller.setScrollerProperties(properties)
+    _ACTIVE_SCROLLERS.add(scroller)
+    apply_touch_scroll_properties(scroller)
     for scrollbar in (
         scroll_area.verticalScrollBar(),
         scroll_area.horizontalScrollBar(),
