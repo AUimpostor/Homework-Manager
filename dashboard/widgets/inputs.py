@@ -62,7 +62,7 @@ from inline_markdown import draw_inline_text, inline_html
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
-from dashboard.window_effects import PressScaleController
+from dashboard.window_effects import InputGuard, PressScaleController
 from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border, make_icon
 
 
@@ -1145,7 +1145,8 @@ class SettingsSwitch(QCheckBox):
             self, b"thumbProgress", self
         )
         self._thumb_animation.setDuration(180)
-        self.toggled.connect(self._animate_thumb)
+        self._thumb_target = self.isChecked()
+        self._thumb_pending = False
         self.apply_scale(1.0)
 
     def apply_scale(self, scale):
@@ -1189,7 +1190,17 @@ class SettingsSwitch(QCheckBox):
         self._thumb_progress = value
         self.update()
 
-    def _animate_thumb(self, checked):
+    def _animate_thumb(self):
+        self._thumb_pending = False
+        checked = self.isChecked()
+        if checked == self._thumb_target or not self.isVisible() or self.visibleRegion().isEmpty():
+            return
+        transition = InputGuard.pending_transition(self)
+        if transition is not None:
+            self._thumb_pending = True
+            transition.connect(self._animate_thumb, Qt.ConnectionType.SingleShotConnection)
+            return
+        self._thumb_target = checked
         # 开启时小球由慢到快平移，关闭时按相反曲线回退
         self._thumb_animation.stop()
         self._thumb_animation.setEasingCurve(
@@ -1199,18 +1210,18 @@ class SettingsSwitch(QCheckBox):
         self._thumb_animation.setEndValue(1.0 if checked else 0.0)
         self._thumb_animation.start()
 
-    def sync_checked_visual(self):
-        """Synchronize the visual state after signals were temporarily blocked."""
-        self._thumb_animation.stop()
-        self.thumbProgress = 1.0 if self.isChecked() else 0.0
-
     def hitButton(self, pos):
         return self.rect().contains(pos)
 
     def paintEvent(self, _event):
+        checked = self.isChecked()
+        # 快照也会触发绘制，等本轮布局和转场启动后再判断真实可见性
+        # 从实际状态读取目标，阻断业务信号时也能正常播放
+        if checked != self._thumb_target and not self._thumb_pending:
+            self._thumb_pending = True
+            QTimer.singleShot(0, self, self._animate_thumb)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        checked = self.isChecked()
         disabled = not self.isEnabled()
         track_rect = QRectF(
             0,

@@ -319,6 +319,8 @@ class PageRevealOverlay(QWidget):
 class InputGuard(QWidget):
     """在指定时段屏蔽仪表盘及其子控件的输入"""
 
+    released = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
@@ -335,8 +337,23 @@ class InputGuard(QWidget):
 
     def release(self, reason):
         self._locks.discard(reason)
-        if not self._locks:
+        if not self._locks and not self.isHidden():
             self.hide()
+            self.released.emit()
+
+    @staticmethod
+    def pending_transition(widget):
+        """返回当前遮挡控件的转场结束信号，输入解锁可能早于快照撤下"""
+        owner = widget.parentWidget()
+        while owner is not None:
+            overlay = getattr(owner, "_reveal_overlay", None)
+            if isinstance(overlay, PageRevealOverlay) and overlay.animation.state() == QVariantAnimation.State.Running:
+                return overlay.animation.finished
+            guard = getattr(owner, "_input_guard", None)
+            if isinstance(guard, InputGuard) and guard._locks:
+                return guard.released
+            owner = owner.parentWidget()
+        return None
 
     def eventFilter(self, watched, event):
         if self._locks:
