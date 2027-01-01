@@ -227,7 +227,7 @@ DESKTOP_INFO_SIZE_LABELS = {"small": "小号", "medium": "中号", "large": "大
 DESKTOP_INFO_ALIGNMENTS = ("left", "center", "right")
 DESKTOP_INFO_ALIGNMENT_LABELS = {"left": "左侧", "center": "中间", "right": "右侧"}
 DESKTOP_INFO_FIELDS = {
-    "date": ("作业修改日期", "%value% 作业"),
+    "date": ("作业修改日期", "%value%的作业"),
     "modified": ("作业修改时间", "修改于 %value%"),
     "clock": ("当前时间", "%value%"),
     "custom": ("自定义信息", "%value%"),
@@ -235,7 +235,7 @@ DESKTOP_INFO_FIELDS = {
 
 
 DESKTOP_INFO_VALUE_FORMATS = {
-    "date": "%YY%-%MM%-%DD%",
+    "date": "%MM% 月 %DD% 日",
     "modified": "%hh%:%mm%:%ss%",
     "clock": "%hh%:%mm%:%ss%",
 }
