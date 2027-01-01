@@ -15,12 +15,14 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
+import math
 from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QFont, QIcon, QIconEngine, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPixmap,
+    QColor, QFont, QIcon, QIconEngine, QImage, QImageReader, QPainter, QPainterPath,
+    QPalette, QPixmap, QRadialGradient,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QLabel
@@ -310,6 +312,31 @@ def _paint_pixel_border(
             color,
         )
     return thickness
+
+
+def paint_radial_reveal(painter, rect, origin, color, progress, feather=None):
+    """以 origin 为圆心向外铺开带羽化边缘的颜色，progress 为 0 到 1"""
+    progress = min(1.0, max(0.0, progress))
+    width = float(rect.width())
+    height = float(rect.height())
+    if progress <= 0.0 or width <= 0.0 or height <= 0.0:
+        return
+    center = QPointF(origin.x() - rect.left(), origin.y() - rect.top())
+    reach = max(
+        math.hypot(x - center.x(), y - center.y())
+        for x in (0.0, width) for y in (0.0, height)
+    ) * progress
+    if feather is None:
+        feather = max(2.0, height * 0.3)
+    outer = reach + feather
+    fill = QColor(color)
+    fade = QColor(fill)
+    fade.setAlpha(0)
+    gradient = QRadialGradient(center, outer)
+    gradient.setColorAt(0.0, fill)
+    gradient.setColorAt(reach / outer, fill)
+    gradient.setColorAt(1.0, fade)
+    painter.fillRect(rect, gradient)
 
 
 def _interpolate_color(start, end, progress):

@@ -717,11 +717,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                 border-radius: 0px;
                 color: #1c1b20;
             }}
-            QPushButton#settingsBackCaption:hover,
-            QPushButton#settingsBackCaption:pressed {{
-                background: #315E7D;
-                color: #ffffff;
-            }}
             QPushButton#captionButton {{
                 background: transparent;
                 border: none;

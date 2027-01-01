@@ -23,6 +23,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QPoint,
+    QPointF,
     QPropertyAnimation,
     QRectF,
     QTimer,
@@ -33,6 +34,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -49,11 +51,11 @@ from dashboard.page_layout import (
     standard_dashboard_menu_style, standard_dashboard_footer_style,
 )
 from dashboard.widgets.inputs import LongTextEdit, PopupExpansion
+from dashboard.widgets.painting import paint_radial_reveal
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
 )
-from dashboard.window_chrome import CaptionButton
 
 
 class PopupPageTransition(QWidget):
@@ -94,17 +96,28 @@ class PopupPageTransition(QWidget):
         painter.end()
 
 
-class PopupBackButton(CaptionButton):
-    """绘制可循环平移的返回箭头"""
+class PopupBackButton(QPushButton):
+    """绘制可循环平移的返回箭头和由原点展开的强调色"""
+
+    ACCENT_HOVER_DURATION = 100
+    ACCENT_CLICK_DURATION = 50
 
     def __init__(self, object_name, parent=None):
-        super().__init__("", object_name, parent)
+        super().__init__("", parent)
+        self.setObjectName(object_name)
         self._arrow_offset = 0.0
         self._arrow_font = QFont("Segoe MDL2 Assets")
         self._arrow_left_padding = 18
+        self._accent_progress = 0.0
+        self._accent_origin = None
+        self._click_origin = None
+        self._hovered = False
+        self._closing = False
+        self._accent_animation = QPropertyAnimation(self, b"accentProgress", self)
+        self._accent_animation.setEasingCurve(QEasingCurve.Type.Linear)
 
     def apply_scale(self, scale, height):
-        super().apply_scale(scale, height)
+        self.setFixedHeight(height)
         self._arrow_font.setPixelSize(max(8, round(10 * scale)))
         self._arrow_left_padding = round(18 * scale)
 
@@ -117,12 +130,56 @@ class PopupBackButton(CaptionButton):
         self._arrow_offset = value
         self.update()
 
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setFont(self._arrow_font)
-        color = QColor(("#17272a" if DARK_MODE else "#ffffff") if self.underMouse() or
-                       self.property("popupClosing") else theme_color("#242328"))
+    @Property(float)
+    def accentProgress(self):
+        return self._accent_progress
+
+    @accentProgress.setter
+    def accentProgress(self, value):
+        self._accent_progress = value
+        self.update()
+
+    def set_closing(self):
+        self._closing = True
+        self._sync_accent(self.ACCENT_CLICK_DURATION)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._click_origin = None
+        self._sync_accent(self.ACCENT_HOVER_DURATION)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._sync_accent(self.ACCENT_HOVER_DURATION)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_origin = event.position()
+        super().mousePressEvent(event)
+
+    def _sync_accent(self, duration):
+        target = 1.0 if self._hovered or self._closing else 0.0
+        self._accent_animation.stop()
+        if target > 0.0 and self._accent_progress <= 0.0:
+            self._accent_origin = self._click_origin
+            self._click_origin = None
+        elif target <= 0.0 and self._accent_progress <= 0.0:
+            self._accent_origin = None
+        remaining = abs(target - self._accent_progress)
+        if remaining <= 0.0:
+            return
+        self._accent_animation.setDuration(max(1, round(duration * remaining)))
+        self._accent_animation.setStartValue(self._accent_progress)
+        self._accent_animation.setEndValue(target)
+        self._accent_animation.start()
+
+    def _draw_arrow(self, painter, color, opacity):
+        if opacity <= 0.0:
+            return
+        painter.save()
+        painter.setOpacity(opacity)
         painter.setPen(color)
         center_x = self._arrow_left_padding + QFontMetrics(
             self._arrow_font
@@ -135,6 +192,24 @@ class PopupBackButton(CaptionButton):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 "\uE72B",
             )
+        painter.restore()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), QColor(theme_color("#ffffff")))
+        progress = min(1.0, max(0.0, self._accent_progress))
+        if progress > 0.0:
+            origin = self._accent_origin
+            if origin is None:
+                origin = QPointF(0.0, float(self.height()) / 2.0)
+            paint_radial_reveal(painter, self.rect(), origin, QColor(ACCENT), progress)
+        painter.setFont(self._arrow_font)
+        idle = QColor(theme_color("#242328"))
+        active = QColor("#17272a" if DARK_MODE else "#ffffff")
+        self._draw_arrow(painter, idle, 1.0 - progress)
+        self._draw_arrow(painter, active, progress)
         painter.end()
 
 
@@ -547,20 +622,12 @@ class DashboardPopupLayer(QWidget):
                 background: #ffffff;
             }}
             QPushButton#dashboardPopupBack {{
-                background: #ffffff;
+                background: transparent;
                 color: #242328;
                 border: none;
                 text-align: left;
                 padding-left: {round(18 * scale)}px;
                 min-height: {round(46 * scale)}px;
-            }}
-            QPushButton#dashboardPopupBack:hover {{
-                background: #315E7D;
-                color: #ffffff;
-            }}
-            QPushButton#dashboardPopupBack[popupClosing="true"] {{
-                background: #315E7D;
-                color: #ffffff;
             }}
             QStackedWidget#dashboardPopupStack {{
                 background: #ffffff;
@@ -1027,10 +1094,7 @@ class DashboardPopupLayer(QWidget):
         self._back_arrow_animation.stop()
         self._reset_back_arrow()
         self.dashboard._input_guard.acquire("popup_close")
-        self.back_button.setProperty("popupClosing", True)
-        self.back_button.style().unpolish(self.back_button)
-        self.back_button.style().polish(self.back_button)
-        self.back_button.update()
+        self.back_button.set_closing()
         self._shade_animation.stop()
         self._shade_animation.setDuration(self._close_animation.duration())
         self._shade_animation.setStartValue(self.shadeOpacity)

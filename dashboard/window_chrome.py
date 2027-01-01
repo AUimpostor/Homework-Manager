@@ -17,7 +17,9 @@
 
 import ctypes
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, Qt, QTimer
+from PySide6.QtCore import (
+    Property, QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, Qt, QTimer,
+)
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QRegion
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
 
@@ -28,15 +30,29 @@ from dashboard.constants import (
     CAPTION_HEIGHT,
     RESIZE_HIT_WIDTH,
 )
-from dashboard.widgets.painting import _paint_pixel_border
-from dashboard.window_effects import CloseSnapshot, ResizeSnapshot
+from dashboard.theme import DARK_MODE, theme_color
+from dashboard.widgets.painting import _paint_pixel_border, paint_radial_reveal
+from dashboard.window_effects import CloseSnapshot, ResizeSnapshot, minimize_slide
 
 
 class CaptionButton(QPushButton):
+    """标题栏按钮，返回按钮悬停与按下时从中心晕染底色"""
+
+    HOVER_DURATION = 100
+    PRESS_DURATION = 50
+
     def __init__(self, glyph, object_name, parent=None):
         super().__init__(glyph, parent)
         self.setObjectName(object_name)
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._ripple = object_name not in ("captionButton", "captionClose")
+        self._hovered = False
+        self._reveal_progress = 0.0
+        if self._ripple:
+            self._reveal_animation = QPropertyAnimation(self, b"revealProgress", self)
+            self._reveal_animation.setEasingCurve(QEasingCurve.Type.Linear)
+            self.pressed.connect(lambda: self._sync_state(self.PRESS_DURATION))
+            self.released.connect(lambda: self._sync_state(self.PRESS_DURATION))
 
     def apply_scale(self, scale, height):
         self.setFixedSize(max(1, round(CAPTION_BUTTON_WIDTH * scale)), height)
@@ -46,6 +62,72 @@ class CaptionButton(QPushButton):
 
     def set_glyph(self, glyph):
         self.setText(glyph)
+        self.update()
+
+    @Property(float)
+    def revealProgress(self):
+        return self._reveal_progress
+
+    @revealProgress.setter
+    def revealProgress(self, value):
+        self._reveal_progress = value
+        self.update()
+
+    def enterEvent(self, event):
+        if self._ripple:
+            self._hovered = True
+            self._sync_state(self.HOVER_DURATION)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if self._ripple:
+            self._hovered = False
+            self._sync_state(self.HOVER_DURATION)
+        super().leaveEvent(event)
+
+    @staticmethod
+    def _run_animation(animation, current, target, duration):
+        animation.stop()
+        remaining = abs(target - current)
+        if remaining <= 0.0:
+            return
+        animation.setDuration(max(1, round(duration * remaining)))
+        animation.setStartValue(current)
+        animation.setEndValue(target)
+        animation.start()
+
+    def _sync_state(self, duration):
+        active = self._hovered or self.isDown()
+        self._run_animation(
+            self._reveal_animation, self._reveal_progress,
+            1.0 if active else 0.0, duration,
+        )
+
+    def paintEvent(self, event):
+        if not self._ripple:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        progress = min(1.0, max(0.0, self._reveal_progress))
+        paint_radial_reveal(
+            painter, self.rect(),
+            QPointF(self.width() / 2.0, self.height() / 2.0),
+            QColor(theme_color("#315e7d")), progress,
+        )
+        painter.setFont(self.font())
+        glyph = self.text()
+        idle_text = QColor(theme_color("#1c1b20"))
+        active_text = QColor("#ffffff" if not DARK_MODE else "#17272a")
+        if progress < 1.0:
+            painter.setOpacity(1.0 - progress)
+            painter.setPen(idle_text)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, glyph)
+        if progress > 0.0:
+            painter.setOpacity(progress)
+            painter.setPen(active_text)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, glyph)
+        painter.end()
 
 
 class TitleBar(QWidget):
@@ -169,7 +251,7 @@ class TitleBar(QWidget):
         window._begin_acrylic_fallback()
         snapshot = CloseSnapshot(
             window.grab(), window.geometry(),
-            slide_distance=max(1, round(80 * window._scale)),
+            slide=minimize_slide(window),
         )
         self._snapshot = snapshot
         snapshot.presented.connect(lambda: window.setWindowOpacity(0.0))
@@ -185,7 +267,7 @@ class TitleBar(QWidget):
         window._begin_acrylic_fallback()
         snapshot = CloseSnapshot(
             window.grab(), window.geometry(),
-            slide_distance=max(1, round(80 * window._scale)),
+            slide=minimize_slide(window),
             restoring=True,
         )
         self._snapshot = snapshot

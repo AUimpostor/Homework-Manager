@@ -412,16 +412,61 @@ class ResizeSnapshot(QWidget):
         painter.end()
 
 
+def minimize_slide(window):
+    """按任务栏所在边缘计算最小化快照的位移向量，距离随窗口尺寸变化"""
+    screen = window.screen() or QApplication.primaryScreen()
+    if screen is None:
+        return QPointF(0.0, 80.0)
+    geometry = window.geometry()
+    direction = None
+    # 先看窗口所在屏幕，再看主屏，覆盖副屏没有任务栏的情况
+    for candidate in (screen, QApplication.primaryScreen()):
+        if candidate is None:
+            continue
+        available = candidate.availableGeometry()
+        full = candidate.geometry()
+        if available.bottom() < full.bottom():
+            direction = QPointF(0.0, 1.0)
+        elif available.top() > full.top():
+            direction = QPointF(0.0, -1.0)
+        elif available.left() > full.left():
+            direction = QPointF(-1.0, 0.0)
+        elif available.right() < full.right():
+            direction = QPointF(1.0, 0.0)
+        if direction is not None:
+            break
+    if direction is None:
+        # 任务栏自动隐藏时朝最近的屏幕边缘
+        full = screen.geometry()
+        center = geometry.center()
+        edges = (
+            (center.y() - full.top(), QPointF(0.0, -1.0)),
+            (full.bottom() - center.y(), QPointF(0.0, 1.0)),
+            (center.x() - full.left(), QPointF(-1.0, 0.0)),
+            (full.right() - center.x(), QPointF(1.0, 0.0)),
+        )
+        direction = min(edges, key=lambda item: item[0])[1]
+    extent = geometry.height() if direction.y() else geometry.width()
+    distance = max(72, round(extent * 0.16))
+    return direction * distance
+
+
 class CloseSnapshot(QWidget):
-    SLIDE_DURATION = 130
+    SLIDE_DURATION = 150
     SCALE_DURATION = 180
     SCALE_RATIO = 0.96
+    SLIDE_SCALE_RATIO = 0.93
+    SLIDE_FADE_START = 0.18
+    SLIDE_FADE_IN_END = 0.55
     FADE_DURATION = 180
     PRESENT_DELAY = 16
+    SLIDE_EASE = QEasingCurve(QEasingCurve.Type.OutCubic)
+    FADE_EASE_IN = QEasingCurve(QEasingCurve.Type.Linear)
+    FADE_EASE_OUT = QEasingCurve(QEasingCurve.Type.OutQuad)
     finished = Signal()
     presented = Signal()
 
-    def __init__(self, pixmap, geometry, *, slide_distance=0, restoring=False):
+    def __init__(self, pixmap, geometry, *, slide=QPointF(0.0, 0.0), restoring=False):
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -435,39 +480,63 @@ class CloseSnapshot(QWidget):
         self._pixmap = pixmap
         self._progress = 0.0
         self._opacity = 1.0
-        self.setGeometry(geometry)
+        self._slide = QPointF(slide)
+        self._sliding = not self._slide.isNull()
+        self._restoring = bool(restoring and self._sliding)
+        self._offset = QPointF(0.0, 0.0)
+        self._base = QRectF()
+        self._scale = None
+        self._fade = None
 
-        self._scale = QPropertyAnimation(
-            self, b"pos" if slide_distance else b"scaleProgress", self
-        )
-        self._scale.setDuration(self.SLIDE_DURATION if slide_distance else self.SCALE_DURATION)
-        self._scale.setStartValue(geometry.topLeft() if slide_distance else 0.0)
-        self._scale.setEndValue(
-            geometry.topLeft() + QPoint(0, slide_distance) if slide_distance else 1.0
-        )
-        self._scale.setEasingCurve(QEasingCurve.Type.OutCubic)
+        if self._sliding:
+            # 固定画布覆盖起点和终点，位移只靠重绘，不逐帧移动顶层窗口
+            bounds = geometry.united(geometry.translated(self._slide.toPoint()))
+            self.setGeometry(bounds)
+            self._base = QRectF(geometry.translated(-bounds.topLeft()))
+            if self._restoring:
+                self._progress = 1.0
+                self._opacity = 0.0
+                self._offset = QPointF(self._slide)
+            self._animation = QVariantAnimation(self)
+            self._animation.setDuration(self.SLIDE_DURATION)
+            self._animation.setStartValue(0.0)
+            self._animation.setEndValue(1.0)
+            self._animation.valueChanged.connect(self._on_slide_progress)
+            self._animation.finished.connect(self._finish)
+        else:
+            self.setGeometry(geometry)
+            self._scale = QPropertyAnimation(self, b"scaleProgress", self)
+            self._scale.setDuration(self.SCALE_DURATION)
+            self._scale.setStartValue(0.0)
+            self._scale.setEndValue(1.0)
+            self._scale.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._fade = QPropertyAnimation(self, b"fadeOpacity", self)
+            self._fade.setDuration(self.FADE_DURATION)
+            self._fade.setStartValue(1.0)
+            self._fade.setEndValue(0.0)
+            self._fade.setEasingCurve(QEasingCurve.Type.InQuad)
+            self._animation = QParallelAnimationGroup(self)
+            self._animation.addAnimation(self._scale)
+            self._animation.addAnimation(self._fade)
+            self._animation.finished.connect(self._finish)
 
-        self._fade = QPropertyAnimation(
-            self, b"windowOpacity" if slide_distance else b"fadeOpacity", self
-        )
-        self._fade.setDuration(self.SLIDE_DURATION if slide_distance else self.FADE_DURATION)
-        self._fade.setStartValue(1.0)
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(
-            QEasingCurve.Type.OutQuad if slide_distance else QEasingCurve.Type.InQuad
-        )
-
-        if restoring and slide_distance:
-            self._scale.setStartValue(geometry.topLeft() + QPoint(0, slide_distance))
-            self._scale.setEndValue(geometry.topLeft())
-            self._fade.setStartValue(0.0)
-            self._fade.setEndValue(1.0)
-            self.setWindowOpacity(0.0)
-
-        self._animation = QParallelAnimationGroup(self)
-        self._animation.addAnimation(self._scale)
-        self._animation.addAnimation(self._fade)
-        self._animation.finished.connect(self._finish)
+    def _on_slide_progress(self, progress):
+        eased = self.SLIDE_EASE.valueForProgress(progress)
+        if self._restoring:
+            self._offset = self._slide * (1.0 - eased)
+            self._progress = 1.0 - eased
+            self._opacity = self.FADE_EASE_OUT.valueForProgress(
+                min(1.0, progress / self.SLIDE_FADE_IN_END)
+            )
+        else:
+            self._offset = self._slide * eased
+            self._progress = eased
+            if progress <= self.SLIDE_FADE_START:
+                self._opacity = 1.0
+            else:
+                fade = (progress - self.SLIDE_FADE_START) / (1.0 - self.SLIDE_FADE_START)
+                self._opacity = 1.0 - self.FADE_EASE_IN.valueForProgress(fade)
+        self.update()
 
     def _get_scale_progress(self):
         return self._progress
@@ -504,18 +573,31 @@ class CloseSnapshot(QWidget):
         self.deleteLater()
 
     def paintEvent(self, _event):
-        ratio = 1.0 - (1.0 - self.SCALE_RATIO) * self._progress
-        width = self.width() * ratio
-        height = self.height() * ratio
-        # 以控件中心为基准居中，中心始终不动
-        target = QRectF(
-            (self.width() - width) / 2,
-            (self.height() - height) / 2,
-            width,
-            height,
-        )
         painter = QPainter(self)
         painter.setOpacity(self._opacity)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if self._sliding:
+            rect = self._base.translated(self._offset)
+            ratio = 1.0 - (1.0 - self.SLIDE_SCALE_RATIO) * self._progress
+            width = rect.width() * ratio
+            height = rect.height() * ratio
+            # 以底边中点为基准收拢，快照朝任务栏方向缩进
+            target = QRectF(
+                rect.center().x() - width / 2.0,
+                rect.bottom() - height,
+                width,
+                height,
+            )
+        else:
+            ratio = 1.0 - (1.0 - self.SCALE_RATIO) * self._progress
+            width = self.width() * ratio
+            height = self.height() * ratio
+            # 以控件中心为基准居中，中心始终不动
+            target = QRectF(
+                (self.width() - width) / 2,
+                (self.height() - height) / 2,
+                width,
+                height,
+            )
         painter.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
         painter.end()
