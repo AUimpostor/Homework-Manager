@@ -276,7 +276,7 @@ def _load_display_config():
     defaults = dict(DEFAULT_CONFIG)
     defaults.update(theme_defaults)
     for key in (
-        "title_width_permill", "title_length_permill", "title_font_size", "assignment_font_size", "secondary_assignment_font_size",
+        "title_font_size", "assignment_font_size", "secondary_assignment_font_size",
         "title_guide_line_width_permill",
         "display_range_left_percent", "display_range_right_percent", "display_range_top_percent",
         "display_range_bottom_percent",
@@ -289,7 +289,7 @@ def _load_display_config():
     for key in ("display_range_left_percent", "display_range_right_percent", "display_range_top_percent", "display_range_bottom_percent"):
         config[key] = min(100, config[key])
     for key in (
-        "title_width_permill", "title_length_permill", "title_guide_line_width_permill",
+        "title_guide_line_width_permill",
         "section_spacing_permill",
     ):
         try:
@@ -563,9 +563,9 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
         title_background_enabled = (
             config.get("title_theme", DEFAULT_CONFIG["title_theme"]) != "none"
         )
-        header_height = self.permill_y(config["title_length_permill"])
+        title_padding = max(2, round(header_metrics.height() / 4))
+        header_height = header_metrics.height() + title_padding * 2
         header_block = header_height + 4
-        main_width = self.permill_x(config["title_width_permill"])
         guide_width = (
             self.permill_x(
                 config.get("title_guide_line_width_permill", 10)
@@ -573,7 +573,6 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
             if title_background_enabled else 0
         )
         spacing = self.permill_y(config["section_spacing_permill"])
-        main_x = 0 if title_is_left else width - main_width - guide_width
 
         text_width = max(1, width - 2)
         self._marker_columns = marker_widths(config, (assignment_font, secondary_font), text_width,
@@ -606,6 +605,12 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
             )
 
         def draw_header(painter, y, subject_name):
+            advance = header_metrics.horizontalAdvance(subject_name)
+            main_width = min(
+                advance + title_padding * 2,
+                max(1, width - guide_width),
+            )
+            main_x = 0 if title_is_left else width - main_width - guide_width
             primary_rect = QRectF(main_x, y, main_width, header_height)
             guide_rect = QRectF(main_x + main_width, y, guide_width, header_height)
             if title_background_enabled:
@@ -622,7 +627,11 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
             baseline = y + header_height / 2 + (
                 header_metrics.ascent() - header_metrics.descent()
             ) / 2
-            text_x = main_x + 10 if title_is_left else main_x + main_width - 10 - header_metrics.horizontalAdvance(subject_name)
+            text_x = (
+                main_x + title_padding
+                if title_is_left
+                else main_x + main_width - title_padding - advance
+            )
 
             def draw_title(effect_color):
                 painter.setPen(effect_color or QColor(config["title_font_color"]))

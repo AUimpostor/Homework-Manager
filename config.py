@@ -289,8 +289,6 @@ DEFAULT_CONFIG = {
     "assignment_subjects": {},
     "assignment_subjects_empty": False,
     "builtin_components": {},
-    "title_width_permill": 55,
-    "title_length_permill": 55,
     "title_font_size": 24,
     "assignment_font_size": 22,
     "assignment_dictionary_buttons": [],

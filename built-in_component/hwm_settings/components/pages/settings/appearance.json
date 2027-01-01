@@ -25,26 +25,6 @@
         },
         {
           "type": "item",
-          "key": "title_width_permill",
-          "control_type": "slider",
-          "label": "标题宽度",
-          "note": "标题区域宽度",
-          "minimum": 1,
-          "maximum": 300,
-          "suffix": " ‰"
-        },
-        {
-          "type": "item",
-          "key": "title_length_permill",
-          "control_type": "slider",
-          "label": "标题高度",
-          "note": "标题区域高度",
-          "minimum": 1,
-          "maximum": 300,
-          "suffix": " ‰"
-        },
-        {
-          "type": "item",
           "key": "title_font_size",
           "control_type": "slider",
           "label": "标题字号",
