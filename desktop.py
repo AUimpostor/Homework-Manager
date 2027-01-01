@@ -72,7 +72,7 @@ from dashboard.widgets.scrolling import (
     refresh_touch_scrolling,
 )
 from dashboard.window_effects import InputGuard
-from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
+from dashboard.widgets.painting import make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     APPS_FOLDER, is_application,
@@ -1404,9 +1404,8 @@ class Tile(QWidget):
                 if not active:
                     painter.setOpacity(.4)
             box = QRect(0, 0, self.height(), self.height())
-            icon_source = _icon_source(self.glyph)
-            icon_size = 20 if icon_source and icon_source[0] in ("svg", "ico") else 16
-            paint_icon(painter, box, self.glyph, painter.pen().color(), icon_size)
+            # 字形与 SVG 统一比重，与托盘选单的图标设计保持一致
+            paint_icon(painter, box, self.glyph, painter.pen().color(), 16)
             face = font(15)
             face.setBold(self is desk.buttons[0])
             painter.setFont(face)
