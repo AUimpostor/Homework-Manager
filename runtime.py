@@ -18,6 +18,7 @@
 import ctypes
 import json
 import math
+import mmap
 import os
 import subprocess
 import sys
@@ -134,9 +135,8 @@ CONFIG_RELOAD_EVENTS = {
     "desktop": "Local\\HomeworkManagerDesktopConfigReload",
     "tray": "Local\\HomeworkManagerTrayConfigReload",
 }
-SPLASH_EVENTS = {
-    "dashboard": "Local\\dashboardSplashShown",
-}
+SPLASH_TIMEOUT = 8
+_SPLASH_PREFIX = "Local\\HomeworkManagerSplash-"
 INSTANCE_MUTEXES = {
     "desktop": "Local\\HomeworkManagerDesktopInstance",
     "dashboard": "Local\\dashboardInstance",
@@ -645,9 +645,9 @@ def wait_for_config_reload(event):
     return _wait_for_event(event)
 
 
-def wait_for_display_event(shutdown_event, reload_event, assignment_event=None):
+def wait_for_display_event(shutdown_event, reload_event, assignment_event=None, splash_event=None):
     """Wait for shutdown or document changes with shutdown taking precedence."""
-    handles = [handle for handle in (shutdown_event, reload_event, assignment_event) if handle]
+    handles = [handle for handle in (shutdown_event, reload_event, assignment_event, splash_event) if handle]
     if not handles:
         return None
     return handles[_wait_for_any(handles)]
@@ -721,21 +721,28 @@ def request_dashboard_page(page="assignment", timeout=2.0):
     return True
 
 
-def create_splash_event(component):
-    """创建“启动画面已显示”事件，由组件在首帧绘制完成后置位"""
-    if sys.platform != "win32":
-        return None
-    return _create_event(SPLASH_EVENTS[component], manual_reset=True)
+def splash_mapping(key):
+    """托盘按宿主发布启动编号，宿主按启动编号发布首帧位置"""
+    return mmap.mmap(-1, 1024, tagname=_SPLASH_PREFIX + "mapping-" + key)
 
 
-def set_splash_event(component):
-    name = SPLASH_EVENTS.get(component)
-    if sys.platform == "win32" and name is not None:
-        _signal_event(name)
+def create_splash_event(key, *, ready=False):
+    return _create_event(_SPLASH_PREFIX + key, manual_reset=ready)
 
 
-def wait_for_splash_event(event, timeout=8.0):
-    """等待启动画面首帧事件，超时返回 False"""
+def open_splash_event(token):
+    # 只有托盘创建本次启动事件，迟到的请求不能重建已经结束的会话
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenEventW.restype = wintypes.HANDLE
+    kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    return kernel32.OpenEventW(0x00100000, False, _SPLASH_PREFIX + token)
+
+
+def set_splash_event(key):
+    return _signal_event(_SPLASH_PREFIX + key)
+
+
+def wait_for_splash_event(event, timeout=0):
     return _wait_for_event(event, max(0, int(timeout * 1000)))
 
 
