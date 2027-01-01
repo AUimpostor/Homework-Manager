@@ -230,17 +230,25 @@ class SidebarSelectionBar(QWidget):
             and nav_stack.currentWidget() is scroll
         )
 
+    def _viewport_band(self, button):
+        """按钮所在滚动区域视口在侧边栏坐标系中的矩形"""
+        sidebar = self.parentWidget()
+        scroll = parent_scroll_area(button)
+        if sidebar is None or scroll is None:
+            return None
+        viewport = scroll.viewport()
+        return QRectF(
+            QPoint(viewport.mapTo(sidebar, QPoint(0, 0))),
+            viewport.size(),
+        )
+
     def _row_rect(self, button):
         """把按钮几何换算成侧边栏坐标系里可见的指示条矩形"""
         if not self._row_should_show(button):
             return None
         sidebar = self.parentWidget()
         scroll = parent_scroll_area(button)
-        viewport = scroll.viewport()
-        band = QRectF(
-            QPoint(viewport.mapTo(sidebar, QPoint(0, 0))),
-            viewport.size(),
-        )
+        band = self._viewport_band(button)
         row = QRectF(QPoint(button.mapTo(sidebar, QPoint(0, 0))), button.size())
         bounds = QRectF(scroll.mapTo(sidebar, QPoint()), scroll.size())
         visible = row.intersected(band).intersected(bounds)
@@ -276,7 +284,30 @@ class SidebarSelectionBar(QWidget):
         self._retries += 1
         self.refresh()
 
+    def _entrance_rect(self, button, rect, previous):
+        """指示条此前不在画面中时，从视口最近的边缘沿移动方向滑入"""
+        width = rect.width()
+        center = QRectF(0.0, rect.center().y(), width, 0.0)
+        band = self._viewport_band(button)
+        if band is None or previous is None:
+            return center
+        try:
+            if parent_scroll_area(previous) is not parent_scroll_area(button):
+                return center
+            sidebar = self.parentWidget()
+            old_row = QRectF(
+                QPoint(previous.mapTo(sidebar, QPoint(0, 0))), previous.size()
+            )
+        except RuntimeError:
+            return center
+        if old_row.center().y() < rect.center().y():
+            return QRectF(0.0, band.top(), width, 0.0)
+        if old_row.center().y() > rect.center().y():
+            return QRectF(0.0, band.bottom(), width, 0.0)
+        return center
+
     def select(self, button, animate=False):
+        previous = self._target
         self._target = button
         rect = self._row_rect(button)
         if rect is None:
@@ -288,8 +319,12 @@ class SidebarSelectionBar(QWidget):
             return
         self._retries = 0
         self._animation.stop()
-        if animate and self.isVisible() and self._progress >= 1.0:
-            self._start = self._current_rect()
+        if animate:
+            if self.isVisible():
+                start = self._current_rect()
+            else:
+                start = self._entrance_rect(button, rect, previous)
+            self._start = start
             self._end = rect
             self._progress = 0.0
             self._animation.setStartValue(0.0)
