@@ -54,6 +54,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 - [首页](built-in_component/hwm/components/pages/home.json) 的 `heading`、`search` 和 `cards` 按声明顺序布局，`gap` 以行高为单位，`unlock` 定义凭据库解锁卡片，`menu` 定义退出菜单
 - 每个页面组有一张 [首页卡片](built-in_component/hwm/components/home_cards/)，`page` 指定默认路由，`title` 同时用于侧栏分组，`controller` 引用 `dashboard.pages` 下的模块和页面类。动态分类可提供 `search_title` 作为页面加载前的搜索入口
+- 作业预览和桌面卡片通过 `component` 直接打开对应窗口，取值分别为 `assignment_preview` 和 `desktop`
 - [信息](built-in_component/hwm/components/pages/settings/custom_info.json) 在 `entries` 同级声明 `"category": {"display_name": "信息", "glyph": "E77B", "index": 3}`，分别指定名称、四位 MDL2 图标编码和组内位置。位置从 0 开始连续排列，`content` 可提供分类说明。分类 ID 默认取文件名去掉扩展名，也可用 `id` 保留已有标识。路由始终按路径生成，例如 `hwm:settings/custom_info`
 - 内置分类按需渲染。页面模块可用 `_bindings_<分类ID>` 提供数据及动作，`_ready_<分类ID>` 连接渲染后的控件，复杂动态布局可用 `_render_<分类ID>` 处理。普通页面只需声明条目，未声明 `category` 的页脚和片段不会单独注册
 - 条目的 `visible_when` 和 `enabled_when` 分别控制显隐和可用性。通过 `key` 或 `id` 引用同页开关或下拉框，`equals` 默认为 `true`。例如 `"visible_when": {"key": "dashboard_accent", "equals": "custom"}` 和 `"enabled_when": {"id": "schedule_enabled"}`

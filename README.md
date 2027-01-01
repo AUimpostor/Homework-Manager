@@ -16,24 +16,14 @@
 
 - **作业管理**：在仪表盘中按科目编辑作业，按每周时段或指定日期时间安排作业的显示时间。
 - **桌面展示**：预览作业，在作业浮窗或全屏桌面中查看作业；全屏桌面还支持应用和文件夹磁贴。
-- **作业推送**：通过邮件或钉钉手动推送作业，也可以按每周日期和时间定时推送。
+- **作业推送**：通过邮件、钉钉群或 QQ 群推送作业，支持手动发送或按星期和时间定时发送。
 - **档案与扩展**：备份和交换作业档案，通过组件添加页面、主页卡片和托盘选项。
 
 ## 快速开始
 
-1. 在 Windows 10 或 11 上运行发布包中的 `Homework Manager.exe`，填写学校和班级，点击“保存并继续”。发布包无需另装 Python。
+1. 在 Windows 10 或 11 上运行发布包中的 `Homework Manager.exe`，按提示完成首次设置。学校和班级可留空，之后可在设置中补填。发布包无需另装 Python。
 2. 右键单击系统托盘中的应用图标，打开仪表盘。单击图标的操作可在设置中调整。
 3. 按科目添加作业并预览。需要定时显示时，为作业设置生效时段。
-
-## 桌面
-
-在托盘菜单中选择“桌面”，或通过仪表盘首页的桌面卡片打开全屏桌面。桌面提供作业和应用视图：可以查看当前作业或浏览作业档案，也可以将应用、快捷方式和文件夹固定为磁贴，并调整分组、颜色和透明度。
-
-在仪表盘的“设置 → 桌面”中可以调整侧边栏项目及其顺序。桌面功能由默认启用的内置组件提供；如果入口不可用，请检查组件是否已启用。
-
-## 数据与备份
-
-在仪表盘的“数据 → 档案”中创建、导出或导入作业档案。作业支持原始 JSON 和 UAF PDF 两种格式。导入 PDF 时，程序读取其中的作业数据附件，普通 PDF 中的文字不会自动转换为作业。应用档案前可选择自动备份当前数据。
 
 ## 组件与扩展
 
@@ -61,7 +51,7 @@
 | 模块 | 技术 |
 | --- | --- |
 | 应用逻辑 | Python |
-| 界面 | 仪表盘、等待窗、作业浮窗、预览和全屏桌面均使用 PySide6（Qt）。仅独立卸载器使用 Tkinter |
+| 界面 | PySide6（Qt）；卸载器独立使用 Tkinter |
 | UAF PDF 导入与导出 | pypdf |
 | 系统托盘和图像 | pystray、Pillow |
 | Windows 通知 | winotify 与 Windows 通知 API |
@@ -72,7 +62,7 @@
 1. 安装 Python 3.10 或更新版本。
 2. 使用 `python -m pip install -r requirements.txt` 安装 `requirements.txt` 中列出的依赖项。
 3. 用 `python main.py` 启动应用。
-4. 如需构建发布包，请确保 Python 支持 Tcl/Tk，然后运行 `python build.py`。构建脚本会在 `./release/` 中生成主程序和独立卸载器。
+4. 如需构建发布包，请确保 Python 支持 Tcl/Tk（用于独立卸载器），然后运行 `python build.py`。默认输出目录为 `./release/`，构建前会清空该目录。
 
 新开仪表盘时，已运行的全屏桌面或作业浮窗进程会先显示等待画面。两者均未就绪时，由仪表盘自行显示。等待画面从中心缩放淡入，主窗口完成首次绘制后，等待画面渐隐。
 
@@ -106,24 +96,14 @@ Fork、修改后独立发布或以自己的项目身份分发前，请先在 `ap
 
 - **Assignments**: Edit homework by subject in the dashboard. Set a weekly schedule or choose specific start and end dates and times.
 - **Desktop display**: Preview assignments and view homework in a floating window or a full-screen desktop with application and folder tiles.
-- **Delivery**: Send homework by email or DingTalk manually, or schedule delivery by weekday and time.
+- **Delivery**: Send homework by email or to DingTalk and QQ groups. Send manually or schedule delivery by weekday and time.
 - **Archives and extensions**: Back up and share assignments. Add pages, home cards and tray menu items through components.
 
 ## Quick Start
 
-1. On Windows 10 or 11, run `Homework Manager.exe` from the release package. Enter your school and class, then select **Save and Continue**. You do not need to install Python separately.
+1. On Windows 10 or 11, run `Homework Manager.exe` from the release package and follow the setup prompts. You can leave school and class blank and fill them in later in Settings. You do not need to install Python separately.
 2. Right-click the system tray icon to open the dashboard from the menu. You can customize the left-click action in settings.
 3. Add assignments by subject and preview them. Set a schedule if you want to limit when an assignment appears.
-
-## Desktop
-
-Choose **Desktop** from the tray menu or open it from the dashboard home card. The full-screen desktop has homework and application views: browse current homework or assignment archives, pin applications, shortcuts and folders as tiles, and adjust tile groups, colors and transparency.
-
-Use **Settings → Desktop** in the dashboard to customize and reorder sidebar items. The desktop is provided by a built-in component that is enabled by default; check that it is enabled if the entry is unavailable.
-
-## Data and Backups
-
-Open **Data → Archives** in the dashboard to create, export or import assignment archives. You can use raw JSON or UAF PDF. The PDF importer reads embedded assignment data. It cannot turn ordinary PDF text into assignments. You can choose to back up your current data before applying an archive.
 
 ## Components and Extensions
 
@@ -162,7 +142,7 @@ You can enable a component without granting permissions. To allow external progr
 1. Install Python 3.10 or newer.
 2. Install the dependencies listed in `requirements.txt` with `python -m pip install -r requirements.txt`.
 3. Start the application with `python main.py`.
-4. To build a release, ensure your Python installation includes Tcl/Tk, then run `python build.py`. The build creates the main application and standalone uninstaller in `./release/`.
+4. To build a release, make sure your Python installation includes Tcl/Tk for the standalone uninstaller, then run `python build.py`. The script clears the output directory (default `./release/`) before building.
 
 When you open a new dashboard, the running full-screen desktop or floating homework window process displays the splash screen. If neither is ready, the dashboard displays it directly. The splash screen scales up from the center as it fades in, then fades out once the main window has rendered its first frame.
 
