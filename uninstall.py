@@ -32,7 +32,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 from appInfo import APP_ID, APP_NAME, application_dir
-from runtime import (
+from uninstall_shared import (
     MAIN_CONTROL_EVENTS, SHUTDOWN_EVENTS, STARTUP_REGISTRY_PATH, STARTUP_VALUE_NAME,
     _export_location_directory, _is_export_location_token, get_display_startup_command,
 )

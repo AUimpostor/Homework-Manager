@@ -306,6 +306,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "assignment_schedule",
         "--hidden-import", "config",
         "--hidden-import", "runtime",
+        "--hidden-import", "uninstall_shared",
         "--hidden-import", "pystray",
         "--hidden-import", "winotify",
         "--name", app_dir_name,

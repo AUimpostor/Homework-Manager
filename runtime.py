@@ -21,7 +21,6 @@ import math
 import os
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 import winreg
@@ -29,7 +28,10 @@ from ctypes import wintypes
 from pathlib import Path
 
 from appInfo import APP_NAME
-from appInfo import application_dir
+from uninstall_shared import (
+    MAIN_CONTROL_EVENTS, SHUTDOWN_EVENTS, STARTUP_REGISTRY_PATH, STARTUP_VALUE_NAME,
+    _export_location_directory, _is_export_location_token, get_display_startup_command,
+)
 
 
 class ComponentDirectoryWatch:
@@ -132,14 +134,6 @@ CONFIG_RELOAD_EVENTS = {
     "desktop": "Local\\HomeworkManagerDesktopConfigReload",
     "tray": "Local\\HomeworkManagerTrayConfigReload",
 }
-SHUTDOWN_EVENTS = {
-    "component_lifecycle": "Local\\HomeworkManagerComponentLifecycleShutdown",
-    "display": "Local\\displayShutdown",
-    "dashboard": "Local\\dashboardShutdown",
-    "assignment_preview": "Local\\previewShutdown",
-    "desktop": "Local\\HomeworkManagerDesktopShutdown",
-    "window_helper": "Local\\HomeworkManagerWindowHelperShutdown",
-}
 SPLASH_EVENTS = {
     "dashboard": "Local\\dashboardSplashShown",
 }
@@ -229,17 +223,6 @@ def set_desktop_icons_hidden(hidden):
     return found
 
 
-MAIN_CONTROL_EVENTS = {
-    "dashboard": "Local\\HomeworkManagerOpenDashboard",
-    "dashboard_page": "Local\\HomeworkManagerOpenDashboardPage",
-    "exit": "Local\\HomeworkManagerExit",
-    "erase_data": "Local\\HomeworkManagerEraseData",
-    "restart": "Local\\HomeworkManagerRestart",
-    "open": "Local\\HomeworkManagerOpen",
-    # 定时推送设置变更后，通知主进程重新判定常驻服务是否启动
-    "schedule": "Local\\HomeworkManagerScheduleReload",
-    "desktop_started": "Local\\HomeworkManagerDesktopStarted",
-}
 DASHBOARD_PAGE_EVENTS = {
     "assignment": "Local\\dashboardPageAssignment",
     "archive": "Local\\dashboardPageArchive",
@@ -434,14 +417,6 @@ _EXPORT_LOCATION_ACTION = "open-export-location/"
 _EXPORT_LOCATION_MAX_AGE = 7 * 24 * 60 * 60
 
 
-def _export_location_directory():
-    return Path(tempfile.gettempdir()) / "HomeworkManager" / "export-notifications"
-
-
-def _is_export_location_token(value):
-    return len(value) == 32 and all(char in "0123456789abcdef" for char in value)
-
-
 def show_export_completed_notification(path):
     """Keep a per-toast file location for activation after the dashboard exits."""
     if sys.platform != "win32":
@@ -571,23 +546,6 @@ def show_archive_notice(restart_required=False):
         notice.show()
     except Exception:
         pass
-
-
-STARTUP_REGISTRY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
-STARTUP_VALUE_NAME = "main"
-
-
-def get_display_startup_command():
-    directory = application_dir()
-    if getattr(sys, "frozen", False):
-        main_file = directory / "Homework Manager.exe"
-        return subprocess.list2cmdline([str(main_file), "--autostart"])
-    python_executable = Path(sys.executable).with_name("pythonw.exe")
-    if not python_executable.exists():
-        python_executable = Path(sys.executable)
-    return subprocess.list2cmdline(
-        [str(python_executable), str(directory / "main.py"), "--autostart"]
-    )
 
 
 def update_display_startup(enabled):
