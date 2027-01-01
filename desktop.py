@@ -46,7 +46,7 @@ from shiboken6 import isValid
 from pypinyin import Style, lazy_pinyin
 
 from appInfo import APP_NAME
-from assignment_schedule import schedule_snapshot
+from assignment_schedule import ScheduleEvaluation, schedule_snapshot
 from desktop_window_rules import WindowRules
 from config import (
     DESKTOP_DATE_TOKENS, DESKTOP_TIME_TOKENS, DESKTOP_INFO_SIZES, desktop_info_order,
@@ -2086,8 +2086,10 @@ class Desktop(PopupHost, QWidget):
         # Clock ticks must not postpone the next schedule check. Recheck on clock rollback.
         if (changed or self.error or self._checked_at is None or now < self._checked_at
                 or (self._check_at is not None and now >= self._check_at)):
-            sections = format_assignment(self.data, self.config, now=now, include_subject_id=True)
-            _, delay = schedule_snapshot(self.data, now)
+            evaluation = ScheduleEvaluation(now)
+            sections = format_assignment(self.data, self.config, now=now, include_subject_id=True,
+                                         evaluation=evaluation)
+            _, delay = schedule_snapshot(self.data, now, evaluation=evaluation)
             self._check_at = now + timedelta(milliseconds=delay) if delay is not None else None
             self._assignments = sections
         self._checked_at = now

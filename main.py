@@ -403,8 +403,9 @@ def sync_desktop_display(watching):
     return False
 
 
-def load_tray_click_action():
-    config = load_config(CONFIG_FILE)
+def load_tray_click_action(config=None):
+    if config is None:
+        config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "dashboard")
     return action if action in (
         "dashboard", "assignment_edit", "menu", "desktop"
@@ -685,28 +686,17 @@ def install_tray_menu(icon, tray_click_action):
         pass
 
 
-def main():
-    enable_high_dpi()
-    main_mutex = acquire_mutex(MAIN_MUTEX_NAME)
-    if main_mutex is False:
-        # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
-        request_main_action("open")
-        return
-    if not show_startup_prompt():
-        return
-    pystray = importlib.import_module("pystray")
-    main_control_events = create_main_control_events()
+def initialize_main_application():
     if DATA_DIR.is_dir() and not is_app_registered():
         try:
             register_app()
         except OSError as error:
             from dashboard.startup_prompt import run_error_prompt
             run_error_prompt("应用注册失败", str(error))
-            return
+            return None
     initialize_data_directory(RESOURCE_DIR)
     from dashboard.components.packages import read_enabled_components
     config = load_config(CONFIG_FILE)
-    # 同一轮应用运行中，从托盘或仪表盘重新打开桌面也沿用启动时的设置
     os.environ["HWM_DESKTOP_SETTINGS"] = json.dumps(
         {key: config[key] for key in DESKTOP_RESTART_KEYS}, ensure_ascii=False, separators=(",", ":")
     )
@@ -729,12 +719,154 @@ def main():
     if not desktop_active:
         set_desktop_icons_hidden(False)
         ensure_display_running()
-        if load_config(CONFIG_FILE).get("auto_start_desktop", False):
+        if config.get("auto_start_desktop", False):
             try:
                 launch_component("desktop")
             except OSError as error:
                 show_windows_notification(f"无法启动桌面：{error}", "桌面")
-    tray_click_action = load_tray_click_action()
+    return config, desktop_active
+
+
+def invoke_component_tray(package_id, item_id):
+    path = None
+    try:
+        directory = DATA_DIR / "tray_requests"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / (uuid.uuid4().hex + ".json")
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"package": package_id, "item": item_id,
+                                         "time": time.time()}), encoding="utf-8")
+        os.replace(temporary, path)
+        open_dashboard_window()
+
+        def check_request():
+            time.sleep(30)
+            try:
+                if path.exists():
+                    path.unlink()
+                    show_windows_notification("仪表盘未能及时处理组件托盘操作", "组件操作失败")
+            except OSError:
+                pass
+        threading.Thread(target=check_request, daemon=True, name="tray-request-timeout").start()
+    except (OSError, ValueError) as error:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".tmp").unlink(missing_ok=True)
+            except OSError:
+                pass
+        show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
+
+
+class TrayMenuController:
+    def __init__(self, pystray, handlers, click_action):
+        self.pystray = pystray
+        self.handlers = handlers
+        self.defaults = {key: click_action == key for key in ("dashboard", "assignment_edit", "desktop")}
+        self.package_watch = ComponentDirectoryWatch(APPLICATION_DIR / "components")
+        self.reload_event = create_config_reload_event("tray")
+        self.config = load_config(CONFIG_FILE)
+        try:
+            self.package_watch.changed()
+            self.stamp = self.menu_inputs()
+            menu, self.signature = self.build_menu(self.config)
+        except (OSError, ValueError, TypeError):
+            self.stamp = None
+            menu = pystray.Menu(*[pystray.MenuItem(label, handlers[key])
+                                  for key, label in TRAY_MENU_ACTIONS if key != "desktop"])
+            self.signature = None
+        self.icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
+
+    def menu_inputs(self):
+        paths = (DATA_DIR / "components_enabled.json", DATA_DIR / "component_permissions.json")
+        if not self.reload_event:
+            paths += (CONFIG_FILE,)
+        return tuple(_file_stamp(path) for path in paths)
+
+    def build_menu(self, config):
+        from dashboard.components.packages import available_tray_items
+
+        components = available_tray_items(
+            APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
+            DATA_DIR / "component_permissions.json",
+        )
+        order, visible = normalize_tray_menu_preferences(config, components)
+        labels = dict(TRAY_MENU_ACTIONS)
+        handlers = dict(self.handlers)
+        icons = {}
+
+        def component_handler(package_id, item_id):
+            def handle(_icon, _item):
+                invoke_component_tray(package_id, item_id)
+            return handle
+
+        for key, package, item in components:
+            labels[key] = f"{package.name}：{item['name']}"
+            handlers[key] = component_handler(package.id, item["id"])
+            icons[key] = item.get("icon")
+        signature = tuple((key, labels[key], key in visible, icons.get(key)) for key in order)
+        entries = []
+        for key, label, shown, icon_spec in signature:
+            entry = self.pystray.MenuItem(label, handlers[key], default=self.defaults.get(key, False),
+                                          visible=shown)
+            entry.tray_icon = icon_spec
+            entries.append(entry)
+        return self.pystray.Menu(*entries), signature
+
+    def refresh(self, stop_event):
+        reload_config = False
+        # components 尚未创建时，监听上级目录以便在首次安装时接管
+        parent_watch = ComponentDirectoryWatch(APPLICATION_DIR, recursive=False)
+        try:
+            while not stop_event.is_set():
+                try:
+                    if reload_config:
+                        self.config = load_config(CONFIG_FILE)
+                        self.stamp = None
+                    if not self.package_watch.handle:
+                        parent_watch.changed()
+                    changed = self.package_watch.changed()
+                    if self.package_watch.handle:
+                        parent_watch.close()
+                    stamp = self.menu_inputs()
+                    if changed or stamp != self.stamp:
+                        if not self.reload_event and not reload_config:
+                            self.config = load_config(CONFIG_FILE)
+                        self.stamp = None
+                        new_menu, signature = self.build_menu(self.config)
+                        if signature != self.signature:
+                            self.icon.menu = new_menu
+                            self.signature = signature
+                        self.stamp = stamp
+                except (OSError, ValueError, TypeError):
+                    self.stamp = None
+                handle = self.package_watch.handle or parent_watch.handle
+                reload_config = stop_event.wait(
+                    None if handle and self.stamp is not None else 2,
+                    extra_handle=handle, reload_event=self.reload_event,
+                )
+        finally:
+            close_config_reload_event(self.reload_event)
+            self.package_watch.close()
+            parent_watch.close()
+
+
+def main():
+    enable_high_dpi()
+    main_mutex = acquire_mutex(MAIN_MUTEX_NAME)
+    if main_mutex is False:
+        # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
+        request_main_action("open")
+        return
+    if not show_startup_prompt():
+        return
+    pystray = importlib.import_module("pystray")
+    main_control_events = create_main_control_events()
+    startup = initialize_main_application()
+    if startup is None:
+        return
+    config, desktop_active = startup
+    tray_click_action = load_tray_click_action(config)
 
     housekeeping_stop = threading.Event()
     erase_data = threading.Event()
@@ -839,137 +971,14 @@ def main():
         "restart": restart_hwm,
         "exit": exit_hwm,
     }
-    default_menu_actions = {
-        "dashboard": tray_click_action == "dashboard",
-        "assignment_edit": tray_click_action == "assignment_edit",
-        "desktop": tray_click_action == "desktop",
-    }
-    def invoke_component_tray(package_id, item_id):
-        path = None
-        try:
-            directory = DATA_DIR / "tray_requests"
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / (uuid.uuid4().hex + ".json")
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"package": package_id, "item": item_id,
-                                             "time": time.time()}), encoding="utf-8")
-            os.replace(temporary, path)
-            open_dashboard_window()
-            def check_request():
-                time.sleep(30)
-                try:
-                    if path.exists():
-                        path.unlink()
-                        show_windows_notification("仪表盘未能及时处理组件托盘操作", "组件操作失败")
-                except OSError:
-                    pass
-            threading.Thread(target=check_request, daemon=True, name="tray-request-timeout").start()
-        except (OSError, ValueError) as error:
-            if path is not None:
-                try:
-                    path.unlink(missing_ok=True)
-                    path.with_suffix(".tmp").unlink(missing_ok=True)
-                except OSError:
-                    pass
-            show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
-
-    def build_tray_menu(config):
-        from dashboard.components.packages import available_tray_items
-
-        components = available_tray_items(
-            APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
-            DATA_DIR / "component_permissions.json",
-        )
-        order, visible = normalize_tray_menu_preferences(config, components)
-        defaults = default_menu_actions.copy()
-        labels = dict(TRAY_MENU_ACTIONS)
-        handlers = dict(menu_action_handlers)
-        icons = {}
-        def component_handler(package_id, item_id):
-            def handle(_icon, _item):
-                invoke_component_tray(package_id, item_id)
-            return handle
-        for key, package, item in components:
-            labels[key] = f"{package.name}：{item['name']}"
-            handlers[key] = component_handler(package.id, item["id"])
-            icons[key] = item.get("icon")
-        signature = tuple((key, labels[key], key in visible, icons.get(key)) for key in order)
-        entries = []
-        for key, label, shown, icon_spec in signature:
-            entry = pystray.MenuItem(label, handlers[key], default=defaults.get(key, False),
-                                     visible=shown)
-            entry.tray_icon = icon_spec
-            entries.append(entry)
-        menu = pystray.Menu(*entries)
-        return menu, signature
-
-    package_watch = ComponentDirectoryWatch(APPLICATION_DIR / "components")
-    menu_reload = create_config_reload_event("tray")
-    menu_config = load_config(CONFIG_FILE)
-
-    def menu_inputs():
-        paths = (
-            DATA_DIR / "components_enabled.json", DATA_DIR / "component_permissions.json"
-        )
-        if not menu_reload:
-            paths += (CONFIG_FILE,)
-        return tuple(_file_stamp(path) for path in paths)
-
-    try:
-        package_watch.changed()
-        menu_stamp = menu_inputs()
-        menu, menu_signature = build_tray_menu(menu_config)
-    except (OSError, ValueError, TypeError):
-        menu_stamp = None
-        menu = pystray.Menu(*[pystray.MenuItem(label, menu_action_handlers[key])
-                              for key, label in TRAY_MENU_ACTIONS if key != "desktop"])
-        menu_signature = None
-    icon = pystray.Icon("HomeworkManager", create_tray_image(), APP_NAME, menu)
-
-    def refresh_tray_menu(stop_event):
-        nonlocal menu_signature, menu_stamp, menu_config
-        reload_config = False
-        # components 尚未创建时，监听上级目录以便在首次安装时接管
-        parent_watch = ComponentDirectoryWatch(APPLICATION_DIR, recursive=False)
-        try:
-            while not stop_event.is_set():
-                try:
-                    if reload_config:
-                        menu_config = load_config(CONFIG_FILE)
-                        menu_stamp = None
-                    if not package_watch.handle:
-                        parent_watch.changed()
-                    changed = package_watch.changed()
-                    if package_watch.handle:
-                        parent_watch.close()
-                    stamp = menu_inputs()
-                    if changed or stamp != menu_stamp:
-                        if not menu_reload:
-                            menu_config = load_config(CONFIG_FILE)
-                        menu_stamp = None
-                        new_menu, signature = build_tray_menu(menu_config)
-                        if signature != menu_signature:
-                            icon.menu = new_menu
-                            menu_signature = signature
-                        menu_stamp = stamp
-                except (OSError, ValueError, TypeError):
-                    menu_stamp = None
-                handle = package_watch.handle or parent_watch.handle
-                reload_config = stop_event.wait(
-                    None if handle and menu_stamp is not None else 2,
-                    extra_handle=handle, reload_event=menu_reload,
-                )
-        finally:
-            close_config_reload_event(menu_reload)
-            package_watch.close()
-            parent_watch.close()
-
+    tray_menu = TrayMenuController(pystray, menu_action_handlers, tray_click_action)
+    icon = tray_menu.icon
     install_tray_menu(icon, tray_click_action)
 
     control_thread = threading.Thread(target=wait_for_control_action, daemon=True)
     control_thread.start()
     menu_stop = ScheduleWakeup(DATA_DIR)
-    menu_thread = threading.Thread(target=menu_stop.run, args=(refresh_tray_menu,),
+    menu_thread = threading.Thread(target=menu_stop.run, args=(tray_menu.refresh,),
                                    daemon=True, name="tray-menu-refresh")
     menu_thread.start()
     if "--autostart" not in sys.argv:

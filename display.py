@@ -29,7 +29,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontInfo, QFontMetricsF, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
-from assignment_schedule import schedule_snapshot, visible_assignment_sections
+from assignment_schedule import ScheduleEvaluation, schedule_snapshot, visible_assignment_sections
 from inline_markdown import formatted_text_layout
 from appInfo import APP_NAME, application_dir, resource_dir
 
@@ -204,19 +204,20 @@ def acquire_single_instance():
     return mutex
 
 
-def format_assignment(work_list, config=None, *, now=None, include_subject_id=False):
+def format_assignment(work_list, config=None, *, now=None, include_subject_id=False, evaluation=None):
     return visible_assignment_sections(
         work_list, subject_names(config or {}, SUBJECT_NAMES),
-        now=now, strict=True, include_subject_id=include_subject_id,
+        now=now, strict=True, include_subject_id=include_subject_id, evaluation=evaluation,
     )
 
 
-def load_document(assignment_data=None):
+def load_document(assignment_data=None, *, include_sections=True):
     config = _load_display_config()
     data = assignment_data
     if data is None:
         data = load_assignment_data(ASSIGNMENT_FILE, config=config)
-    return config, format_assignment(data, config), data
+    sections = format_assignment(data, config) if include_sections else None
+    return config, sections, data
 
 
 def apply_scroll_settings(config):
@@ -500,9 +501,10 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
         self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._visibility_timer.timeout.connect(self._check_visibility)
         now = datetime.now()
-        self._track_visibility(assignment_data, now)
-        if self._schedule_states:
-            self.sections = format_assignment(assignment_data, config, now=now)
+        evaluation = ScheduleEvaluation(now)
+        self._track_visibility(assignment_data, now, evaluation)
+        if sections is None or self._schedule_states:
+            self.sections = format_assignment(assignment_data, config, now=now, evaluation=evaluation)
         self._transition_timer = QTimer(self)
         self._transition_timer.setInterval(16)
         self._transition_timer.timeout.connect(self._advance_assignment_transition)
@@ -753,8 +755,8 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
         while len(self._tiles) > viewport // step + 3:
             self._tiles.popitem(last=False)
 
-    def _track_visibility(self, data, now):
-        states, delay = schedule_snapshot(data, now)
+    def _track_visibility(self, data, now, evaluation=None):
+        states, delay = schedule_snapshot(data, now, evaluation=evaluation)
         self._schedule_states = states
         if delay is None:
             self._visibility_timer.stop()
@@ -766,15 +768,19 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
         pending = self._pending_assignment_snapshot
         data = pending[0] if pending else self.assignment_data
         previous = self._schedule_states
-        self._track_visibility(data, datetime.now())
+        now = datetime.now()
+        evaluation = ScheduleEvaluation(now)
+        self._track_visibility(data, now, evaluation)
         if previous != self._schedule_states:
-            self.apply_assignment_snapshot(data)
+            self.apply_assignment_snapshot(data, now=now, evaluation=evaluation, tracked=True)
 
-    def apply_assignment_snapshot(self, data):
+    def apply_assignment_snapshot(self, data, *, now=None, evaluation=None, tracked=False):
         try:
-            now = datetime.now()
-            new_sections = format_assignment(data, self.config, now=now)
-            self._track_visibility(data, now)
+            now = now or datetime.now()
+            evaluation = evaluation or ScheduleEvaluation(now)
+            new_sections = format_assignment(data, self.config, now=now, evaluation=evaluation)
+            if not tracked:
+                self._track_visibility(data, now, evaluation)
         except (TypeError, ValueError) as error:
             print("接收作业更新失败：{}".format(error))
             return
@@ -1030,8 +1036,9 @@ class AssignmentDisplay(QWidget, AssignmentScroll):
                 if config["assignment_subjects"] != self.config["assignment_subjects"]:
                     data = load_assignment_data(ASSIGNMENT_FILE, config=config)
                 now = datetime.now()
-                sections = format_assignment(data, config, now=now)
-                self._track_visibility(data, now)
+                evaluation = ScheduleEvaluation(now)
+                sections = format_assignment(data, config, now=now, evaluation=evaluation)
+                self._track_visibility(data, now, evaluation)
         except (OSError, json.JSONDecodeError, ValueError) as error:
             print("刷新作业列表失败：{}".format(error))
             return
@@ -1108,7 +1115,7 @@ def main():
     try:
         reload_event = create_config_reload_event()
         assignment_event = create_assignment_event("display")
-        config, sections, assignment_data = load_document()
+        config, sections, assignment_data = load_document(include_sections=False)
         app = QApplication(sys.argv)
         app.setApplicationName(APP_NAME)
         from dashboard.splash import SplashHost

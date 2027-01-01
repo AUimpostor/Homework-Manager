@@ -116,15 +116,32 @@ def schedule_is_active(schedule, now=None):
     return schedule_state(schedule, now or datetime.now())[0]
 
 
-def assignment_is_visible(entry, now=None):
+class ScheduleEvaluation:
+    """复用同一时刻对同一计划对象的计算结果"""
+
+    def __init__(self, now):
+        self.now = now
+        self._states = {}
+
+    def state(self, schedule):
+        key = id(schedule)
+        cached = self._states.get(key)
+        if cached is not None and cached[0] is schedule:
+            return cached[1]
+        result = schedule_state(schedule, self.now)
+        self._states[key] = (schedule, result)
+        return result
+
+
+def assignment_is_visible(entry, now=None, *, evaluation=None):
     """计划优先于旧档案中缓存的 hide，只有无计划作业使用手动隐藏状态"""
     schedule = entry.get("schedule")
     if schedule is None:
         return not entry.get("hide", False)
-    return schedule_is_active(schedule, now)
+    return evaluation.state(schedule)[0] if evaluation is not None else schedule_is_active(schedule, now)
 
 
-def visible_assignment_sections(groups, names, *, now=None, strict=False, include_subject_id=False):
+def visible_assignment_sections(groups, names, *, now=None, strict=False, include_subject_id=False, evaluation=None):
     """预览和推送跳过异常分组，作业浮窗严格检查分组结构"""
     now = now or datetime.now()
     sections = []
@@ -150,7 +167,7 @@ def visible_assignment_sections(groups, names, *, now=None, strict=False, includ
                     # 浮窗先跳过空正文，预览和推送仍校验这些条目的计划
                     if strict and not has_text:
                         continue
-                    if assignment_is_visible(assignment, now) and has_text:
+                    if assignment_is_visible(assignment, now, evaluation=evaluation) and has_text:
                         assignments.append({
                             "assignment": text.strip(),
                             "hide_marker": assignment.get("hide_marker") is True,
@@ -165,7 +182,7 @@ def visible_assignment_sections(groups, names, *, now=None, strict=False, includ
     return sections
 
 
-def schedule_snapshot(groups, now):
+def schedule_snapshot(groups, now, *, evaluation=None):
     """返回计划状态和下次检查的毫秒间隔，供浮窗和编辑器比较内存快照"""
     states = {}
     delay = None
@@ -175,7 +192,8 @@ def schedule_snapshot(groups, now):
                 if not isinstance(entry, dict) or entry.get("schedule") is None:
                     continue
                 schedule = entry["schedule"]
-                active, boundary = schedule_state(schedule, now)
+                active, boundary = (evaluation.state(schedule) if evaluation is not None
+                                    else schedule_state(schedule, now))
                 if schedule["type"] == "always":
                     continue
                 states[subject, index] = active

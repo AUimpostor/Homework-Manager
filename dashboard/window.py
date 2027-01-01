@@ -691,31 +691,18 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
                 color: #1c1b20;
                 background: transparent;
             }}
-            QPushButton#settingsBackCaption {{
-                background: transparent;
-                border: none;
-                border-radius: 0px;
-                color: #1c1b20;
-            }}
-            QPushButton#captionButton {{
-                background: transparent;
-                border: none;
-                border-radius: 0px;
-                color: #1c1b20;
-            }}
-            QPushButton#captionButton:hover {{
-                background: #315E7D;
-                color: #ffffff;
-            }}
-            QPushButton#captionButton:pressed {{
-                background: #315E7D;
-                color: #ffffff;
-            }}
+            QPushButton#settingsBackCaption,
+            QPushButton#captionButton,
             QPushButton#captionClose {{
                 background: transparent;
                 border: none;
                 border-radius: 0px;
                 color: #1c1b20;
+            }}
+            QPushButton#captionButton:hover,
+            QPushButton#captionButton:pressed {{
+                background: #315E7D;
+                color: #ffffff;
             }}
             QPushButton#captionClose:hover {{
                 background: #c42b1c;

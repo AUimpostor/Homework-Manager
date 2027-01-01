@@ -25,7 +25,7 @@ import time
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from config import component_custom_directory, read_shared_bytes, replace_with_retry
+from config import component_custom_directory, replace_with_retry
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.navigation import DashboardPageRegistration
@@ -38,6 +38,10 @@ from dashboard.components.packages import (
     write_enabled_components,
     component_fingerprint,
     component_tray_decision,
+    read_component_permission_grants,
+    verified_component_grant,
+    granted_permissions,
+    COMPONENT_GRANTS_LIMIT,
     ITEM_GROUPS,
 )
 
@@ -77,45 +81,37 @@ class DashboardComponentHost:
         record = grants.get(package.id, {})
         if not isinstance(record, dict) or record.get("sha256") != fingerprint:
             record = {"sha256": fingerprint, "permissions": []}
+        else:
+            record = {**record, **{key: dict(record[key]) for key in ITEM_GROUPS
+                                   if isinstance(record.get(key), dict)}}
         for (group, item_id), allowed in choices.items():
             if group not in ITEM_GROUPS or item_id not in {item["id"] for item in getattr(package, group)}:
                 raise ValueError("组件未声明此操作")
             if not isinstance(record.get(group), dict):
                 record[group] = {}
             record[group][item_id] = bool(allowed)
-        grants[package.id] = record
-        self._write_component_permission_grants(grants)
+        if grants.get(package.id) != record:
+            grants[package.id] = record
+            self._write_component_permission_grants(grants)
 
     def _read_component_permission_grants(self):
+        return read_component_permission_grants(self._component_grants_path)
+
+    def _component_grant_snapshot(self, package):
         try:
-            raw = read_shared_bytes(self._component_grants_path, 256 * 1024 + 1)
-        except FileNotFoundError:
+            return verified_component_grant(self._component_directory,
+                                            self._read_component_permission_grants(), package)
+        except (OSError, ValueError, TypeError):
             return {}
-        if len(raw) > 256 * 1024:
-            raise ValueError("组件权限记录过大")
-        value = json.loads(raw.decode("utf-8-sig"))
-        if not isinstance(value, dict):
-            raise ValueError("组件权限记录无效")
-        return value
 
     def _component_permission_granted(self, package, permission):
-        if permission not in package.permissions:
-            return False
-        try:
-            grants = self._read_component_permission_grants()
-            record = grants.get(package.id, {})
-            permissions = record.get("permissions", []) if isinstance(record, dict) else []
-            return (
-                isinstance(record, dict)
-                and record.get("sha256") == self._component_package_fingerprint(package)
-                and isinstance(permissions, list)
-                and permission in permissions
-            )
-        except (OSError, ValueError, TypeError):
-            return False
+        return permission in granted_permissions(package, self._component_grant_snapshot(package))
 
     def _set_component_permission(self, package, permission, allowed):
-        if permission not in package.permissions:
+        self._set_component_permissions(package, {permission: allowed})
+
+    def _set_component_permissions(self, package, choices):
+        if any(permission not in package.permissions for permission in choices):
             raise ValueError("组件未声明此权限")
         grants = self._read_component_permission_grants()
         fingerprint = self._component_package_fingerprint(package)
@@ -123,41 +119,42 @@ class DashboardComponentHost:
         if not isinstance(current, dict) or current.get("sha256") != fingerprint:
             permissions = set()
         else:
-            current_permissions = current.get("permissions", [])
-            permissions = (
-                set(current_permissions).intersection(package.permissions)
-                if isinstance(current_permissions, list)
-                and all(isinstance(value, str) for value in current_permissions)
-                else set()
-            )
-        if allowed:
-            permissions.add(permission)
-        else:
-            permissions.discard(permission)
+            permissions = granted_permissions(package, current)
+        original_permissions = permissions.copy()
+        for permission, allowed in choices.items():
+            if allowed:
+                permissions.add(permission)
+            else:
+                permissions.discard(permission)
+        if permissions == original_permissions:
+            return
         items = {key: current[key] for key in ITEM_GROUPS
                  if isinstance(current, dict) and current.get("sha256") == fingerprint
                  and isinstance(current.get(key), dict)}
         if permissions or items:
-            grants[package.id] = {
+            updated = {
                 "sha256": fingerprint,
                 "permissions": sorted(permissions),
                 **items,
             }
+            grants[package.id] = updated
         else:
-            grants.pop(package.id, None)
+            grants.pop(package.id)
         self._write_component_permission_grants(grants)
 
     def _write_component_permission_grants(self, grants):
+        content = (json.dumps(grants, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(content) > COMPONENT_GRANTS_LIMIT:
+            raise ValueError("组件权限记录过大")
         self._component_grants_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self._component_grants_path.parent,
+                mode="wb", dir=self._component_grants_path.parent,
                 prefix=".component-permissions-", suffix=".tmp", delete=False,
             ) as stream:
                 temporary = stream.name
-                json.dump(grants, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
             replace_with_retry(temporary, self._component_grants_path)
@@ -197,8 +194,8 @@ class DashboardComponentHost:
             "admin": "以管理员权限运行程序或脚本",
         }
         required = ([required_permission] if required_permission else []) + (["admin"] if action.get("admin") else [])
-        missing = [permission for permission in required
-                   if not self._component_permission_granted(package, permission)]
+        granted = granted_permissions(package, self._component_grant_snapshot(package))
+        missing = [permission for permission in required if permission not in granted]
         if required_permission is None or missing:
             def argument_description(specifications):
                 values = []

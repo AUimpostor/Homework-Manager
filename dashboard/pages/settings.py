@@ -16,7 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from pathlib import Path
-import shutil
+from copy import deepcopy
 import uuid
 
 from PySide6.QtCore import QSize
@@ -40,17 +40,15 @@ from config import (
     desktop_info_items,
     desktop_info_order,
     TRAY_MENU_ACTIONS,
-    backup_directory,
+    create_config_backup,
     create_custom_backup,
     data_directory,
     load_assignment_data,
     save_assignment_data,
-    ensure_backup_layout,
     load_config,
     load_storage,
     load_display_animation_params,
     load_title_theme_params,
-    next_backup_path,
     normalize_desktop_sidebar_items,
     normalize_tray_menu_preferences,
     save_config,
@@ -118,6 +116,9 @@ class DashboardSettingsPage(DashboardPage):
     def _initialize_page_state(self):
         self._loading = True
         self._dirty = False
+        self._dirty_keys = set()
+        self._baselines = {}
+        self._parameter_baselines = {"animation_params": {}, "title_theme_params": {}}
         self._config = load_config(CONFIG_FILE)
         self._subjects = None
         self._animation_params = {}
@@ -126,7 +127,6 @@ class DashboardSettingsPage(DashboardPage):
         self._title_theme_params_link_spec = None
         self._tray_menu_prefs = None
         self._desktop_sidebar_items = None
-        self._saved_desktop_sidebar_items = None
         self._desktop_sidebar_list = None
 
     def _build_ui(self):
@@ -148,6 +148,7 @@ class DashboardSettingsPage(DashboardPage):
             self._loading = True
             try:
                 self._set_control_value(control, self._config.get(spec["key"]))
+                self._baselines[spec["key"]] = deepcopy(self._control_value(control))
                 self._scale_control(control, self._scale)
             finally:
                 self._loading = False
@@ -292,6 +293,7 @@ class DashboardSettingsPage(DashboardPage):
     def _bindings_editing(self):
         self._saved_subjects = self._read_subjects()
         self._subjects = self._saved_subjects.copy()
+        self._baselines["assignment_subjects"] = deepcopy(self._subjects)
         return {
             "subjects": self._subjects,
             "icon": lambda record: record["icon"],
@@ -384,15 +386,19 @@ class DashboardSettingsPage(DashboardPage):
             "添加科目" if index is None else "更改科目", entries=entries,
         )
 
-    def _bindings_desktop(self):
+    def _reset_desktop_settings(self):
         items = normalize_desktop_sidebar_items(
             self._config.get("desktop_sidebar_items")
         )
-        self._desktop_sidebar_items = [dict(item) for item in items]
-        self._saved_desktop_sidebar_items = [dict(item) for item in items]
+        self._desktop_sidebar_items = deepcopy(items)
         self._reset_window_rules()
         self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
         self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
+        for key in ("desktop_sidebar_items", "desktop_window_rules", "desktop_info_items", "desktop_info_order"):
+            self._baselines[key] = deepcopy(self._dirty_value(key))
+
+    def _bindings_desktop(self):
+        self._reset_desktop_settings()
         return {
             "info_positions": [(p, DESKTOP_INFO_POSITION_LABELS[p]) for p in DESKTOP_INFO_POSITIONS],
             "info_items": self._info_records(),
@@ -934,19 +940,67 @@ class DashboardSettingsPage(DashboardPage):
         self._display_range = tuple(int(self._config.get(key, DEFAULT_CONFIG[key])) for key in self.RANGE_KEYS)
         for key, control in self._controls.items():
             self._set_control_value(control, self._config.get(key))
+            self._baselines[key] = deepcopy(self._control_value(control))
+        self._baselines["display_range"] = self._display_range
         self._loading = False
+        self._dirty_keys.clear()
         self._dirty = False
         self.cancel_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.status.setText("更改会在保存后生效")
 
-    def _mark_dirty(self, _key):
+    def _reload_config_state(self, *, reload_subjects=True):
+        self._baselines.clear()
+        if self._subjects is not None:
+            if reload_subjects:
+                self._saved_subjects = self._read_subjects()
+            self._subjects = deepcopy(self._saved_subjects)
+            self._subject_list.set_data(self._subjects)
+            self._baselines["assignment_subjects"] = deepcopy(self._subjects)
+        if self._desktop_sidebar_items is not None:
+            self._reset_desktop_settings()
+            self._refresh_desktop_sidebar_list()
+            self._window_list.set_data(self._window_records())
+            self._info_list.set_data(self._info_records())
+        self._animation_params.clear()
+        self._title_theme_params.clear()
+        for baseline in self._parameter_baselines.values():
+            baseline.clear()
+        self._tray_menu_prefs = None
+        self._load_values()
+
+    def _dirty_value(self, key):
+        if key in self._controls:
+            return self._control_value(self._controls[key])
+        attributes = {
+            "display_range": "_display_range",
+            "assignment_subjects": "_subjects",
+            "desktop_sidebar_items": "_desktop_sidebar_items",
+            "desktop_window_rules": "_window_rules",
+            "desktop_info_items": "_info_items",
+            "desktop_info_order": "_info_order",
+            "tray_menu": "_tray_menu_prefs",
+            "animation_params": "_animation_params",
+            "title_theme_params": "_title_theme_params",
+        }
+        return getattr(self, attributes[key])
+
+    def _mark_dirty(self, key):
         if self._loading:
             return
-        self._dirty = True
-        self.cancel_button.setEnabled(True)
-        self.save_button.setEnabled(True)
-        self.status.setText("有尚未保存的更改")
+        if key in self._parameter_baselines:
+            changed = any(value != self._parameter_baselines[key].get(name)
+                          for name, value in self._dirty_value(key).items())
+        else:
+            changed = self._dirty_value(key) != self._baselines.get(key)
+        if changed:
+            self._dirty_keys.add(key)
+        else:
+            self._dirty_keys.discard(key)
+        self._dirty = bool(self._dirty_keys)
+        self.cancel_button.setEnabled(self._dirty)
+        self.save_button.setEnabled(self._dirty)
+        self.status.setText("有尚未保存的更改" if self._dirty else "更改会在保存后生效")
 
     def _show_cancel_menu(self):
         if not self._dirty:
@@ -957,26 +1011,30 @@ class DashboardSettingsPage(DashboardPage):
         if not self._dirty:
             return
         self.cancel_menu.close()
+        self._reload_config_state(reload_subjects=False)
         if self._subjects is not None:
-            self._subjects = self._saved_subjects.copy()
-            self._subject_list.set_data(self._subjects)
             self._refresh_category_stack_height()
-        if (self._desktop_sidebar_items is not None
-                and self._saved_desktop_sidebar_items is not None):
-            self._desktop_sidebar_items = [
-                dict(item) for item in self._saved_desktop_sidebar_items
-            ]
-            self._refresh_desktop_sidebar_list()
-            self._reset_window_rules()
-            self._window_list.set_data(self._window_records())
-            self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
-            self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
-            self._info_list.set_data(self._info_records())
-        self._animation_params.clear()
-        self._title_theme_params.clear()
-        self._tray_menu_prefs = None
-        self._load_values()
         self.status.setText("更改已取消")
+
+    def _parameter_slider(self, value, minimum, maximum, suffix):
+        try:
+            current = int(value)
+        except (TypeError, ValueError):
+            current = minimum
+        control = NumberSlider(minimum, maximum, suffix, self)
+        control.apply_scale(self._scale)
+        control.setValue(current)
+        return control
+
+    def _show_parameter_editor(self, title, specification, children, commit):
+        entries = _load_dashboard_entries("popup/settings/parameters.json", {
+            "label": specification["label"],
+            "children": children,
+            "close_popup_page": self.dashboard.close_popup_page,
+            "commit": commit,
+            "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup(title, entries=entries)
 
     def _edit_animation_parameters(self, _link=None):
         animation = self._controls["display_animation"].currentData()
@@ -1003,6 +1061,8 @@ class DashboardSettingsPage(DashboardPage):
             self.dashboard.show_message_popup("加载动画参数失败", str(error))
             return
 
+        self._parameter_baselines["animation_params"].setdefault(animation, dict(params))
+
         sliders = {}
         rewind = None
         children = []
@@ -1023,13 +1083,7 @@ class DashboardSettingsPage(DashboardPage):
             if ui is None:
                 raise KeyError("动画参数缺少界面配置: {}".format(key))
             label, minimum, maximum, suffix, note = ui
-            try:
-                current = int(params.get(key, minimum))
-            except (TypeError, ValueError):
-                current = minimum
-            control = NumberSlider(minimum, maximum, suffix, self)
-            control.apply_scale(self._scale)
-            control.setValue(current)
+            control = self._parameter_slider(params.get(key, minimum), minimum, maximum, suffix)
             sliders[key] = control
             children.append({
                 "type": "item",
@@ -1049,20 +1103,10 @@ class DashboardSettingsPage(DashboardPage):
             }
             if rewind is not None:
                 self._animation_params[animation]["fast_rewind"] = rewind.isChecked()
-            self._mark_dirty("display_animation")
+            self._mark_dirty("animation_params")
             self.dashboard.close_popup_page()
 
-        content_entries = _load_dashboard_entries("popup/settings/parameters.json", {
-            "label": specification['label'],
-            "children": children,
-            "close_popup_page": self.dashboard.close_popup_page,
-            "commit": commit,
-            "accent": ACCENT,
-        })
-        self.dashboard.show_top_level_popup(
-            "动画参数",
-            entries=content_entries,
-        )
+        self._show_parameter_editor("动画参数", specification, children, commit)
 
     def _update_title_theme_parameters_link(self, *_args):
         if self._title_theme_params_link is None:
@@ -1087,6 +1131,8 @@ class DashboardSettingsPage(DashboardPage):
             self.dashboard.show_message_popup("加载标题主题参数失败", str(error))
             return
 
+        self._parameter_baselines["title_theme_params"].setdefault(theme, dict(params))
+
         controls = {}
         children = []
         for key, label, kind in specification["parameters"]:
@@ -1099,13 +1145,7 @@ class DashboardSettingsPage(DashboardPage):
                 if ui is None:
                     raise KeyError("标题主题参数缺少界面配置: {}".format(key))
                 minimum, maximum, suffix, note = ui[1:]
-                try:
-                    current = int(value)
-                except (TypeError, ValueError):
-                    current = minimum
-                control = NumberSlider(minimum, maximum, suffix, self)
-                control.apply_scale(self._scale)
-                control.setValue(current)
+                control = self._parameter_slider(value, minimum, maximum, suffix)
             controls[key] = control
             children.append({
                 "type": "item",
@@ -1122,20 +1162,10 @@ class DashboardSettingsPage(DashboardPage):
                 )
                 for key, control in controls.items()
             }
-            self._mark_dirty("title_theme")
+            self._mark_dirty("title_theme_params")
             self.dashboard.close_popup_page()
 
-        content_entries = _load_dashboard_entries("popup/settings/parameters.json", {
-            "label": specification['label'],
-            "children": children,
-            "close_popup_page": self.dashboard.close_popup_page,
-            "commit": commit,
-            "accent": ACCENT,
-        })
-        self.dashboard.show_top_level_popup(
-            "标题主题参数",
-            entries=content_entries,
-        )
+        self._show_parameter_editor("标题主题参数", specification, children, commit)
 
     def _edit_desktop_exit(self, record, _index=None):
         item = self._desktop_sidebar_item(record["id"])
@@ -1188,17 +1218,21 @@ class DashboardSettingsPage(DashboardPage):
         action_labels = dict(TRAY_MENU_ACTIONS)
         action_labels.update({key: f"{package.name}：{item['name']}" for key, package, item in component_items})
 
-        def commit():
+        def preferences():
             old_order = self._config.get("tray_menu_action_order", [])
             old_visible = self._config.get("tray_menu_visible_actions", [])
-            if not isinstance(old_order, list):
-                old_order = []
-            if not isinstance(old_visible, list):
-                old_visible = []
-            hidden_keys = [key for key in old_order if isinstance(key, str) and key.startswith("component:") and key not in order]
-            self._tray_menu_prefs = (
-                list(order) + hidden_keys, [key for key in order if key in visible] + [key for key in hidden_keys if key in old_visible]
-            )
+            old_order = old_order if isinstance(old_order, list) else []
+            old_visible = old_visible if isinstance(old_visible, list) else []
+            hidden = [key for key in old_order if isinstance(key, str)
+                      and key.startswith("component:") and key not in order]
+            return (list(order) + hidden,
+                    [key for key in order if key in visible] + [key for key in hidden if key in old_visible])
+
+        if self._tray_menu_prefs is None:
+            self._baselines["tray_menu"] = preferences()
+
+        def commit():
+            self._tray_menu_prefs = preferences()
             self._mark_dirty("tray_menu")
             self.dashboard.close_popup_page()
 
@@ -1318,18 +1352,23 @@ class DashboardSettingsPage(DashboardPage):
 
     def _save(self):
         updated = load_config(CONFIG_FILE)
-        updated.update(zip(self.RANGE_KEYS, self._display_range))
+        if "display_range" in self._dirty_keys:
+            updated.update(zip(self.RANGE_KEYS, self._display_range))
         for key, control in self._controls.items():
-            updated[key] = self._control_value(control)
+            if key in self._dirty_keys:
+                updated[key] = self._control_value(control)
 
-        if self._tray_menu_prefs is not None:
+        if "tray_menu" in self._dirty_keys:
             order, visible = self._tray_menu_prefs
             updated["tray_menu_action_order"] = list(order)
             updated["tray_menu_visible_actions"] = list(visible)
-        if self._desktop_sidebar_items is not None:
+        if "desktop_window_rules" in self._dirty_keys:
             updated["desktop_window_rules"] = [dict(rule) for rule in self._window_rules]
+        if "desktop_info_items" in self._dirty_keys:
             updated["desktop_info_items"] = desktop_info_items(self._info_items)
+        if "desktop_info_order" in self._dirty_keys:
             updated["desktop_info_order"] = desktop_info_order(self._info_order)
+        if "desktop_sidebar_items" in self._dirty_keys:
             updated["desktop_sidebar_items"] = normalize_desktop_sidebar_items(
                 self._desktop_sidebar_items
             )
@@ -1351,20 +1390,17 @@ class DashboardSettingsPage(DashboardPage):
                 return
 
         try:
-            if self._animation_params or self._title_theme_params:
+            animation_changes = {name: params for name, params in self._animation_params.items()
+                                 if params != self._parameter_baselines["animation_params"].get(name)}
+            theme_changes = {name: params for name, params in self._title_theme_params.items()
+                             if params != self._parameter_baselines["title_theme_params"].get(name)}
+            if animation_changes or theme_changes:
                 create_custom_backup(APPLICATION_DIR)
-                for name, params in self._animation_params.items():
+                for name, params in animation_changes.items():
                     save_display_animation_params(APPLICATION_DIR, name, params)
-                for name, params in self._title_theme_params.items():
+                for name, params in theme_changes.items():
                     save_title_theme_params(APPLICATION_DIR, name, params)
-            if CONFIG_FILE.is_file():
-                ensure_backup_layout(APPLICATION_DIR)
-                backup = next_backup_path(
-                    backup_directory(APPLICATION_DIR, "config"),
-                    ".json.bak",
-                    automatic=True,
-                )
-                shutil.copy2(CONFIG_FILE, backup)
+            create_config_backup(APPLICATION_DIR)
             # Dictionary equality ignores subject order, which both editor views use.
             subjects_changed = self._subjects is not None and self._subjects != self._saved_subjects
             self._save_editing_config(updated)
@@ -1385,20 +1421,7 @@ class DashboardSettingsPage(DashboardPage):
         )
         self._config = updated
         refresh_touch_scrolling(updated)
-        if self._desktop_sidebar_items is not None:
-            normalized = normalize_desktop_sidebar_items(
-                self._desktop_sidebar_items
-            )
-            self._desktop_sidebar_items = [dict(item) for item in normalized]
-            self._saved_desktop_sidebar_items = [
-                dict(item) for item in normalized
-            ]
-        self._animation_params.clear()
-        self._title_theme_params.clear()
-        self._tray_menu_prefs = None
-        self._dirty = False
-        self.cancel_button.setEnabled(False)
-        self.save_button.setEnabled(False)
+        self._reload_config_state()
         self.status.setText("设置已保存")
         try:
             update_stats(APPLICATION_DIR, settings_saved=1)

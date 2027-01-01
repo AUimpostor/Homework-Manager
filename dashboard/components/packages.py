@@ -43,6 +43,7 @@ from dashboard.components import unique_json_keys
 _ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ROUTE = re.compile(r"[a-z][a-z0-9_]{0,31}:[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)*")
 _JSON_LIMIT = 256 * 1024
+COMPONENT_GRANTS_LIMIT = 256 * 1024
 _ARCHIVE_LIMIT = 8 * 1024 * 1024
 _SVG_ICON_LIMIT = 256 * 1024
 _ICO_ICON_LIMIT = 1024 * 1024
@@ -131,28 +132,48 @@ ITEM_GROUPS = {"tray_items": "托盘选项", "startup_items": f"随 {APP_NAME} �
                "shutdown_items": f"随 {APP_NAME} 退出运行"}
 
 
+def read_component_permission_grants(grants_path):
+    try:
+        raw = read_shared_bytes(grants_path, COMPONENT_GRANTS_LIMIT + 1)
+    except FileNotFoundError:
+        return {}
+    if len(raw) > COMPONENT_GRANTS_LIMIT:
+        raise ValueError("组件权限记录过大")
+    grants = _decode(raw)
+    if not isinstance(grants, dict):
+        raise ValueError("组件权限记录无效")
+    return grants
+
+
 def _read_tray_grants(grants_path):
     try:
-        raw = read_shared_bytes(grants_path, 256 * 1024 + 1)
-        if len(raw) <= 256 * 1024:
-            grants = json.loads(raw.decode("utf-8-sig"))
-            if isinstance(grants, dict):
-                return grants
+        return read_component_permission_grants(grants_path)
     except (OSError, ValueError):
-        pass
-    return {}
+        return {}
 
 
-def _verified_decisions(directory, grants, package, group):
+def verified_component_grant(directory, grants, package):
     record = grants.get(package.id)
-    if not isinstance(record, dict) or not isinstance(record.get(group), dict):
+    if not isinstance(record, dict):
         return {}
     try:
         if record.get("sha256") == component_fingerprint(directory, package):
-            return record[group]
+            return record
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return {}
+
+
+def granted_permissions(package, record):
+    permissions = record.get("permissions")
+    if not isinstance(permissions, list) or not all(isinstance(key, str) for key in permissions):
+        return set()
+    return set(package.permissions).intersection(permissions)
+
+
+def _verified_decisions(directory, grants, package, group):
+    record = verified_component_grant(directory, grants, package)
+    return record.get(group) if isinstance(record.get(group), dict) else {}
 
 
 def component_tray_decision(directory, grants_path, package, item_id, group="tray_items"):
@@ -177,35 +198,24 @@ def lifecycle_actions(root, group, report=None):
     directory = root / "components"
     data = root / "data"
     try:
-        with (data / "component_permissions.json").open("rb") as stream:
-            raw = stream.read(_JSON_LIMIT + 1)
-        if len(raw) > _JSON_LIMIT:
-            return
-        grants = _decode(raw)
-        if not isinstance(grants, dict):
-            return
+        grants = read_component_permission_grants(data / "component_permissions.json")
         enabled = active_external_components(data / "components_enabled.json")
-    except FileNotFoundError:
+    except (OSError, ValueError):
         return
     if not any(isinstance(grants.get(key), dict) and grants[key].get(group) for key in enabled):
         return
     for package in discover_components(directory):
         if package.error or package.id not in enabled or not getattr(package, group):
             continue
-        record = grants.get(package.id)
-        if not isinstance(record, dict) or not isinstance(record.get(group), dict):
+        record = verified_component_grant(directory, grants, package)
+        if not isinstance(record.get(group), dict):
             continue
-        try:
-            if record.get("sha256") != component_fingerprint(directory, package):
-                continue
-        except (OSError, ValueError):
-            continue
-        permissions = record.get("permissions")
+        permissions = granted_permissions(package, record)
         for item in getattr(package, group):
             if record[group].get(item["id"]) is not True:
                 continue
             action = item["run"]
-            if (not isinstance(permissions, list) or action["type"] not in permissions
+            if (action["type"] not in permissions
                     or (action.get("admin") and "admin" not in permissions)):
                 if report:
                     report(package.id, group, item["id"], "missing_permission")
@@ -647,6 +657,155 @@ def _validate_card_callback(button, page_ids, data_defaults, used_data_keys, per
              popup_ids=popup_ids, package_id=package_id)
 
 
+def _validate_time_entry(entry, default, data_key):
+    if not isinstance(default, str):
+        raise ValueError(f"time 控件默认值必须是文本：{data_key}")
+    output = entry.get("output", "hh:mm")
+    if not isinstance(output, str) or not output or len(output) > 100:
+        raise ValueError("无效的时间输出格式")
+    tokens = re.findall(r"YYYY|MM|DD|hh|mm|ss", output)
+    remaining = re.sub(r"YYYY|MM|DD|hh|mm|ss", "", output)
+    if not tokens or len(tokens) != len(set(tokens)) or re.search(r"[A-Za-z]", remaining):
+        raise ValueError("无效的时间输出格式")
+    ranges = entry.get("ranges", {})
+    defaults = {
+        "year": (2020, 2050, 1, 9999), "month": (1, 12, 1, 12),
+        "day": (1, 31, 1, 31), "hour": (0, 23, 0, 23),
+        "minute": (0, 59, 0, 59), "second": (0, 59, 0, 59),
+    }
+    if not isinstance(ranges, dict) or set(ranges) - defaults.keys():
+        raise ValueError("无效的时间可选范围")
+    resolved = {}
+    for name, (default_min, default_max, allowed_min, allowed_max) in defaults.items():
+        bounds = ranges.get(name, {})
+        if not isinstance(bounds, dict) or set(bounds) - {"minimum", "maximum"}:
+            raise ValueError(f"无效的时间范围：{name}")
+        minimum = bounds.get("minimum", default_min)
+        maximum = bounds.get("maximum", default_max)
+        if (type(minimum) is not int or type(maximum) is not int
+                or not allowed_min <= minimum <= maximum <= allowed_max):
+            raise ValueError(f"无效的时间范围：{name}")
+        resolved[name] = (minimum, maximum)
+    if "DD" in tokens and "MM" in tokens:
+        year_min, year_max = resolved["year"]
+        month_min, month_max = resolved["month"]
+        day_min = resolved["day"][0]
+        years = range(year_min, year_max + 1) if "YYYY" in tokens else (2024,)
+        if any(day_min > calendar.monthrange(year, month)[1]
+               for year in years
+               for month in range(month_min, month_max + 1)):
+            raise ValueError("日期范围包含没有可选日期的年月")
+    if any(key in entry for key in ("minimum", "maximum", "max_length")):
+        raise ValueError("time 控件不支持范围或 max_length")
+
+
+def _validate_browse_entry(entry, default, data_key):
+    if not isinstance(default, str):
+        raise ValueError(f"browse 控件默认值必须是文本：{data_key}")
+    if any(key in entry for key in ("minimum", "maximum", "max_length")):
+        raise ValueError("browse 控件不支持范围或 max_length")
+    if "file_types" in entry:
+        file_types = entry["file_types"]
+        if isinstance(file_types, str):
+            items = [file_types]
+        elif isinstance(file_types, list) and 1 <= len(file_types) <= 8:
+            items = file_types
+        else:
+            raise ValueError("file_types 必须是字符串或 1 至 8 项字符串列表")
+        for item in items:
+            _string(item, "file_types", 1000 if isinstance(file_types, str) else 200)
+            if any(char in item for char in ("\n", "\r", "\0")):
+                raise ValueError("无效的 file_types")
+
+
+def _validate_list_entry(entry, page_ids, data_defaults, used_data_keys, permissions,
+                         resource_names, runtime_enabled, popup_ids, package_id):
+    _fields(entry, {"type", "schema", "data", "data_key"})
+    schema = entry.get("schema")
+    if not isinstance(schema, dict):
+        raise ValueError("卡片列表必须提供 schema 对象")
+    _fields(schema, {"item", "icon", "add_icon", "empty_text", "key", "reorder", "expandable", "add_entry", "add_title", "add_action", "selection", "on_select", "on_reorder"})
+    item = schema.get("item")
+    if not isinstance(item, dict) or not item:
+        raise ValueError("卡片列表必须声明卡片字段")
+    _fields(item, {"title", "subtitle"})
+    if "title" not in item:
+        raise ValueError("卡片列表必须声明标题字段")
+    fields = set()
+    for field_name in item.values():
+        fields.add(_identifier(field_name, "卡片字段名"))
+    if "key" in schema:
+        _identifier(schema["key"], "卡片标识字段")
+    for key_name in ("icon", "add_icon"):
+        if key_name in schema:
+            _validate_schema_icon(schema[key_name])
+    if "empty_text" in schema:
+        _string(schema["empty_text"], "卡片列表空状态")
+    key = entry.get("data_key")
+    if key is not None:
+        _identifier(key, "组件数据键")
+        if not isinstance(data_defaults.get(key), list) or "data" in entry:
+            raise ValueError("卡片列表数据键必须引用列表默认值，且不能同时指定 data")
+    data = data_defaults[key] if key is not None else entry.get("data")
+    if not isinstance(data, list) or len(data) > 64:
+        raise ValueError("卡片列表数据无效")
+    for record in data:
+        if not isinstance(record, dict) or not fields.issubset(record):
+            raise ValueError("卡片数据必须包含列表 schema 中的字段")
+        for value in record.values():
+            if not isinstance(value, (str, int, float, bool)):
+                raise ValueError("卡片字段值必须是简单文本或数字")
+            _string(str(value), "卡片字段值", 2000)
+    if "reorder" in schema and type(schema["reorder"]) is not bool:
+        raise ValueError("卡片排序选项必须是布尔值")
+    if schema.get("reorder") and key is None:
+        raise ValueError("可排序列表必须绑定组件数据键")
+    if schema.get("selection") not in (None, "first"):
+        raise ValueError("卡片默认选择选项无效")
+    if "on_reorder" in schema and not schema.get("reorder"):
+        raise ValueError("排序回调必须启用拖动排序")
+    for event in ("on_select", "on_reorder"):
+        if event in schema:
+            _validate_card_callback(schema[event], page_ids, data_defaults, used_data_keys,
+                                    permissions, resource_names, runtime_enabled, popup_ids, package_id)
+    if "add_entry" in schema and type(schema["add_entry"]) is not bool:
+        raise ValueError("添加入口选项必须是布尔值")
+    if "add_title" in schema:
+        _string(schema["add_title"], "添加入口标题")
+    expandable = schema.get("expandable", {})
+    _fields(expandable, {"actions"})
+    actions = expandable.get("actions", [])
+    if not isinstance(actions, list) or len(actions) > 8:
+        raise ValueError("卡片动作列表无效")
+    if "add_action" in schema:
+        actions = actions + [schema["add_action"]]
+    for action in actions:
+        if not isinstance(action, dict):
+            raise ValueError("卡片动作必须是对象")
+        action = copy.deepcopy(action)
+        for name, expected in (("label", str), ("enabled", bool), ("visible", bool), ("tool_tip", str)):
+            if name in action:
+                _validate_card_expression(action[name], name, expected)
+                if name == "label" and isinstance(action[name], dict):
+                    action[name] = "action"
+                elif name != "label":
+                    action.pop(name)
+        if "menu_only" in action and type(action.pop("menu_only")) is not bool:
+            raise ValueError("menu_only 必须是布尔值")
+        if action.get("action") in ("toggle_field", "delete_record"):
+            _fields(action, {"label", "action", "field"})
+            _string(action.get("label"), "label")
+            if key is None:
+                raise ValueError("卡片数据动作必须绑定组件数据键")
+            if action["action"] == "toggle_field":
+                _identifier(action.get("field"), "卡片字段")
+            elif "field" in action:
+                raise ValueError("删除卡片动作不能指定字段")
+        else:
+            _validate_card_callback(action, page_ids, data_defaults, used_data_keys,
+                                    permissions, resource_names, runtime_enabled, popup_ids, package_id)
+
+
 def _entries(
     value, page_ids, data_defaults, used_data_keys, depth=0,
     permissions=(), resource_names=(), runtime_enabled=False, popup_ids=(), package_id="",
@@ -675,90 +834,8 @@ def _entries(
             _fields(entry, {"type", "text"})
             _string(entry.get("text"), "text", 8000)
         elif kind == "list":
-            _fields(entry, {"type", "schema", "data", "data_key"})
-            schema = entry.get("schema")
-            if not isinstance(schema, dict):
-                raise ValueError("卡片列表必须提供 schema 对象")
-            _fields(schema, {"item", "icon", "add_icon", "empty_text", "key", "reorder", "expandable", "add_entry", "add_title", "add_action", "selection", "on_select", "on_reorder"})
-            item = schema.get("item")
-            if not isinstance(item, dict) or not item:
-                raise ValueError("卡片列表必须声明卡片字段")
-            _fields(item, {"title", "subtitle"})
-            if "title" not in item:
-                raise ValueError("卡片列表必须声明标题字段")
-            fields = set()
-            for field_name in item.values():
-                fields.add(_identifier(field_name, "卡片字段名"))
-            if "key" in schema:
-                _identifier(schema["key"], "卡片标识字段")
-            for key_name in ("icon", "add_icon"):
-                if key_name in schema:
-                    _validate_schema_icon(schema[key_name])
-            if "empty_text" in schema:
-                _string(schema["empty_text"], "卡片列表空状态")
-            key = entry.get("data_key")
-            if key is not None:
-                _identifier(key, "组件数据键")
-                if not isinstance(data_defaults.get(key), list) or "data" in entry:
-                    raise ValueError("卡片列表数据键必须引用列表默认值，且不能同时指定 data")
-            data = data_defaults[key] if key is not None else entry.get("data")
-            if not isinstance(data, list) or len(data) > 64:
-                raise ValueError("卡片列表数据无效")
-            for record in data:
-                if not isinstance(record, dict) or not fields.issubset(record):
-                    raise ValueError("卡片数据必须包含列表 schema 中的字段")
-                for value in record.values():
-                    if not isinstance(value, (str, int, float, bool)):
-                        raise ValueError("卡片字段值必须是简单文本或数字")
-                    _string(str(value), "卡片字段值", 2000)
-            if "reorder" in schema and type(schema["reorder"]) is not bool:
-                raise ValueError("卡片排序选项必须是布尔值")
-            if schema.get("reorder") and key is None:
-                raise ValueError("可排序列表必须绑定组件数据键")
-            if schema.get("selection") not in (None, "first"):
-                raise ValueError("卡片默认选择选项无效")
-            if "on_reorder" in schema and not schema.get("reorder"):
-                raise ValueError("排序回调必须启用拖动排序")
-            for event in ("on_select", "on_reorder"):
-                if event in schema:
-                    _validate_card_callback(schema[event], page_ids, data_defaults, used_data_keys,
-                                            permissions, resource_names, runtime_enabled, popup_ids, package_id)
-            if "add_entry" in schema and type(schema["add_entry"]) is not bool:
-                raise ValueError("添加入口选项必须是布尔值")
-            if "add_title" in schema:
-                _string(schema["add_title"], "添加入口标题")
-            expandable = schema.get("expandable", {})
-            _fields(expandable, {"actions"})
-            actions = expandable.get("actions", [])
-            if not isinstance(actions, list) or len(actions) > 8:
-                raise ValueError("卡片动作列表无效")
-            if "add_action" in schema:
-                actions = actions + [schema["add_action"]]
-            for action in actions:
-                if not isinstance(action, dict):
-                    raise ValueError("卡片动作必须是对象")
-                action = copy.deepcopy(action)
-                for name, expected in (("label", str), ("enabled", bool), ("visible", bool), ("tool_tip", str)):
-                    if name in action:
-                        _validate_card_expression(action[name], name, expected)
-                        if name == "label" and isinstance(action[name], dict):
-                            action[name] = "action"
-                        elif name != "label":
-                            action.pop(name)
-                if "menu_only" in action and type(action.pop("menu_only")) is not bool:
-                    raise ValueError("menu_only 必须是布尔值")
-                if action.get("action") in ("toggle_field", "delete_record"):
-                    _fields(action, {"label", "action", "field"})
-                    _string(action.get("label"), "label")
-                    if key is None:
-                        raise ValueError("卡片数据动作必须绑定组件数据键")
-                    if action["action"] == "toggle_field":
-                        _identifier(action.get("field"), "卡片字段")
-                    elif "field" in action:
-                        raise ValueError("删除卡片动作不能指定字段")
-                else:
-                    _validate_card_callback(action, page_ids, data_defaults, used_data_keys,
-                                            permissions, resource_names, runtime_enabled, popup_ids, package_id)
+            _validate_list_entry(entry, page_ids, data_defaults, used_data_keys, permissions,
+                                 resource_names, runtime_enabled, popup_ids, package_id)
         elif kind == "item":
             _fields(entry, {
                 "type", "control_type", "data_key", "label", "note",
@@ -790,62 +867,9 @@ def _entries(
                 if "minimum" in entry or "maximum" in entry:
                     raise ValueError("text 控件不支持 minimum/maximum")
             elif control_type == "time":
-                if not isinstance(default, str):
-                    raise ValueError(f"time 控件默认值必须是文本：{data_key}")
-                output = entry.get("output", "hh:mm")
-                if not isinstance(output, str) or not output or len(output) > 100:
-                    raise ValueError("无效的时间输出格式")
-                tokens = re.findall(r"YYYY|MM|DD|hh|mm|ss", output)
-                remaining = re.sub(r"YYYY|MM|DD|hh|mm|ss", "", output)
-                if not tokens or len(tokens) != len(set(tokens)) or re.search(r"[A-Za-z]", remaining):
-                    raise ValueError("无效的时间输出格式")
-                ranges = entry.get("ranges", {})
-                defaults = {
-                    "year": (2020, 2050, 1, 9999), "month": (1, 12, 1, 12),
-                    "day": (1, 31, 1, 31), "hour": (0, 23, 0, 23),
-                    "minute": (0, 59, 0, 59), "second": (0, 59, 0, 59),
-                }
-                if not isinstance(ranges, dict) or set(ranges) - defaults.keys():
-                    raise ValueError("无效的时间可选范围")
-                resolved = {}
-                for name, (default_min, default_max, allowed_min, allowed_max) in defaults.items():
-                    bounds = ranges.get(name, {})
-                    if not isinstance(bounds, dict) or set(bounds) - {"minimum", "maximum"}:
-                        raise ValueError(f"无效的时间范围：{name}")
-                    minimum = bounds.get("minimum", default_min)
-                    maximum = bounds.get("maximum", default_max)
-                    if (type(minimum) is not int or type(maximum) is not int
-                            or not allowed_min <= minimum <= maximum <= allowed_max):
-                        raise ValueError(f"无效的时间范围：{name}")
-                    resolved[name] = (minimum, maximum)
-                if "DD" in tokens and "MM" in tokens:
-                    year_min, year_max = resolved["year"]
-                    month_min, month_max = resolved["month"]
-                    day_min = resolved["day"][0]
-                    years = range(year_min, year_max + 1) if "YYYY" in tokens else (2024,)
-                    if any(day_min > calendar.monthrange(year, month)[1]
-                           for year in years
-                           for month in range(month_min, month_max + 1)):
-                        raise ValueError("日期范围包含没有可选日期的年月")
-                if any(key in entry for key in ("minimum", "maximum", "max_length")):
-                    raise ValueError("time 控件不支持范围或 max_length")
+                _validate_time_entry(entry, default, data_key)
             elif control_type == "browse":
-                if not isinstance(default, str):
-                    raise ValueError(f"browse 控件默认值必须是文本：{data_key}")
-                if any(key in entry for key in ("minimum", "maximum", "max_length")):
-                    raise ValueError("browse 控件不支持范围或 max_length")
-                if "file_types" in entry:
-                    file_types = entry["file_types"]
-                    if isinstance(file_types, str):
-                        items = [file_types]
-                    elif isinstance(file_types, list) and 1 <= len(file_types) <= 8:
-                        items = file_types
-                    else:
-                        raise ValueError("file_types 必须是字符串或 1 至 8 项字符串列表")
-                    for item in items:
-                        _string(item, "file_types", 1000 if isinstance(file_types, str) else 200)
-                        if any(char in item for char in ("\n", "\r", "\0")):
-                            raise ValueError("无效的 file_types")
+                _validate_browse_entry(entry, default, data_key)
             elif control_type == "number":
                 if type(default) is not int:
                     raise ValueError(f"number 控件默认值必须是整数：{data_key}")
@@ -1002,6 +1026,43 @@ def _validate_entry_conditions(entries):
                     raise ValueError(f"{field} 须引用同页开关或下拉框")
 
 
+def _validate_component_runtime(runtime, permissions, data_defaults, names):
+    if not isinstance(runtime, dict):
+        raise ValueError("组件运行时定义必须是对象")
+    if runtime:
+        _fields(runtime, {"program", "args"})
+        runtime_program = _string(runtime.get("program"), "组件运行时程序", 1000)
+        if "worker" not in permissions:
+            raise ValueError("组件运行时必须声明 worker 权限")
+        if _is_command_interpreter(runtime_program):
+            raise ValueError("worker 不能使用命令解释器")
+        _validate_arguments(runtime.get("args", []), data_defaults, names)
+
+
+def _validate_component_items(metadata, data_defaults, permissions, archive_files, runtime):
+    for group, label in ITEM_GROUPS.items():
+        items = metadata[group]
+        if not isinstance(items, list) or len(items) > 16:
+            raise ValueError(f"{label}必须是最多包含 16 项的列表")
+        ids = set()
+        fields = {"id", "name", "run"}
+        if group == "tray_items":
+            fields.update(("default_enabled", "icon"))
+        for item in items:
+            _fields(item, fields)
+            item_id = _identifier(item.get("id"), f"{label} ID")
+            if item_id in ids:
+                raise ValueError(f"{label} ID 重复")
+            ids.add(item_id)
+            _string(item.get("name"), f"{label}名称", 80)
+            if group == "tray_items" and "icon" in item:
+                _validate_icon(item["icon"], "托盘选项图标")
+            if group == "tray_items" and type(item.get("default_enabled")) is not bool:
+                raise ValueError("托盘选项默认状态必须是布尔值")
+            _validate_run_action(item.get("run"), data_defaults, permissions,
+                                 archive_files, runtime_enabled=bool(runtime))
+
+
 def _read_definition(path, *, builtin=False):
     path = Path(path)
     embedded = builtin and getattr(sys, "frozen", False)
@@ -1039,16 +1100,7 @@ def _read_definition(path, *, builtin=False):
             data_descriptions = validate_directory_descriptions(document["description"])
         permissions = metadata["permissions"]
         runtime = _read_member(archive, "components/runtime.json") if "components/runtime.json" in names else {}
-        if not isinstance(runtime, dict):
-            raise ValueError("组件运行时定义必须是对象")
-        if runtime:
-            _fields(runtime, {"program", "args"})
-            runtime_program = _string(runtime.get("program"), "组件运行时程序", 1000)
-            if "worker" not in permissions:
-                raise ValueError("组件运行时必须声明 worker 权限")
-            if _is_command_interpreter(runtime_program):
-                raise ValueError("worker 不能使用命令解释器")
-            _validate_arguments(runtime.get("args", []), data_defaults, names)
+        _validate_component_runtime(runtime, permissions, data_defaults, names)
         version = metadata["version"]
         author = metadata["author"]
         website = metadata["website"]
@@ -1083,27 +1135,7 @@ def _read_definition(path, *, builtin=False):
             if not _ROUTE.fullmatch(route):
                 raise ValueError(f"无效的页面路径：{route}")
         archive_files = set(names)
-        for group, label in ITEM_GROUPS.items():
-            items = metadata[group]
-            if not isinstance(items, list) or len(items) > 16:
-                raise ValueError(f"{label}必须是最多包含 16 项的列表")
-            ids = set()
-            fields = {"id", "name", "run"}
-            if group == "tray_items":
-                fields.update(("default_enabled", "icon"))
-            for item in items:
-                _fields(item, fields)
-                item_id = _identifier(item.get("id"), f"{label} ID")
-                if item_id in ids:
-                    raise ValueError(f"{label} ID 重复")
-                ids.add(item_id)
-                _string(item.get("name"), f"{label}名称", 80)
-                if group == "tray_items" and "icon" in item:
-                    _validate_icon(item["icon"], "托盘选项图标")
-                if group == "tray_items" and type(item.get("default_enabled")) is not bool:
-                    raise ValueError("托盘选项默认状态必须是布尔值")
-                _validate_run_action(item.get("run"), data_defaults, permissions,
-                                     archive_files, runtime_enabled=bool(runtime))
+        _validate_component_items(metadata, data_defaults, permissions, archive_files, runtime)
         if builtin:
             if package_id != "hwm" or package_id != path.name:
                 raise ValueError(f"内置组件 ID 不匹配：{path.name}")

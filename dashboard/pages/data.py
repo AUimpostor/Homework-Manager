@@ -730,10 +730,7 @@ class DashboardDataPage(DashboardPage):
         settings_page = self.dashboard._page_instances.get("settings")
         if settings_page is not None:
             settings_page._config = load_config(CONFIG_FILE)
-            settings_page._animation_params.clear()
-            settings_page._title_theme_params.clear()
-            settings_page._tray_menu_prefs = None
-            settings_page._load_values()
+            settings_page._reload_config_state()
         if self._backup_type == "config":
             self.dashboard.invalidate_assignment_page()
             config = load_config(CONFIG_FILE)

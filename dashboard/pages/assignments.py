@@ -33,7 +33,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from assignment_schedule import WEEKDAYS, assignment_is_visible, normalize_schedule, schedule_snapshot
+from assignment_schedule import (
+    WEEKDAYS, ScheduleEvaluation, assignment_is_visible, normalize_schedule, schedule_snapshot,
+)
 from config import (
     data_directory,
     load_assignment_data,
@@ -283,8 +285,7 @@ class DashboardAssignmentPage(DashboardPage):
             if sorted(order) != list(range(len(entries))):
                 return
             self.assignments[subject] = [entries[index] for index in order]
-            if self._persist_assignments():
-                self._refresh_assignment_views({subject}, updated=assignment_list)
+            self._commit_assignments({subject}, updated=assignment_list)
 
         def scheduled_hidden():
             now = datetime.now()
@@ -337,12 +338,12 @@ class DashboardAssignmentPage(DashboardPage):
             assignment_list.restore_view_state(self._subject_view_state.pop(subject))
         self._assignment_lists[(category_index, subject)] = assignment_list
 
-    def _assignment_card_data(self, subject):
-        now = datetime.now()
+    def _assignment_card_data(self, subject, *, now=None, evaluation=None):
+        now = now or datetime.now()
         data = []
         for assignment in self.assignments.get(subject, []):
             details = []
-            if not assignment_is_visible(assignment, now):
+            if not assignment_is_visible(assignment, now, evaluation=evaluation):
                 details.append("已隐藏")
             if assignment.get("secondary", False):
                 details.append("次要作业")
@@ -355,8 +356,11 @@ class DashboardAssignmentPage(DashboardPage):
             data.append(record)
         return data
 
-    def _track_visibility(self):
-        self._schedule_states, delay = schedule_snapshot([self.assignments], datetime.now())
+    def _track_visibility(self, now=None, evaluation=None):
+        now = now or datetime.now()
+        self._schedule_states, delay = schedule_snapshot(
+            [self.assignments], now, evaluation=evaluation,
+        )
         if delay is None:
             self._visibility_timer.stop()
         else:
@@ -364,7 +368,9 @@ class DashboardAssignmentPage(DashboardPage):
 
     def _refresh_assignment_views(self, subjects=None, *, updated=None):
         previous = self._schedule_states
-        self._track_visibility()
+        now = datetime.now()
+        evaluation = ScheduleEvaluation(now)
+        self._track_visibility(now, evaluation)
         if subjects is not None:
             subjects = set(subjects)
             # 编辑其他科目时也可能恰好跨过计划边界
@@ -381,7 +387,7 @@ class DashboardAssignmentPage(DashboardPage):
             if category != current:
                 self._pending_assignment_views.add(key)
                 continue
-            assignment_list.set_data(self._assignment_card_data(subject))
+            assignment_list.set_data(self._assignment_card_data(subject, now=now, evaluation=evaluation))
             changed = True
         if changed:
             self._refresh_category_stack_height()
@@ -421,19 +427,23 @@ class DashboardAssignmentPage(DashboardPage):
         self.status.setText("作业已保存")
         return True
 
+    def _commit_assignments(self, subjects, *, updated=None):
+        if not self._persist_assignments():
+            return False
+        self._refresh_assignment_views(subjects, updated=updated)
+        return True
+
     def _toggle_assignment_visibility(self, subject, index):
         entry = self.assignments[subject][index]
         if entry.get("schedule") is not None:
             return
         entry["hide"] = not entry.get("hide", False)
         entry["date_modified"] = datetime.now().isoformat(timespec="seconds")
-        if self._persist_assignments():
-            self._refresh_assignment_views({subject})
+        self._commit_assignments({subject})
 
     def _remove_assignment(self, subject, index):
         DashboardSchemaList.remove_item(self.assignments[subject], index)
-        if self._persist_assignments():
-            self._refresh_assignment_views({subject})
+        self._commit_assignments({subject})
 
     def _remove_hidden_assignments(self, subject, include_scheduled):
         now = datetime.now()
@@ -446,15 +456,13 @@ class DashboardAssignmentPage(DashboardPage):
         if len(kept) == len(entries):
             return
         self.assignments[subject] = kept
-        if self._persist_assignments():
-            self._refresh_assignment_views({subject})
+        self._commit_assignments({subject})
 
     def _copy_assignment(self, subject, index):
         duplicate = copy.deepcopy(self.assignments[subject][index])
         duplicate["date_modified"] = datetime.now().isoformat(timespec="seconds")
         DashboardSchemaList.add_item(self.assignments[subject], duplicate)
-        if self._persist_assignments():
-            self._refresh_assignment_views({subject})
+        self._commit_assignments({subject})
 
     def _move_assignment(self, subject, index):
         targets = [key for key in self._assignment_subjects if key != subject]
@@ -477,8 +485,7 @@ class DashboardAssignmentPage(DashboardPage):
             moved = DashboardSchemaList.remove_item(self.assignments[subject], index)
             moved["date_modified"] = datetime.now().isoformat(timespec="seconds")
             DashboardSchemaList.add_item(self.assignments.setdefault(target, []), moved)
-            if self._persist_assignments():
-                self._refresh_assignment_views({subject, target})
+            self._commit_assignments({subject, target})
 
         entries = _load_dashboard_entries("popup/assignment/move.json", {
             "selector": selector, "close": self.dashboard.close_popup_page,
@@ -486,14 +493,195 @@ class DashboardAssignmentPage(DashboardPage):
         })
         self.dashboard.show_top_level_popup("移动作业", entries=entries)
 
-    def _open_assignment_editor(self, subject, index=None):
-        editing = index is not None
-        original = dict(self.assignments[subject][index]) if editing else {}
-        content = QWidget()
-        form = QVBoxLayout(content)
-        # 高度动画期间同步更新表单下限，避免外层滚动页挤压上方控件
-        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+    @staticmethod
+    def _load_dictionary_config():
+        config = load_config(CONFIG_FILE)
+        buttons = config.get("assignment_dictionary_buttons", [])
+        # 缺省配置可能与 DEFAULT_CONFIG 共享列表，写入前先分离
+        return config, list(buttons) if isinstance(buttons, list) else []
 
+    def _save_dictionary_change(self, index, item, expected, *, action, refresh=None):
+        config, buttons = self._load_dictionary_config()
+        if index is not None and (
+            buttons != expected or not 0 <= index < len(buttons)
+        ):
+            if refresh is not None:
+                refresh(buttons)
+            self.dashboard.show_message_popup(action + "失败", "词典条目已发生变化，请重新打开")
+            return False
+        if index is None:
+            buttons.append(item)
+        elif item is None:
+            del buttons[index]
+        else:
+            buttons[index] = {**buttons[index], **item}
+        config["assignment_dictionary_buttons"] = buttons
+        try:
+            save_config(CONFIG_FILE, config)
+        except (OSError, TypeError, ValueError) as error:
+            self.dashboard.show_message_popup(action + "失败", str(error))
+            return False
+        if refresh is not None:
+            refresh(buttons)
+        return True
+
+    def _open_dictionary_button_editor(self, subject, refresh_dictionary_buttons,
+                                       button_index=None, initial=None, expected=None):
+        initial = initial or {}
+        name_input = SettingsLineEdit(initial.get("display_name", ""))
+        name_input.apply_scale(self._scale)
+        name_input.setMaxLength(20)
+        subject_input = SettingsComboBox()
+        subject_input.apply_scale(self._scale)
+        subject_input.addItem("全局", "global")
+        for option_subject in self._assignment_subjects:
+            subject_input.addItem(
+                self._subject_names[option_subject],
+                option_subject,
+            )
+        initial_subject = initial.get(
+            "subject", subject if button_index is None else "global"
+        )
+        subject_position = subject_input.findData(initial_subject)
+        subject_input.setCurrentIndex(
+            subject_position if subject_position >= 0 else 0
+        )
+        content_input = LongTextEdit(initial.get("content", ""))
+        content_input.set_token_matcher(
+            lambda text: (match for match, _ in _dictionary_fields(text))
+        )
+        content_input.apply_scale(self._scale)
+        def show_format_editor(is_choice):
+            prompt = SettingsLineEdit("")
+            prompt.apply_scale(self._scale)
+            prompt.setPlaceholderText("例如：选择页码类型" if is_choice else "例如：描述")
+            entries = _load_dashboard_entries("popup/assignment/dictionary_field.json", {
+                "label": "提示", "control": prompt,
+            })
+            if is_choice:
+                options = []
+                option_ids = count()
+
+                def edit_option(record=None, index=None):
+                    fields = []
+                    option_entries = []
+                    for title, key in (("显示名称", "name"), ("插入内容", "value")):
+                        field = SettingsLineEdit(record[key] if record else "")
+                        field.apply_scale(self._scale)
+                        option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_field.json", {
+                            "label": title, "control": field,
+                        }))
+                        fields.append(field)
+                    name, result = fields
+                    result.setPlaceholderText("留空时不插入文字")
+
+                    def save_option():
+                        title, value = name.text().strip(), result.text().strip()
+                        if not title or any(c in title + value for c in "%|:\n"):
+                            self.dashboard.show_message_popup(
+                                "输入无效", "请填写显示名称，且不要使用 %、| 或 :"
+                            )
+                            return
+                        item = {
+                            "id": record["id"] if record else next(option_ids),
+                            "name": title, "value": value,
+                            "subtitle": value or "不插入文字",
+                        }
+                        if index is None:
+                            DashboardSchemaList.add_item(options, item)
+                        else:
+                            options[index] = item
+                        list_entry["widget"].set_data(options)
+                        self.dashboard.close_popup_page()
+
+                    option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
+                        "close": self.dashboard.close_popup_page, "commit": save_option,
+                        "label": "保存" if record else "添加", "accent": ACCENT,
+                    }))
+                    self.dashboard.show_top_level_popup(
+                        "编辑选项" if record else "添加选项", entries=option_entries
+                    )
+
+                def delete_option(_record, index):
+                    DashboardSchemaList.remove_item(options, index)
+                    list_entry["widget"].set_data(options)
+
+                def reorder_options(records, _order):
+                    options[:] = records
+
+                choice_entries = _load_dashboard_entries("popup/assignment/dictionary_choices.json", {
+                    "options": options, "edit": edit_option, "delete": delete_option,
+                    "reorder": reorder_options,
+                })
+                list_entry = choice_entries[1]
+                entries.extend(choice_entries)
+            def insert_format():
+                if is_choice and not options:
+                    self.dashboard.show_message_popup("输入无效", "请至少添加一个选项")
+                    return
+                description = prompt.text().strip()
+                if not description or any(c in description for c in "%|:\n"):
+                    self.dashboard.show_message_popup("输入无效", "请填写提示，且不要使用 %、| 或 :")
+                    return
+                if is_choice:
+                    choices = "|".join(item["name"] + ":" + item["value"] for item in options)
+                    template = f"%choose:{description}:({choices})%"
+                else:
+                    template = f"%input:{description}%"
+                content_input.textCursor().insertText(template)
+                self.dashboard.close_popup_page()
+                content_input.setFocus()
+            entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
+                "close": self.dashboard.close_popup_page, "commit": insert_format,
+                "label": "插入格式", "accent": ACCENT,
+            }))
+            self.dashboard.show_top_level_popup(
+                "插入格式 - 选择" if is_choice else "插入格式 - 输入文本",
+                entries=entries,
+            )
+
+        def save_dictionary_button():
+            display_name = name_input.text().strip()
+            value = content_input.toPlainText()
+            if not display_name:
+                self.dashboard.show_message_popup(
+                    "输入无效", "显示名称不能为空"
+                )
+                name_input.setFocus()
+                return
+            if len(display_name) > 20:
+                self.dashboard.show_message_popup(
+                    "输入无效", "显示名称最多 20 个字符"
+                )
+                name_input.setFocus()
+                return
+            if not value:
+                self.dashboard.show_message_popup(
+                    "输入无效", "内容不能为空"
+                )
+                content_input.setFocus()
+                return
+            updated = {
+                "display_name": display_name,
+                "content": value,
+                "subject": subject_input.currentData(),
+            }
+            if self._save_dictionary_change(button_index, updated, expected, action="保存",
+                                            refresh=refresh_dictionary_buttons):
+                self.dashboard.close_popup_page()
+
+        entries = _load_dashboard_entries("popup/assignment/dictionary_entry.json", {
+            "name": name_input, "subject": subject_input, "content": content_input,
+            "choose": lambda: show_format_editor(True),
+            "input": lambda: show_format_editor(False),
+            "close": self.dashboard.close_popup_page, "save": save_dictionary_button,
+            "save_label": "保存" if button_index is not None else "添加", "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup(
+            "变更词典条目" if button_index is not None else "添加词典条目", entries=entries,
+        )
+
+    def _build_assignment_dictionary(self, subject, text_editor):
         dictionary_scroll = QScrollArea()
         dictionary_scroll.setObjectName("assignmentDictionaryScroll")
         dictionary_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -520,89 +708,6 @@ class DashboardAssignmentPage(DashboardPage):
         dictionary_layout.setContentsMargins(0, 0, 0, 0)
         dictionary_scroll.setWidget(dictionary_host)
 
-        class AssignmentTextEdit(LongTextEdit):
-            def __init__(editor_self, text):
-                super().__init__(text)
-                editor_self.has_input_position = False
-                editor_self.textChanged.connect(editor_self._remember_input_position)
-
-            def _remember_input_position(editor_self):
-                editor_self.has_input_position = True
-
-            def mousePressEvent(editor_self, event):
-                editor_self.has_input_position = True
-                super().mousePressEvent(event)
-
-            def keyPressEvent(editor_self, event):
-                editor_self.has_input_position = True
-                super().keyPressEvent(event)
-
-        text_editor = AssignmentTextEdit(original.get("assignment", ""))
-        initial_text = text_editor.toPlainText()
-        text_editor.apply_scale(self._scale)
-        format_row = QHBoxLayout()
-        format_row.setContentsMargins(0, 0, 0, 0)
-        format_row.setSpacing(max(4, round(6 * self._scale)))
-        format_buttons = []
-        for item in _load_dashboard_entries("popup/assignment/format_buttons.json"):
-            label, glyph, marker = item["label"], chr(int(item["glyph"], 16)), item["marker"]
-            button = DashboardColorButton("", customizable_color=False)
-            button.setAccessibleName(label)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.apply_scale(self._scale)
-            button_size = max(28, round(34 * self._scale))
-            icon_size = max(14, round(17 * self._scale))
-            button.setFixedSize(button_size, button_size)
-            button.setIcon(make_icon(glyph, "#25252a", icon_size))
-            button.setIconSize(QSize(icon_size, icon_size))
-            format_buttons.append(button)
-
-            def apply_format(marker=marker):
-                cursor = text_editor.textCursor()
-                if not cursor.hasSelection():
-                    return
-                # Qt 光标以 UTF-16 计数，只重写选区涉及的完整行
-                start, end = cursor.selectionStart(), cursor.selectionEnd()
-                cursor.setPosition(start)
-                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-                base = cursor.position()
-                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-                cursor.movePosition(
-                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-                )
-                source = cursor.selectedText().replace("\u2029", "\n")
-                encoded = source.encode("utf-16-le")
-                result, left, right = toggle_inline_style(
-                    source,
-                    len(encoded[:2 * (start - base)].decode("utf-16-le")),
-                    len(encoded[:2 * (end - base)].decode("utf-16-le")),
-                    marker,
-                )
-                if result == source:
-                    return
-                cursor.insertText(result)
-                cursor.setPosition(base + len(result[:left].encode("utf-16-le")) // 2)
-                cursor.setPosition(
-                    base + len(result[:right].encode("utf-16-le")) // 2,
-                    QTextCursor.MoveMode.KeepAnchor,
-                )
-                text_editor.setTextCursor(cursor)
-
-            button.clicked.connect(
-                lambda _checked=False, apply=apply_format: apply()
-            )
-            format_row.addWidget(button)
-
-        def update_format_buttons():
-            enabled = text_editor.textCursor().hasSelection()
-            for button in format_buttons:
-                button.setEnabled(enabled)
-
-        text_editor.cursorPositionChanged.connect(update_format_buttons)
-        text_editor.selectionChanged.connect(update_format_buttons)
-        text_editor.textChanged.connect(update_format_buttons)
-        update_format_buttons()
-        format_row.addStretch(1)
         dictionary_row = QHBoxLayout()
         dictionary_row.setContentsMargins(0, 0, 0, 0)
         dictionary_stack = QStackedWidget()
@@ -699,12 +804,7 @@ class DashboardAssignmentPage(DashboardPage):
 
         expand_button.clicked.connect(toggle_dictionary_expanded)
 
-        def load_dictionary_buttons():
-            configured = load_config(CONFIG_FILE).get(
-                "assignment_dictionary_buttons", []
-            )
-            if not isinstance(configured, list):
-                return []
+        def visible_dictionary_buttons(configured):
             return [
                 (index, item) for index, item in enumerate(configured)
                 if isinstance(item, dict)
@@ -774,207 +874,30 @@ class DashboardAssignmentPage(DashboardPage):
             self.dashboard.show_top_level_popup("填写词典内容", entries=entries)
             update_preview()
 
-        def open_dictionary_button_editor(button_index=None, initial=None):
-            initial = initial or {}
-            name_input = SettingsLineEdit(initial.get("display_name", ""))
-            name_input.apply_scale(self._scale)
-            name_input.setMaxLength(20)
-            subject_input = SettingsComboBox()
-            subject_input.apply_scale(self._scale)
-            subject_input.addItem("全局", "global")
-            for option_subject in self._assignment_subjects:
-                subject_input.addItem(
-                    self._subject_names[option_subject],
-                    option_subject,
-                )
-            initial_subject = initial.get(
-                "subject", subject if button_index is None else "global"
-            )
-            subject_position = subject_input.findData(initial_subject)
-            subject_input.setCurrentIndex(
-                subject_position if subject_position >= 0 else 0
-            )
-            content_input = LongTextEdit(initial.get("content", ""))
-            content_input.set_token_matcher(
-                lambda text: (match for match, _ in _dictionary_fields(text))
-            )
-            content_input.apply_scale(self._scale)
-            def show_format_editor(is_choice):
-                prompt = SettingsLineEdit("")
-                prompt.apply_scale(self._scale)
-                prompt.setPlaceholderText("例如：选择页码类型" if is_choice else "例如：描述")
-                entries = _load_dashboard_entries("popup/assignment/dictionary_field.json", {
-                    "label": "提示", "control": prompt,
-                })
-                if is_choice:
-                    options = []
-                    option_ids = count()
-
-                    def edit_option(record=None, index=None):
-                        fields = []
-                        option_entries = []
-                        for title, key in (("显示名称", "name"), ("插入内容", "value")):
-                            field = SettingsLineEdit(record[key] if record else "")
-                            field.apply_scale(self._scale)
-                            option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_field.json", {
-                                "label": title, "control": field,
-                            }))
-                            fields.append(field)
-                        name, result = fields
-                        result.setPlaceholderText("留空时不插入文字")
-
-                        def save_option():
-                            title, value = name.text().strip(), result.text().strip()
-                            if not title or any(c in title + value for c in "%|:\n"):
-                                self.dashboard.show_message_popup(
-                                    "输入无效", "请填写显示名称，且不要使用 %、| 或 :"
-                                )
-                                return
-                            item = {
-                                "id": record["id"] if record else next(option_ids),
-                                "name": title, "value": value,
-                                "subtitle": value or "不插入文字",
-                            }
-                            if index is None:
-                                DashboardSchemaList.add_item(options, item)
-                            else:
-                                options[index] = item
-                            list_entry["widget"].set_data(options)
-                            self.dashboard.close_popup_page()
-
-                        option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
-                            "close": self.dashboard.close_popup_page, "commit": save_option,
-                            "label": "保存" if record else "添加", "accent": ACCENT,
-                        }))
-                        self.dashboard.show_top_level_popup(
-                            "编辑选项" if record else "添加选项", entries=option_entries
-                        )
-
-                    def delete_option(_record, index):
-                        DashboardSchemaList.remove_item(options, index)
-                        list_entry["widget"].set_data(options)
-
-                    def reorder_options(records, _order):
-                        options[:] = records
-
-                    choice_entries = _load_dashboard_entries("popup/assignment/dictionary_choices.json", {
-                        "options": options, "edit": edit_option, "delete": delete_option,
-                        "reorder": reorder_options,
-                    })
-                    list_entry = choice_entries[1]
-                    entries.extend(choice_entries)
-                def insert_format():
-                    if is_choice and not options:
-                        self.dashboard.show_message_popup("输入无效", "请至少添加一个选项")
-                        return
-                    description = prompt.text().strip()
-                    if not description or any(c in description for c in "%|:\n"):
-                        self.dashboard.show_message_popup("输入无效", "请填写提示，且不要使用 %、| 或 :")
-                        return
-                    if is_choice:
-                        choices = "|".join(item["name"] + ":" + item["value"] for item in options)
-                        template = f"%choose:{description}:({choices})%"
-                    else:
-                        template = f"%input:{description}%"
-                    content_input.textCursor().insertText(template)
-                    self.dashboard.close_popup_page()
-                    content_input.setFocus()
-                entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
-                    "close": self.dashboard.close_popup_page, "commit": insert_format,
-                    "label": "插入格式", "accent": ACCENT,
-                }))
-                self.dashboard.show_top_level_popup(
-                    "插入格式 - 选择" if is_choice else "插入格式 - 输入文本",
-                    entries=entries,
-                )
-
-            def save_dictionary_button():
-                display_name = name_input.text().strip()
-                value = content_input.toPlainText()
-                if not display_name:
-                    self.dashboard.show_message_popup(
-                        "输入无效", "显示名称不能为空"
-                    )
-                    name_input.setFocus()
-                    return
-                if len(display_name) > 20:
-                    self.dashboard.show_message_popup(
-                        "输入无效", "显示名称最多 20 个字符"
-                    )
-                    name_input.setFocus()
-                    return
-                if not value:
-                    self.dashboard.show_message_popup(
-                        "输入无效", "内容不能为空"
-                    )
-                    content_input.setFocus()
-                    return
-                config = load_config(CONFIG_FILE)
-                buttons = config.get("assignment_dictionary_buttons", [])
-                if not isinstance(buttons, list):
-                    buttons = []
-                updated = {
-                    "display_name": display_name,
-                    "content": value,
-                    "subject": subject_input.currentData(),
-                }
-                if button_index is None:
-                    buttons.append(updated)
-                elif 0 <= button_index < len(buttons):
-                    buttons[button_index] = updated
-                else:
-                    self.dashboard.show_message_popup(
-                        "保存失败", "词典条目已不存在"
-                    )
-                    return
-                config["assignment_dictionary_buttons"] = buttons
-                try:
-                    save_config(CONFIG_FILE, config)
-                except (OSError, TypeError, ValueError) as error:
-                    self.dashboard.show_message_popup("保存失败", str(error))
-                    return
-                self.dashboard.close_popup_page()
-                refresh_dictionary_buttons()
-
-            entries = _load_dashboard_entries("popup/assignment/dictionary_entry.json", {
-                "name": name_input, "subject": subject_input, "content": content_input,
-                "choose": lambda: show_format_editor(True),
-                "input": lambda: show_format_editor(False),
-                "close": self.dashboard.close_popup_page, "save": save_dictionary_button,
-                "save_label": "保存" if button_index is not None else "添加", "accent": ACCENT,
-            })
-            self.dashboard.show_top_level_popup(
-                "变更词典条目" if button_index is not None else "添加词典条目", entries=entries,
+        def open_dictionary_button_editor(button_index=None, initial=None, expected=None):
+            self._open_dictionary_button_editor(
+                subject, refresh_dictionary_buttons, button_index, initial, expected
             )
 
-        def delete_dictionary_button(button_index):
-            config = load_config(CONFIG_FILE)
-            buttons = config.get("assignment_dictionary_buttons", [])
-            if not isinstance(buttons, list) or not 0 <= button_index < len(buttons):
-                return
-            del buttons[button_index]
-            config["assignment_dictionary_buttons"] = buttons
-            try:
-                save_config(CONFIG_FILE, config)
-            except (OSError, TypeError, ValueError) as error:
-                self.dashboard.show_message_popup("删除失败", str(error))
-                return
-            refresh_dictionary_buttons()
+        def delete_dictionary_button(button_index, expected):
+            self._save_dictionary_change(button_index, None, expected, action="删除",
+                                         refresh=refresh_dictionary_buttons)
 
-        def show_dictionary_button_menu(button, button_index, item):
+        def show_dictionary_button_menu(button, button_index, item, expected):
             menu = self.dashboard._new_action_menu()
             menu.addAction("插入").triggered.connect(
                 lambda _checked=False: append_dictionary_content(item["content"])
             )
             menu.addAction("删除").triggered.connect(
-                lambda _checked=False: delete_dictionary_button(button_index)
+                lambda _checked=False: delete_dictionary_button(button_index, expected)
             )
             menu.addAction("变更").triggered.connect(
                 lambda _checked=False:
-                open_dictionary_button_editor(button_index, item)
+                open_dictionary_button_editor(button_index, item, expected)
             )
             self.dashboard._popup_action_menu(menu, button, align_left=True)
 
+        dictionary_snapshot = []
         dictionary_button_widgets = []
         dictionary_add_buttons = []
 
@@ -993,14 +916,10 @@ class DashboardAssignmentPage(DashboardPage):
             )
 
             def open_menu(_position, target=button):
-                config = load_config(CONFIG_FILE)
-                configured = config.get("assignment_dictionary_buttons", [])
                 index = target.property("dictionaryIndex")
-                if (isinstance(configured, list) and isinstance(index, int)
-                        and 0 <= index < len(configured)
-                        and isinstance(configured[index], dict)):
+                if isinstance(index, int) and 0 <= index < len(dictionary_snapshot):
                     show_dictionary_button_menu(
-                        target, index, configured[index]
+                        target, index, dictionary_snapshot[index], dictionary_snapshot
                     )
 
             button.customContextMenuRequested.connect(open_menu)
@@ -1017,8 +936,10 @@ class DashboardAssignmentPage(DashboardPage):
                 layout.addWidget(button)
             return button
 
-        def refresh_dictionary_buttons():
-            visible_buttons = load_dictionary_buttons()
+        def refresh_dictionary_buttons(configured):
+            nonlocal dictionary_snapshot
+            dictionary_snapshot = configured
+            visible_buttons = visible_dictionary_buttons(configured)
             while len(dictionary_button_widgets) > len(visible_buttons):
                 buttons = dictionary_button_widgets.pop()
                 for layout, button in zip(
@@ -1086,7 +1007,184 @@ class DashboardAssignmentPage(DashboardPage):
                 set_dictionary_height(dictionary_state["collapsed_height"])
             QTimer.singleShot(0, update_expanded_height)
 
-        refresh_dictionary_buttons()
+        _, configured = self._load_dictionary_config()
+        refresh_dictionary_buttons(configured)
+
+        return dictionary_row
+
+    def _build_assignment_schedule(self, original, hide):
+        schedule_type = SettingsComboBox()
+        schedule_type.apply_scale(self._scale)
+        schedule_type.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        current_schedule = original.get("schedule")
+        weekday_host = QWidget()
+        weekday_layout = QHBoxLayout(weekday_host)
+        weekday_layout.setContentsMargins(0, 0, 0, 0)
+        weekday_checks = {}
+        selected_days = set(
+            current_schedule.get("weekdays", [])
+            if current_schedule and current_schedule.get("type") == "weekly"
+            else []
+        )
+        for name, day in WEEKDAYS:
+            check = SettingsSwitch(name, show_state_text=False)
+            check.apply_scale(self._scale)
+            check.setChecked(day in selected_days)
+            weekday_checks[day] = check
+            weekday_layout.addWidget(check)
+        range_start = SettingsTimeEdit(self.dashboard, include_date=True)
+        range_start.setText(
+            current_schedule.get("start", "").replace("T", " ")
+            if current_schedule and current_schedule.get("type") == "date_time"
+            else ""
+        )
+        range_end = SettingsTimeEdit(self.dashboard, include_date=True)
+        range_end.setText(
+            current_schedule.get("end", "").replace("T", " ")
+            if current_schedule and current_schedule.get("type") == "date_time"
+            else ""
+        )
+        for field in (range_start, range_end):
+            field.apply_scale(self._scale)
+        schedule_entries = _load_dashboard_entries("popup/assignment/schedule.json", {
+            "type": schedule_type, "weekdays": weekday_host,
+            "start": range_start, "end": range_end,
+        })
+        schedule_spec = next(item for entry in schedule_entries for item in entry.get("children", ())
+                             if item.get("id") == "schedule_type")
+        for value, label in schedule_spec["choices"]:
+            schedule_type.addItem(label, value)
+        if current_schedule:
+            schedule_type.setCurrentIndex(schedule_type.findData(current_schedule.get("type")))
+        def update_schedule_controls():
+            hide.setEnabled(schedule_type.currentData() == "none")
+
+        schedule_type.currentIndexChanged.connect(update_schedule_controls)
+        def read_schedule():
+            schedule = None
+            kind = schedule_type.currentData()
+            if kind == "always":
+                schedule = normalize_schedule({"type": "always"})
+            elif kind == "weekly":
+                schedule = normalize_schedule({
+                    "type": "weekly",
+                    "weekdays": [
+                        day for day, control in weekday_checks.items()
+                        if control.isChecked()
+                    ],
+                    "all_day": True,
+                })
+            elif kind == "date_time":
+                values = {}
+                for field, control in (
+                    ("start", range_start), ("end", range_end)
+                ):
+                    value = control.text().strip()
+                    if value:
+                        values[field] = datetime.strptime(
+                            value, "%Y-%m-%d %H:%M"
+                        ).isoformat(timespec="minutes")
+                schedule = normalize_schedule({
+                    "type": "date_time", **values
+                })
+            return schedule
+
+        return schedule_entries, read_schedule, update_schedule_controls
+
+    def _open_assignment_editor(self, subject, index=None):
+        editing = index is not None
+        original = dict(self.assignments[subject][index]) if editing else {}
+        content = QWidget()
+        form = QVBoxLayout(content)
+        # 高度动画期间同步更新表单下限，避免外层滚动页挤压上方控件
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+
+        class AssignmentTextEdit(LongTextEdit):
+            def __init__(editor_self, text):
+                super().__init__(text)
+                editor_self.has_input_position = False
+                editor_self.textChanged.connect(editor_self._remember_input_position)
+
+            def _remember_input_position(editor_self):
+                editor_self.has_input_position = True
+
+            def mousePressEvent(editor_self, event):
+                editor_self.has_input_position = True
+                super().mousePressEvent(event)
+
+            def keyPressEvent(editor_self, event):
+                editor_self.has_input_position = True
+                super().keyPressEvent(event)
+
+        text_editor = AssignmentTextEdit(original.get("assignment", ""))
+        initial_text = text_editor.toPlainText()
+        text_editor.apply_scale(self._scale)
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.setSpacing(max(4, round(6 * self._scale)))
+        format_buttons = []
+        for item in _load_dashboard_entries("popup/assignment/format_buttons.json"):
+            label, glyph, marker = item["label"], chr(int(item["glyph"], 16)), item["marker"]
+            button = DashboardColorButton("", customizable_color=False)
+            button.setAccessibleName(label)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.apply_scale(self._scale)
+            button_size = max(28, round(34 * self._scale))
+            icon_size = max(14, round(17 * self._scale))
+            button.setFixedSize(button_size, button_size)
+            button.setIcon(make_icon(glyph, "#25252a", icon_size))
+            button.setIconSize(QSize(icon_size, icon_size))
+            format_buttons.append(button)
+
+            def apply_format(marker=marker):
+                cursor = text_editor.textCursor()
+                if not cursor.hasSelection():
+                    return
+                # Qt 光标以 UTF-16 计数，只重写选区涉及的完整行
+                start, end = cursor.selectionStart(), cursor.selectionEnd()
+                cursor.setPosition(start)
+                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+                base = cursor.position()
+                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+                )
+                source = cursor.selectedText().replace("\u2029", "\n")
+                encoded = source.encode("utf-16-le")
+                result, left, right = toggle_inline_style(
+                    source,
+                    len(encoded[:2 * (start - base)].decode("utf-16-le")),
+                    len(encoded[:2 * (end - base)].decode("utf-16-le")),
+                    marker,
+                )
+                if result == source:
+                    return
+                cursor.insertText(result)
+                cursor.setPosition(base + len(result[:left].encode("utf-16-le")) // 2)
+                cursor.setPosition(
+                    base + len(result[:right].encode("utf-16-le")) // 2,
+                    QTextCursor.MoveMode.KeepAnchor,
+                )
+                text_editor.setTextCursor(cursor)
+
+            button.clicked.connect(
+                lambda _checked=False, apply=apply_format: apply()
+            )
+            format_row.addWidget(button)
+
+        def update_format_buttons():
+            enabled = text_editor.textCursor().hasSelection()
+            for button in format_buttons:
+                button.setEnabled(enabled)
+
+        text_editor.cursorPositionChanged.connect(update_format_buttons)
+        text_editor.selectionChanged.connect(update_format_buttons)
+        text_editor.textChanged.connect(update_format_buttons)
+        update_format_buttons()
+        format_row.addStretch(1)
+        dictionary_row = self._build_assignment_dictionary(subject, text_editor)
 
         properties = QHBoxLayout()
         hide = SettingsSwitch("隐藏", show_state_text=False)
@@ -1138,51 +1236,7 @@ class DashboardAssignmentPage(DashboardPage):
         }
         advanced_options.clicked.connect(open_advanced_options)
 
-        schedule_type = SettingsComboBox()
-        schedule_type.apply_scale(self._scale)
-        schedule_type.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        current_schedule = original.get("schedule")
-        weekday_host = QWidget()
-        weekday_layout = QHBoxLayout(weekday_host)
-        weekday_layout.setContentsMargins(0, 0, 0, 0)
-        weekday_checks = {}
-        selected_days = set(
-            current_schedule.get("weekdays", [])
-            if current_schedule and current_schedule.get("type") == "weekly"
-            else []
-        )
-        for name, day in WEEKDAYS:
-            check = SettingsSwitch(name, show_state_text=False)
-            check.apply_scale(self._scale)
-            check.setChecked(day in selected_days)
-            weekday_checks[day] = check
-            weekday_layout.addWidget(check)
-        range_start = SettingsTimeEdit(self.dashboard, include_date=True)
-        range_start.setText(
-            current_schedule.get("start", "").replace("T", " ")
-            if current_schedule and current_schedule.get("type") == "date_time"
-            else ""
-        )
-        range_end = SettingsTimeEdit(self.dashboard, include_date=True)
-        range_end.setText(
-            current_schedule.get("end", "").replace("T", " ")
-            if current_schedule and current_schedule.get("type") == "date_time"
-            else ""
-        )
-        for field in (range_start, range_end):
-            field.apply_scale(self._scale)
-        schedule_entries = _load_dashboard_entries("popup/assignment/schedule.json", {
-            "type": schedule_type, "weekdays": weekday_host,
-            "start": range_start, "end": range_end,
-        })
-        schedule_spec = next(item for entry in schedule_entries for item in entry.get("children", ())
-                             if item.get("id") == "schedule_type")
-        for value, label in schedule_spec["choices"]:
-            schedule_type.addItem(label, value)
-        if current_schedule:
-            schedule_type.setCurrentIndex(schedule_type.findData(current_schedule.get("type")))
+        schedule_entries, read_schedule, update_schedule_controls = self._build_assignment_schedule(original, hide)
         blocks = _load_dashboard_entries("popup/assignment/editor.json", {
             "format": format_row, "text": text_editor, "dictionary": dictionary_row,
             "properties": properties, "schedule": schedule_entries,
@@ -1199,10 +1253,6 @@ class DashboardAssignmentPage(DashboardPage):
             else:
                 raise ValueError(f"未知作业编辑器区块: {block['type']}")
 
-        def update_schedule_controls():
-            hide.setEnabled(schedule_type.currentData() == "none")
-
-        schedule_type.currentIndexChanged.connect(update_schedule_controls)
         update_schedule_controls()
         form.addStretch(1)
 
@@ -1219,32 +1269,7 @@ class DashboardAssignmentPage(DashboardPage):
                 text_editor.setFocus()
                 return
             try:
-                schedule = None
-                kind = schedule_type.currentData()
-                if kind == "always":
-                    schedule = normalize_schedule({"type": "always"})
-                elif kind == "weekly":
-                    schedule = normalize_schedule({
-                        "type": "weekly",
-                        "weekdays": [
-                            day for day, control in weekday_checks.items()
-                            if control.isChecked()
-                        ],
-                        "all_day": True,
-                    })
-                elif kind == "date_time":
-                    values = {}
-                    for field, control in (
-                        ("start", range_start), ("end", range_end)
-                    ):
-                        value = control.text().strip()
-                        if value:
-                            values[field] = datetime.strptime(
-                                value, "%Y-%m-%d %H:%M"
-                            ).isoformat(timespec="minutes")
-                    schedule = normalize_schedule({
-                        "type": "date_time", **values
-                    })
+                schedule = read_schedule()
             except ValueError as error:
                 self.dashboard.show_message_popup("计划无效", str(error))
                 return
@@ -1268,8 +1293,7 @@ class DashboardAssignmentPage(DashboardPage):
                 entry.update(changed)
             else:
                 DashboardSchemaList.add_item(self.assignments.setdefault(subject, []), changed)
-            if self._persist_assignments():
-                self._refresh_assignment_views({subject})
+            if self._commit_assignments({subject}):
                 self.dashboard.close_popup_page()
 
         footer_entries = _load_dashboard_entries("popup/assignment/editor_footer.json", {

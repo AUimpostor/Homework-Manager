@@ -41,7 +41,7 @@ from dashboard.releases import (
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
-from dashboard.components.packages import ITEM_GROUPS
+from dashboard.components.packages import ITEM_GROUPS, granted_permissions
 from runtime import request_main_action
 from dashboard.widgets.lists import DashboardSchemaList
 
@@ -318,22 +318,27 @@ class DashboardAppPage(DashboardPage):
             description += "\n传递参数：" + "、".join(arguments)
         return description
 
-    def _show_item_permissions(self, package, items, apply=None):
+    def _show_item_permissions(self, package, items, apply=None, record=None):
         choices = {}
         rows = []
+        if record is None:
+            record = self.dashboard._component_grant_snapshot(package)
+        permissions = granted_permissions(package, record)
         for (group, item_id), item in items.items():
-            granted = self.dashboard._component_tray_decision(package, item_id, group)
+            decisions = record.get(group)
+            granted = decisions.get(item_id) if isinstance(decisions, dict) else None
             choices[group, item_id] = granted is True
             detail = self._tray_action_description(item)
             if group != "tray_items":
                 action = item["run"]
                 required = [action["type"]] + (["admin"] if action.get("admin") else [])
-                missing = [p for p in required if not self.dashboard._component_permission_granted(package, p)]
+                missing = [p for p in required if p not in permissions]
                 if missing:
                     detail += "\n缺少所需权限：" + "、".join(missing)
             rows.append({"group": group, "id": item_id, "name": item["name"],
                          "detail": detail, "status": "已授权" if granted is True else "未授权",
                          "timing": ITEM_GROUPS[group]})
+        initial_choices = choices.copy()
 
         def key(record):
             return record["group"], record["id"]
@@ -367,7 +372,10 @@ class DashboardAppPage(DashboardPage):
 
         def save():
             try:
-                self.dashboard._save_component_items(package, choices)
+                changes = choices if apply else {key: value for key, value in choices.items()
+                                                 if value != initial_choices[key]}
+                if changes:
+                    self.dashboard._save_component_items(package, changes)
             except (OSError, ValueError) as error:
                 self.dashboard.show_message_popup("组件权限未保存", str(error))
                 return
@@ -391,10 +399,12 @@ class DashboardAppPage(DashboardPage):
             if self._set_component_enabled(package.id, enabled):
                 finished()
 
+        record = self.dashboard._component_grant_snapshot(package) if enabled else {}
         pending = {(group, item["id"]): item for group in ITEM_GROUPS for item in getattr(package, group)
-                   if enabled and self.dashboard._component_tray_decision(package, item["id"], group) is None}
+                   if enabled and (not isinstance(record.get(group), dict)
+                                   or type(record[group].get(item["id"])) is not bool)}
         if pending:
-            self._show_item_permissions(package, pending, apply)
+            self._show_item_permissions(package, pending, apply, record)
         else:
             apply()
 
@@ -422,29 +432,34 @@ class DashboardAppPage(DashboardPage):
                     "label": f"管理{label}权限",
                     "callback": lambda items=items: self._show_item_permissions(package, items),
                 }]})
+        record = self.dashboard._component_grant_snapshot(package)
+        granted = granted_permissions(package, record)
         permission_choices = {}
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
-            control.setChecked(
-                self.dashboard._component_permission_granted(package, permission)
-            )
+            control.setChecked(permission in granted)
             permission_choices[permission] = control.isChecked()
             control.toggled.connect(
                 lambda checked, key=permission, widget=control:
                     self._stage_component_permission(package, key, checked, widget, permission_choices)
             )
             entries.append({"type": "checkbox", "label": label, "control": control})
+        initial_choices = permission_choices.copy()
         if package.permissions:
             def commit_permissions():
                 try:
-                    for permission, allowed in permission_choices.items():
-                        self.dashboard._set_component_permission(package, permission, allowed)
-                        if not allowed:
-                            self.dashboard._component_runtime.stop_permission(package.id, permission)
+                    changes = {key: value for key, value in permission_choices.items()
+                               if value != initial_choices[key]}
+                    if changes:
+                        self.dashboard._set_component_permissions(package, changes)
                 except (OSError, ValueError) as error:
                     self.dashboard.show_message_popup("组件权限未保存", str(error))
                     return
+                # 即使授权记录已失效，之前启动的进程也需要响应本次撤销
+                for permission, allowed in changes.items():
+                    if not allowed:
+                        self.dashboard._component_runtime.stop_permission(package.id, permission)
                 self._refresh_components()
                 self.dashboard.close_popup_page()
             entries.append({"type": "actions", "footer": True, "buttons": [

@@ -151,110 +151,127 @@ def build_page_content(
     if not isinstance(entries, (list, tuple)):
         raise TypeError("entries 必须是 list 或 tuple")
 
-    scale = getattr(page, "_scale", 1.0)
-    if components is None:
-        components = DashboardComponents()
+    renderer = _PageRenderer(
+        page, components if components is not None else DashboardComponents(),
+        color_button_class, schema_list_class, action_connector, separator_builder, accent,
+    )
+    for entry in entries:
+        renderer.add_entry(content, entry)
+    renderer.components.refresh()
+    return content
 
-    def note_label(note):
-        if note is None or str(note).strip() == "":
-            return None
-        label = MarkdownLabel(str(note))
-        label.setObjectName("settingsRowDescription")
-        label.setWordWrap(True)
-        label.setIndent(0)
-        label.setMargin(0)
-        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        return label
 
-    def dispatch_link(spec):
-        action = spec.get("action")
-        mode = spec.get("mode", "auto")
-        if mode in ("goto", "select"):
-            if not callable(action):
-                raise TypeError(f"{mode} 链接的 action 必须是 callable")
+def _note_label(note):
+    if note is None or str(note).strip() == "":
+        return None
+    label = MarkdownLabel(str(note))
+    label.setObjectName("settingsRowDescription")
+    label.setWordWrap(True)
+    label.setIndent(0)
+    label.setMargin(0)
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    return label
+
+def _dispatch_link(spec):
+    action = spec.get("action")
+    mode = spec.get("mode", "auto")
+    if mode in ("goto", "select"):
+        if not callable(action):
+            raise TypeError(f"{mode} 链接的 action 必须是 callable")
+        action()
+    elif mode == "browser":
+        if not isinstance(action, str) or not action.strip():
+            raise ValueError("browser 链接必须提供非空 URL")
+        QDesktopServices.openUrl(QUrl(action))
+    elif mode == "auto":
+        if callable(action):
             action()
-        elif mode == "browser":
-            if not isinstance(action, str) or not action.strip():
-                raise ValueError("browser 链接必须提供非空 URL")
+        elif isinstance(action, str) and action.strip():
             QDesktopServices.openUrl(QUrl(action))
-        elif mode == "auto":
-            if callable(action):
-                action()
-            elif isinstance(action, str) and action.strip():
-                QDesktopServices.openUrl(QUrl(action))
-            else:
-                raise ValueError("link 项必须提供 callable 或 URL action")
         else:
-            raise ValueError(f"未知 link mode: {mode!r}")
+            raise ValueError("link 项必须提供 callable 或 URL action")
+    else:
+        raise ValueError(f"未知 link mode: {mode!r}")
 
-    def add_link(layout, spec):
+
+class _PageRenderer:
+    def __init__(self, page, components, color_button_class, schema_list_class,
+                 action_connector, separator_builder, accent):
+        self.page = page
+        self.scale = getattr(page, "_scale", 1.0)
+        self.components = components
+        self.color_button_class = color_button_class
+        self.schema_list_class = schema_list_class
+        self.action_connector = action_connector
+        self.separator_builder = separator_builder
+        self.accent = accent
+
+    def add_link(self, layout, spec):
         if not isinstance(spec, dict) or not spec.get("label"):
             raise ValueError("link 必须是包含 label 的词典")
-        label = SettingsLink(spec["label"], accent)
+        label = SettingsLink(spec["label"], self.accent)
         label.setObjectName("settingsLink")
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.LinksAccessibleByMouse
             | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
         )
-        label.linkActivated.connect(lambda _href, item=spec: dispatch_link(item))
+        label.linkActivated.connect(lambda _href, item=spec: _dispatch_link(item))
         spec["widget"] = label
-        components.register(spec, label)
+        self.components.register(spec, label)
         layout.addWidget(label)
-        note = note_label(spec.get("note"))
+        note = _note_label(spec.get("note"))
         if note is not None:
             layout.addWidget(note)
         return label
 
-    def add_item(layout, spec):
+    def add_item(self, layout, spec):
         control = spec.get("control")
-        if control is None and page is not None and spec.get("control_type"):
-            control = page._create_page_control(spec)
+        if control is None and self.page is not None and spec.get("control_type"):
+            control = self.page._create_page_control(spec)
             spec["control"] = control
         if not isinstance(control, QWidget):
             raise TypeError("item 必须提供 QWidget control 或合法 control_type")
         if isinstance(control, (SettingsLineEdit, SensitiveLineEdit, SettingsComboBox, SettingsBrowseEdit)):
-            control.apply_scale(scale)
+            control.apply_scale(self.scale)
         row = QWidget()
         row_layout = QVBoxLayout(row)
-        pad = round(12 * scale)
+        pad = round(12 * self.scale)
         row_layout.setContentsMargins(0, pad, 0, pad)
-        row_layout.setSpacing(max(4, round(8 * scale)))
-        text_host = QWidget()
-        text_layout = QVBoxLayout(text_host)
-        text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(max(3, round(6 * scale)))
-        if spec.get("label"):
-            name = MarkdownLabel(str(spec["label"]))
-            name.setObjectName("settingsRowLabel")
-            text_layout.addWidget(name)
-        note = note_label(spec.get("note"))
-        if note is not None:
-            text_layout.addWidget(note)
+        row_layout.setSpacing(max(4, round(8 * self.scale)))
+        note = _note_label(spec.get("note"))
         if spec.get("label") or note is not None:
+            text_host = QWidget()
+            text_layout = QVBoxLayout(text_host)
+            text_layout.setContentsMargins(0, 0, 0, 0)
+            text_layout.setSpacing(max(3, round(6 * self.scale)))
+            if spec.get("label"):
+                name = MarkdownLabel(str(spec["label"]))
+                name.setObjectName("settingsRowLabel")
+                text_layout.addWidget(name)
+            if note is not None:
+                text_layout.addWidget(note)
             row_layout.addWidget(text_host)
-        else:
-            text_host.deleteLater()
         if spec.get("full_width"):
             row_layout.addWidget(control)
         else:
             row_layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(row)
         spec["row"] = row
-        components.register(spec, control)
-        if page is not None and hasattr(page, "_search_items"):
-            page._search_items.append({
+        self.components.register(spec, control)
+        if self.page is not None and hasattr(self.page, "_search_items"):
+            self.page._search_items.append({
                 "title": spec.get("label", ""),
                 "description": spec.get("note", ""),
-                "category_index": getattr(page, "_current_category_index", 0),
-                "glyph": getattr(page, "_current_category_glyph", ""),
+                "category_index": getattr(self.page, "_current_category_index", 0),
+                "glyph": getattr(self.page, "_current_category_glyph", ""),
                 "row": row,
             })
         return row
 
-    def add_text(layout, spec):
+    def add_text(self, layout, spec):
         host = QWidget()
         vertical = QVBoxLayout(host)
-        vertical.setContentsMargins(0, 0, 0, round(10 * scale))
+        vertical.setContentsMargins(0, 0, 0, round(10 * self.scale))
         vertical.setSpacing(0)
         label = MarkdownLabel(str(spec.get("text", "")))
         label.setObjectName("settingsPageDescription")
@@ -263,14 +280,14 @@ def build_page_content(
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vertical.addWidget(label)
         for link_spec in spec.get("links", []):
-            add_link(vertical, link_spec)
+            self.add_link(vertical, link_spec)
         layout.addWidget(host)
         spec["widget"] = label
-        components.register(spec, label)
-        components.bind_text(spec, label)
+        self.components.register(spec, label)
+        self.components.bind_text(spec, label)
         return host
 
-    def add_checkbox(layout, spec):
+    def add_checkbox(self, layout, spec):
         checkbox = spec.get("control")
         if not isinstance(checkbox, QCheckBox):
             checkbox = SettingsSwitch(str(spec.get("label", "")), show_state_text=False)
@@ -278,121 +295,123 @@ def build_page_content(
             checkbox.setObjectName(spec.get("object_name", "settingsControl"))
         apply_scale = getattr(checkbox, "apply_scale", None)
         if callable(apply_scale):
-            apply_scale(scale)
+            apply_scale(self.scale)
         links = spec.get("links") or ([spec["link"]] if spec.get("link") else [])
         if links:
             row = QHBoxLayout()
-            row.setSpacing(round(12 * scale))
+            row.setSpacing(round(12 * self.scale))
             row.addWidget(checkbox)
             for link_spec in links:
-                add_link(row, link_spec).setWordWrap(True)
+                self.add_link(row, link_spec).setWordWrap(True)
             row.setStretch(row.count() - 1, 1)
             layout.addLayout(row)
         else:
             layout.addWidget(checkbox)
         spec["widget"] = checkbox
-        components.register(spec, checkbox)
+        self.components.register(spec, checkbox)
         return checkbox
 
-    def add_actions(layout, spec):
+    def add_actions(self, layout, spec):
         actions = spec.get("buttons")
         if not isinstance(actions, (list, tuple)) or not actions:
             raise ValueError("actions 必须提供非空 buttons")
         host = QWidget()
         row = QHBoxLayout(host)
-        row.setContentsMargins(0, round(8 * scale), 0, round(8 * scale))
-        row.setSpacing(round(8 * scale))
+        row.setContentsMargins(0, round(8 * self.scale), 0, round(8 * self.scale))
+        row.setSpacing(round(8 * self.scale))
         for action in actions:
             if not isinstance(action, dict) or not action.get("label"):
                 raise ValueError("actions.buttons 项必须提供 label")
-            button = color_button_class(str(action["label"]), parent=host)
+            button = self.color_button_class(str(action["label"]), parent=host)
             if action.get("color"):
                 button.setColor(action["color"])
-            button.apply_scale(scale)
+            button.apply_scale(self.scale)
             button.setEnabled(action.get("enabled", True))
-            action_connector(button, action, page)
+            self.action_connector(button, action, self.page)
             action["button"] = button
-            components.register(action, button)
+            self.components.register(action, button)
             row.addWidget(button)
         row.addStretch(1)
         layout.addWidget(host)
         return host
 
-    def add_entry(layout, spec):
+    def add_title(self, layout, spec):
+        host = QWidget()
+        vertical = QVBoxLayout(host)
+        vertical.setContentsMargins(0, 0, 0, 0)
+        vertical.setSpacing(0)
+        label = MarkdownLabel(str(spec.get("label", spec.get("text", ""))))
+        label.setObjectName("settingsSectionTitle")
+        if layout.count() == 0:
+            label.setProperty("firstSection", True)
+        label.setIndent(0)
+        label.setMargin(0)
+        label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        vertical.addWidget(label)
+        note = _note_label(spec.get("note"))
+        if note is not None:
+            vertical.addWidget(note)
+        for child in spec.get("children", []):
+            if child.get("type") not in ("item", "link", "text"):
+                raise ValueError("title children 仅支持 item/link/text")
+            self.add_entry(vertical, child)
+        layout.addWidget(host)
+        return host
+
+    def add_list(self, layout, spec):
+        schema = spec.get("schema")
+        if not isinstance(schema, dict):
+            raise TypeError("list entry 必须提供 schema 词典")
+        list_widget = self.schema_list_class(schema, spec.get("data", []), self.page)
+        list_widget.setObjectName(
+            spec.get("object_name", "dashboardSchemaListHost")
+        )
+        layout.addWidget(list_widget, 0, Qt.AlignmentFlag.AlignLeft)
+        if callable(spec.get("on_selection_changed")):
+            list_widget.selectionChanged.connect(
+                spec["on_selection_changed"]
+            )
+        spec["widget"] = list_widget
+        self.components.register(spec, list_widget)
+        return list_widget
+
+    def add_separator(self, layout, spec):
+        buttons = spec.get("buttons", [])
+        if not isinstance(buttons, (list, tuple)):
+            raise TypeError("separator.buttons 必须是 list 或 tuple")
+        if any(not isinstance(button, dict) or button.get("type") not in ("primary", "secondary")
+               for button in buttons):
+            raise ValueError("separator.buttons 仅支持 primary/secondary 按钮")
+        host, button_components = self.separator_builder(self.page, list(reversed(buttons)), flow=True)
+        if not buttons:
+            host.setFixedHeight(1)
+        for button, widget in zip(reversed(buttons), button_components.buttons):
+            button["button"] = widget
+            self.components.register(button, widget)
+            self.components.buttons.append(widget)
+        spec["widget"] = host
+        self.components.register(spec, host)
+        layout.addWidget(host)
+        return host
+
+    _builders = {
+        "title": add_title,
+        "item": add_item,
+        "list": add_list,
+        "link": add_link,
+        "text": add_text,
+        "checkbox": add_checkbox,
+        "actions": add_actions,
+        "separator": add_separator,
+    }
+
+    def add_entry(self, layout, spec):
         if not isinstance(spec, dict):
             raise TypeError("页面条目必须是词典")
         kind = spec.get("type")
-        if kind == "title":
-            host = QWidget()
-            vertical = QVBoxLayout(host)
-            vertical.setContentsMargins(0, 0, 0, 0)
-            vertical.setSpacing(0)
-            label = MarkdownLabel(str(spec.get("label", spec.get("text", ""))))
-            label.setObjectName("settingsSectionTitle")
-            if layout.count() == 0:
-                label.setProperty("firstSection", True)
-            label.setIndent(0)
-            label.setMargin(0)
-            label.setAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            )
-            vertical.addWidget(label)
-            note = note_label(spec.get("note"))
-            if note is not None:
-                vertical.addWidget(note)
-            for child in spec.get("children", []):
-                if child.get("type") not in ("item", "link", "text"):
-                    raise ValueError("title children 仅支持 item/link/text")
-                add_entry(vertical, child)
-            layout.addWidget(host)
-            return host
-        if kind == "item":
-            return add_item(layout, spec)
-        if kind == "list":
-            schema = spec.get("schema")
-            if not isinstance(schema, dict):
-                raise TypeError("list entry 必须提供 schema 词典")
-            list_widget = schema_list_class(schema, spec.get("data", []), page)
-            list_widget.setObjectName(
-                spec.get("object_name", "dashboardSchemaListHost")
-            )
-            layout.addWidget(list_widget, 0, Qt.AlignmentFlag.AlignLeft)
-            if callable(spec.get("on_selection_changed")):
-                list_widget.selectionChanged.connect(
-                    spec["on_selection_changed"]
-                )
-            spec["widget"] = list_widget
-            components.register(spec, list_widget)
-            return list_widget
-        if kind == "link":
-            return add_link(layout, spec)
-        if kind == "text":
-            return add_text(layout, spec)
-        if kind == "checkbox":
-            return add_checkbox(layout, spec)
-        if kind == "actions":
-            return add_actions(layout, spec)
-        if kind == "separator":
-            buttons = spec.get("buttons", [])
-            if not isinstance(buttons, (list, tuple)):
-                raise TypeError("separator.buttons 必须是 list 或 tuple")
-            if any(not isinstance(button, dict) or button.get("type") not in ("primary", "secondary")
-                   for button in buttons):
-                raise ValueError("separator.buttons 仅支持 primary/secondary 按钮")
-            host, button_components = separator_builder(page, list(reversed(buttons)), flow=True)
-            if not buttons:
-                host.setFixedHeight(1)
-            for button, widget in zip(reversed(buttons), button_components.buttons):
-                button["button"] = widget
-                components.register(button, widget)
-                components.buttons.append(widget)
-            spec["widget"] = host
-            components.register(spec, host)
-            layout.addWidget(host)
-            return host
-        raise ValueError(f"未知页面内容类型: {kind!r}")
-
-    for entry in entries:
-        add_entry(content, entry)
-    components.refresh()
-    return content
+        builder = self._builders.get(kind) if isinstance(kind, str) else None
+        if builder is None:
+            raise ValueError(f"未知页面内容类型: {kind!r}")
+        return builder(self, layout, spec)
