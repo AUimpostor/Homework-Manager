@@ -314,6 +314,16 @@ def _paint_pixel_border(
     return thickness
 
 
+def pixel_fill_rect(widget):
+    """返回覆盖完整物理像素的填充矩形，避免小数缩放下边缘被裁剪"""
+    ratio = widget.devicePixelRatioF()
+    if ratio <= 0:
+        return QRectF(widget.rect())
+    width = max(float(widget.width()), math.ceil(widget.width() * ratio - 1e-6) / ratio)
+    height = max(float(widget.height()), math.ceil(widget.height() * ratio - 1e-6) / ratio)
+    return QRectF(0.0, 0.0, width, height)
+
+
 def paint_radial_reveal(painter, rect, origin, color, progress, feather=None):
     """以 origin 为圆心向外铺开带羽化边缘的颜色，progress 为 0 到 1"""
     progress = min(1.0, max(0.0, progress))

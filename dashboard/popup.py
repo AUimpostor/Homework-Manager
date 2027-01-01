@@ -179,6 +179,7 @@ class PopupBackButton(QPushButton):
         if opacity <= 0.0:
             return
         painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setOpacity(opacity)
         painter.setPen(color)
         center_x = self._arrow_left_padding + QFontMetrics(
@@ -197,14 +198,15 @@ class PopupBackButton(QPushButton):
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.fillRect(self.rect(), QColor(theme_color("#ffffff")))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        rect = pixel_fill_rect(self)
+        painter.fillRect(rect, QColor(theme_color("#ffffff")))
         progress = min(1.0, max(0.0, self._accent_progress))
         if progress > 0.0:
             origin = self._accent_origin
             if origin is None:
                 origin = QPointF(0.0, float(self.height()) / 2.0)
-            paint_radial_reveal(painter, self.rect(), origin, QColor(ACCENT), progress)
+            paint_radial_reveal(painter, rect, origin, QColor(ACCENT), progress)
         painter.setFont(self._arrow_font)
         idle = QColor(theme_color("#242328"))
         active = QColor("#17272a" if DARK_MODE else "#ffffff")

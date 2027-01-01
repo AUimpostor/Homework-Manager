@@ -31,7 +31,7 @@ from dashboard.constants import (
     RESIZE_HIT_WIDTH,
 )
 from dashboard.theme import DARK_MODE, theme_color
-from dashboard.widgets.painting import _paint_pixel_border, paint_radial_reveal
+from dashboard.widgets.painting import _paint_pixel_border, paint_radial_reveal, pixel_fill_rect
 from dashboard.window_effects import CloseSnapshot, ResizeSnapshot, minimize_slide
 
 
@@ -108,13 +108,14 @@ class CaptionButton(QPushButton):
             super().paintEvent(event)
             return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         progress = min(1.0, max(0.0, self._reveal_progress))
         paint_radial_reveal(
-            painter, self.rect(),
+            painter, pixel_fill_rect(self),
             QPointF(self.width() / 2.0, self.height() / 2.0),
             QColor(theme_color("#315e7d")), progress,
         )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setFont(self.font())
         glyph = self.text()
         idle_text = QColor(theme_color("#1c1b20"))
