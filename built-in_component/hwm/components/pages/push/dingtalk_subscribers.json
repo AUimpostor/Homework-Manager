@@ -1,5 +1,5 @@
 {
-  "category": {"id": "dingtalk", "display_name": "钉钉", "content": "管理钉钉接收群组", "glyph": "E902", "index": 2},
+  "category": {"id": "dingtalk", "display_name": "钉钉", "content": "管理钉钉接收群组", "glyph": "E945", "index": 2},
   "entries": [
     {
       "type": "title",
@@ -18,7 +18,7 @@
         },
         "icon": {
           "field": "enabled",
-          "enabled": "E902",
+          "enabled": "E945",
           "disabled": "EA39"
         },
         "reorder_callback": {
@@ -64,9 +64,8 @@
       "type": "title",
       "label": "服务说明",
       "children": [
-        {"type": "text", "text": "实际的推送服务由钉钉提供（钉钉自定义机器人）\n\n每个机器人每分钟最多发送 20 条消息，发送过于频繁可能触发限流\n\n如果启用了加签，请填写加签密钥\n\n以钉钉官方信息为准，参见："},
-        {"type": "link", "label": "访问钉钉网站", "mode": "browser", "action": "https://www.dingtalk.com"},
-        {"type": "link", "label": "查看自定义机器人文档", "mode": "browser", "action": "https://dingtalk.apifox.cn/doc-3550006"}
+        {"type": "text", "text": "HWM 通过钉钉自定义机器人服务发送群消息，发送时会将消息内容和目标群的机器人访问令牌提交给钉钉\n\n请确认你有权向目标群发布相关内容，遵守钉钉开放平台规则\n\n你的推送可能受到钉钉平台的限制和审核\n\n以钉钉官方信息为准，参见："},
+        {"type": "link", "label": "访问钉钉开放平台", "mode": "browser", "action": "https://open.dingtalk.com/"}
       ]
     }
   ]
