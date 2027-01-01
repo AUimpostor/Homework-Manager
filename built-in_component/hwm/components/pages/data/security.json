@@ -1,10 +1,13 @@
 {
-  "category": {"display_name": "安全", "content": "管理凭据库和密码", "glyph": "E72E", "index": 2},
+  "category": {
+    "display_name": "安全",
+    "glyph": "E72E",
+    "index": 2
+  },
   "entries": [
     {
       "type": "title",
-      "label": "凭据库",
-      "note": "集中加密和管理密码、密钥等敏感信息"
+      "label": "凭据库"
     },
     {
       "type": "actions",
@@ -12,17 +15,23 @@
         {
           "id": "manage",
           "label": "管理凭据库",
-          "callback": { "$binding": "manage_vault" }
+          "callback": {
+            "$binding": "manage_vault"
+          }
         },
         {
           "label": "设置凭据库密码",
           "category": 0,
-          "callback": { "$binding": "vault_password" }
+          "callback": {
+            "$binding": "vault_password"
+          }
         },
         {
           "label": "更改凭据库密码",
           "category": 1,
-          "callback": { "$binding": "vault_password" }
+          "callback": {
+            "$binding": "vault_password"
+          }
         }
       ]
     }

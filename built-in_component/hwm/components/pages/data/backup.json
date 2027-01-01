@@ -1,5 +1,9 @@
 {
-  "category": {"display_name": "档案", "content": "管理档案", "glyph": "E777", "index": 1},
+  "category": {
+    "display_name": "档案",
+    "glyph": "E777",
+    "index": 1
+  },
   "entries": [
     {
       "type": "item",
