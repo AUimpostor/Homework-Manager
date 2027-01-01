@@ -57,9 +57,26 @@ def dashboard_colors(config):
     return dark, accent
 
 
+DEFAULT_SPLASH_BACKGROUND = "#315E7D"
+
+
+def splash_background(config, accent=None):
+    """解析仪表盘等待画面背景色，默认使用亮色模式的强调色"""
+    mode = config.get("dashboard_splash_background", "custom")
+    if mode == "windows":
+        return windows_accent_color() or DEFAULT_SPLASH_BACKGROUND
+    if mode == "accent":
+        return accent if accent is not None else dashboard_colors(config)[1]
+    color = config.get("dashboard_custom_splash_background")
+    if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        return color
+    return DEFAULT_SPLASH_BACKGROUND
+
+
 _config = load_config(CONFIG_FILE)
 COLOR_MODE = _config.get("dashboard_color", "windows")
 DARK_MODE, ACCENT = dashboard_colors(_config)
+SPLASH_BACKGROUND = splash_background(_config, ACCENT)
 SECONDARY_ACCENT = "#315E7D" if DARK_MODE else "#4c8db4"
 
 

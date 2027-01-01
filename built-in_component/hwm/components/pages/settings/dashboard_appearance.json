@@ -52,6 +52,25 @@
           "visible_when": {"key": "dashboard_accent", "equals": "custom"},
           "control_type": "color",
           "label": "自定义强调色"
+        },
+        {
+          "type": "item",
+          "key": "dashboard_splash_background",
+          "control_type": "combo",
+          "label": "仪表盘等待画面背景色",
+          "note": "考虑到直接使用强调色在一些情况下很刺眼……仪表盘等待画面使用独立的背景色",
+          "choices": [
+            ["custom", "自定义（默认）"],
+            ["windows", "Windows"],
+            ["accent", "强调色"]
+          ]
+        },
+        {
+          "type": "item",
+          "key": "dashboard_custom_splash_background",
+          "visible_when": {"key": "dashboard_splash_background", "equals": "custom"},
+          "control_type": "color",
+          "label": "自定义等待画面背景色"
         }
       ]
     }

@@ -33,8 +33,7 @@ from config import load_storage
 from dashboard.constants import MIN_DASHBOARD_WIDTH
 from dashboard.resources import CONFIG_FILE
 from dashboard.scaling import _target_screen, compute_ui_scale
-from dashboard.theme import ACCENT
-from dashboard.widgets.painting import _paint_pixel_border
+from dashboard.theme import SPLASH_BACKGROUND
 from runtime import (
     close_splash_event, create_splash_event, open_splash_event, splash_mapping,
     wait_for_splash_event, SPLASH_TIMEOUT,
@@ -44,7 +43,7 @@ from runtime import (
 class StartupSplash(QWidget):
     ENTER_DURATION = 100
     FADE_DURATION = 150
-    BACKGROUND = ACCENT
+    BACKGROUND = SPLASH_BACKGROUND
     # 淡出并隐藏后发出，通知主窗口接管前台
     faded = Signal()
     # 入场动画播放完毕后发出，供冷启动延后构造主窗口
@@ -147,11 +146,9 @@ class StartupSplash(QWidget):
         painter.translate(center)
         painter.scale(ratio, ratio)
         painter.translate(-center)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        # 关闭抗锯齿让背景完整覆盖边缘像素，避免透明窗口出现半透明缝隙
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.fillRect(self.rect(), QColor(self.BACKGROUND))
-        _paint_pixel_border(
-            self, painter, QColor(ACCENT), 1, force_single_pixel=True
-        )
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         icon_size = self._icon_size

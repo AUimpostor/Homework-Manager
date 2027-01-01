@@ -278,6 +278,7 @@ def desktop_info_items(value=None):
 
 DESKTOP_RESTART_KEYS = (
     "dashboard_color", "dashboard_accent", "dashboard_custom_accent",
+    "dashboard_splash_background", "dashboard_custom_splash_background",
     "desktop_info_enabled", "desktop_info_position", "desktop_info_items",
     "desktop_info_order", "desktop_lower_start_sidebar", "desktop_sidebar_items",
     "desktop_power_confirm", "desktop_hibernate_confirm",
@@ -343,6 +344,8 @@ DEFAULT_CONFIG = {
     "dashboard_color": "windows",
     "dashboard_accent": "preset",
     "dashboard_custom_accent": "#315E7D",
+    "dashboard_splash_background": "custom",
+    "dashboard_custom_splash_background": "#315E7D",
     "tray_menu_visible_actions": [
         "dashboard", "assignment_edit", "assignment_preview", "desktop",
         "restart", "exit",
@@ -784,6 +787,10 @@ def load_config(config_file):
         config["dashboard_accent"] = "preset"
     if not isinstance(config.get("dashboard_custom_accent"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["dashboard_custom_accent"]):
         config["dashboard_custom_accent"] = DEFAULT_CONFIG["dashboard_custom_accent"]
+    if config.get("dashboard_splash_background") not in ("custom", "windows", "accent"):
+        config["dashboard_splash_background"] = DEFAULT_CONFIG["dashboard_splash_background"]
+    if not isinstance(config.get("dashboard_custom_splash_background"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["dashboard_custom_splash_background"]):
+        config["dashboard_custom_splash_background"] = DEFAULT_CONFIG["dashboard_custom_splash_background"]
     try:
         config["assignment_marker_size_percent"] = max(1, min(150, int(config["assignment_marker_size_percent"])))
     except (KeyError, TypeError, ValueError):
