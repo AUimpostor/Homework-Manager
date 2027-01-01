@@ -49,7 +49,7 @@ from config import (
     save_config,
 )
 from dashboard.builtin_pages import _load_dashboard_entries
-from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
+from dashboard.constants import ACCENT
 from dashboard.popup import PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, LICENSE_BUNDLE_DIR
 from dashboard.scaling import _target_screen, compute_ui_scale
@@ -402,17 +402,17 @@ class StartupPrompt:
 
         def save():
             if password.text() != confirmation.text():
-                self.window.show_message_popup("无法保存", "两次输入的密码不一致")
+                self.window.show_message_popup("无法保存", "两次输入的凭据库密码不一致")
                 return
             if not password.text():
-                self.window.show_message_popup("无法保存", "密码不能为空")
+                self.window.show_message_popup("无法保存", "凭据库密码不能为空")
                 return
             self._guide_vault_password = password.text()
             self.window._popup_layer.go_back()
 
         entries = [
-            {"type": "item", "label": "新库密码", "control": password},
-            {"type": "item", "label": "确认密码", "control": confirmation},
+            {"type": "item", "label": "凭据库密码", "control": password},
+            {"type": "item", "label": "确认凭据库密码", "control": confirmation},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "取消", "callback": self.window._popup_layer.go_back},
                 {"label": "确定", "callback": save, "color": ACCENT},
@@ -420,7 +420,6 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "设置凭据库密码", entries,
-            description=VAULT_SETUP_DESCRIPTION,
             width=round(720 * self.window._scale),
             height=round(540 * self.window._scale),
         )

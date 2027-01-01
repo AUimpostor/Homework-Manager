@@ -28,14 +28,6 @@ SENSITIVE_COMPONENT_PERMISSIONS = {
 
 WINDOW_TITLE = "仪表盘"
 
-VAULT_SETUP_DESCRIPTION = (
-    "凭据库会记录敏感信息，例如：SMTP 密码\n"
-    "浏览和管理凭据库需要凭据库密码\n"
-    "将凭据库复制到其他计算机时，使用这些凭据前也需要输入凭据库密码\n"
-    "若忘记密码且无法在已授权的电脑上自动解锁，将无法恢复凭据\n"
-    "以后可在仪表盘的 数据 - 安全 中管理凭据库和修改密码"
-)
-
 CAPTION_HEIGHT = 32
 
 CAPTION_BUTTON_WIDTH = 46

@@ -15,12 +15,12 @@
           "callback": { "$binding": "manage_vault" }
         },
         {
-          "label": "设置密码",
+          "label": "设置凭据库密码",
           "category": 0,
           "callback": { "$binding": "vault_password" }
         },
         {
-          "label": "更改密码",
+          "label": "更改凭据库密码",
           "category": 1,
           "callback": { "$binding": "vault_password" }
         }

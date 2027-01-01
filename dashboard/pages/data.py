@@ -48,7 +48,7 @@ from dashboard.archives import (
     export_uaf_pdf,
 )
 from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
-from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
+from dashboard.constants import ACCENT
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
 from dashboard.widgets.inputs import SensitiveLineEdit, SettingsBrowseEdit, SettingsLineEdit, SettingsSwitch
@@ -94,31 +94,18 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
         dashboard._unlock_card.hide()
         return
     if action == "manage" and state in ("empty", "legacy"):
-        dashboard.show_message_popup("尚未创建凭据库", "请先在仪表盘的 数据 - 安全 中设置密码")
+        dashboard.show_message_popup("尚未创建凭据库", "请先在仪表盘的 数据 - 安全 中设置凭据库密码")
         return
     verify = state in ("locked", "ready") and action is not None
     titles = {"empty": "设置凭据库密码", "legacy": "迁移旧推送凭据",
-              "ready": "更改密码", "locked": "解锁凭据库"}
-    description = {
-        "legacy": "旧配置和旧备份需要在原电脑使用原 Windows 用户迁移，请设置凭据库密码",
-        "locked": "此电脑需要验证密码，取消后可在主页或仪表盘的 数据 - 安全 中重试，依赖凭据的服务将会暂停",
-        "ready": "只重新保护主密钥，已授权的 Windows 用户仍可自动解锁",
-        "empty": VAULT_SETUP_DESCRIPTION,
-    }
+              "ready": "更改凭据库密码", "locked": "解锁凭据库"}
     if verify:
-        target = {"manage": "管理凭据库", "credential": "浏览或管理凭据"}.get(action, "更改密码")
-        titles[state] = "验证当前密码"
-        description[state] = f"请输入当前凭据库密码，验证通过后可{target}"
-    elif state not in ("locked", "empty"):
-        description[state] += (
-            "\n若忘记密码且无法在已授权的电脑上自动解锁，将无法恢复凭据"
-            "\n以后可在仪表盘的 数据 - 安全 中管理凭据库和修改密码"
-        )
+        titles[state] = "验证凭据库密码"
     fields = {}
     if state in ("locked", "ready"):
         fields["password"] = SensitiveLineEdit()
         entries = _load_dashboard_entries("popup/data/vault_unlock.json", {
-            **fields, "label": "当前密码" if verify else "凭据库密码",
+            **fields, "label": "凭据库密码",
         })
     else:
         fields = {key: SensitiveLineEdit() for key in ("new", "confirm")}
@@ -150,26 +137,25 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
 
         def save():
             if new.text() != confirm.text():
-                dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
+                dashboard.show_message_popup("无法保存", "两次输入的新凭据库密码不一致")
                 return
             try:
                 manage_vault(password=current, new=new.text(), expected_id=vault_id)
             except (ValueError, OSError) as error:
-                dashboard.show_message_popup("更改密码失败", str(error))
+                dashboard.show_message_popup("更改凭据库密码失败", str(error))
                 return
             discard()
             finish()
 
         popup.closed.connect(discard)
-        popup.replace_current_page("更改密码", _load_dashboard_entries("popup/data/vault_password.json", {
+        popup.replace_current_page("更改凭据库密码", _load_dashboard_entries("popup/data/vault_password.json", {
             "new": new, "confirm": confirm, "close": dashboard.close_popup_page,
             "save": save, "accent": ACCENT,
-        }), description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁",
-            animate=True)
+        }), animate=True)
 
     def database(total, counts):
         dashboard.show_top_level_popup("管理凭据库", _load_dashboard_entries("popup/data/vault_manage.json", {
-            "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，Qmsg API Key {api_key} 项".format(**counts),
+            "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，QQ 机器人 AppSecret {app_secret} 项，旧 Qmsg Key {api_key} 项".format(**counts),
             "close": dashboard.close_popup_page, "delete": confirm_delete,
         }), description=f"凭据库共保存 {total} 项加密凭据")
 
@@ -184,14 +170,14 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
     def submit():
         values = {key: field.text() for key, field in fields.items()}
         if "new" in values and values.pop("confirm") != values["new"]:
-            dashboard.show_message_popup("无法保存", "两次输入的新密码不一致")
+            dashboard.show_message_popup("无法保存", "两次输入的新凭据库密码不一致")
             return
         try:
             if state != vault_state():
                 raise ValueError("凭据库状态已变化，请重新打开")
             if verify:
                 if not values["password"]:
-                    raise ValueError("请输入当前密码")
+                    raise ValueError("请输入当前凭据库密码")
                 _, total, counts = manage_vault(**values, expected_id=vault_id)
                 fields["password"].clear()
                 refresh()
@@ -262,11 +248,11 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
     previous = dashboard._popup_layer
     if previous is not None and previous.isVisible() and not previous._fullscreen:
         popup = dashboard._stack_fullscreen_popup(
-            previous, titles[state], entries, description[state], width=width, height=height,
+            previous, titles[state], entries, "", width=width, height=height,
         )
     else:
         popup = dashboard.show_top_level_popup(
-            titles[state], description=description[state], entries=entries, fullscreen=True,
+            titles[state], entries=entries, fullscreen=True,
             width=width, height=height,
         )
 
