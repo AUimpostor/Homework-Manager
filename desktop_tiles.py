@@ -27,9 +27,11 @@ from dashboard.resources import APPLICATION_DIR
 
 
 TILES_FILE = custom_directory(APPLICATION_DIR) / "desktop" / "tiles.json"
-SIZES = {"small": (1, 1), "medium": (2, 2), "wide": (4, 2), "large": (4, 4)}
-SIZE_LABELS = {"small": "小", "medium": "中", "wide": "宽", "large": "大"}
-CELL = 48
+SIZES = {"small": (1, 1), "medium": (2, 2), "wide": (4, 2), "tall": (2, 4), "large": (4, 4)}
+SIZE_LABELS = {"small": "小", "medium": "中", "wide": "宽", "tall": "高", "large": "大"}
+ICON_SIZES = {"small": .6, "large": 1.5}
+ICON_SIZE_LABELS = {"small": "很小", "standard": "标准", "large": "更大", "fill": "铺满"}
+CELL = 52
 APPS_FOLDER = "shell:AppsFolder\\"
 
 

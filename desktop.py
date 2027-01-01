@@ -64,7 +64,7 @@ from dashboard.search import matches_query
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.theme import dashboard_colors
 from dashboard.widgets.color_picker import ColorPicker
-from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit
+from dashboard.widgets.inputs import DashboardColorButton, SettingsLineEdit, SettingsSwitch
 from dashboard.widgets.layouts import _ActionFlowHost
 from dashboard.widgets.scrolling import (
     enable_touch_scrolling,
@@ -76,7 +76,7 @@ from dashboard.widgets.painting import _icon_source, make_icon, paint_icon
 from dashboard.window_chrome import _set_acrylic_backdrop
 from desktop_tiles import (
     APPS_FOLDER, is_application,
-    CELL, SIZES, SIZE_LABELS, TILES_FILE, board_layout, grid_columns, grid_positions,
+    CELL, ICON_SIZES, ICON_SIZE_LABELS, SIZES, SIZE_LABELS, TILES_FILE, board_layout, grid_columns, grid_positions,
     group_extent, group_layout, group_tiles, layout_group, nearby_free_position, pack_tiles,
     read_board, save_board, supported,
 )
@@ -964,6 +964,8 @@ class Tile(QWidget):
         self.custom_color = None
         self.translucent = False
         self.opacity = "clear"
+        self.hide_label = False
+        self.icon_size = None
         self.subject = None
         self.subject_header = None
         self.wipe_from = self.wipe_to = None
@@ -1421,11 +1423,14 @@ class Tile(QWidget):
                 return
             painter.drawText(self.rect().adjusted(0, 0, 0, -12), ALIGN.AlignCenter, "+")
             painter.setFont(font(12))
-            draw_inline_text(painter, self.rect().adjusted(0, 0, 0, -6),
-                             ALIGN.AlignHCenter | ALIGN.AlignBottom, self.label)
+            if not self.hide_label:
+                draw_inline_text(painter, self.rect().adjusted(0, 0, 0, -6),
+                                 ALIGN.AlignHCenter | ALIGN.AlignBottom, self.label)
         elif self.action:
             if self.tile_art is not None:
                 side = min(self.width(), self.height())
+                if self.icon_size in ICON_SIZES:
+                    side = min(round(side * ICON_SIZES[self.icon_size]), side)
                 artwork = self.tile_art.scaled(round(side * self.devicePixelRatioF()),
                                                round(side * self.devicePixelRatioF()),
                                                Qt.AspectRatioMode.KeepAspectRatio,
@@ -1441,32 +1446,37 @@ class Tile(QWidget):
                     if self.icon.isNull():
                         self.icon = desk.icons.icon(QFileIconProvider.IconType.File)
                 side = min(64 if self.height() > 150 else 36, self.width() // 2)
+                if self.icon_size == "fill":
+                    side = min(self.width(), self.height())
+                elif self.icon_size in ICON_SIZES:
+                    side = round(side * ICON_SIZES[self.icon_size])
                 self.icon.paint(painter, (self.width() - side) // 2, (self.height() - side) // 2, side, side)
             if self.height() < 70:
                 painter.end()
                 return
             painter.setFont(font(12))
-            if not wiping:
-                if self.custom_color is not None and not self.translucent:
-                    painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
-                elif self.tile_foreground is not None:
-                    painter.setPen(self.tile_foreground)
-            face = painter.font()
-            metrics = painter.fontMetrics()
-            width = self.width() - 16
-            label = self.label
-            if inline_html(label) is None:
-                if self.height() >= 96 and metrics.horizontalAdvance(label) > width:
-                    split = max((i for i, char in enumerate(label) if char == " "
-                                 and metrics.horizontalAdvance(label[:i]) <= width), default=0)
-                    if split:
-                        painter.drawText(8, self.height() - 6 - metrics.descent() - metrics.height(), label[:split])
-                        label = label[split + 1:]
-                label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
-                painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
-            else:
-                _paint_tile_label(painter, QRectF(8, 0, width, self.height() - 7), label, face,
-                                  2 if self.height() >= 96 else 1)
+            if not self.hide_label:
+                if not wiping:
+                    if self.custom_color is not None and not self.translucent:
+                        painter.setPen(QColor("black" if self.custom_color.lightness() > 145 else "white"))
+                    elif self.tile_foreground is not None:
+                        painter.setPen(self.tile_foreground)
+                face = painter.font()
+                metrics = painter.fontMetrics()
+                width = self.width() - 16
+                label = self.label
+                if inline_html(label) is None:
+                    if self.height() >= CELL * 2 - 4 and metrics.horizontalAdvance(label) > width:
+                        split = max((i for i, char in enumerate(label) if char == " "
+                                     and metrics.horizontalAdvance(label[:i]) <= width), default=0)
+                        if split:
+                            painter.drawText(8, self.height() - 6 - metrics.descent() - metrics.height(), label[:split])
+                            label = label[split + 1:]
+                    label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, width)
+                    painter.drawText(self.rect().adjusted(8, 0, -8, -6), ALIGN.AlignBottom, label)
+                else:
+                    _paint_tile_label(painter, QRectF(8, 0, width, self.height() - 7), label, face,
+                                      2 if self.height() >= CELL * 2 - 4 else 1)
         elif self.lines:
             painter.scale(self.subject_scale, self.subject_scale)
             ink = painter.pen().color() if wiping else desk.ink
@@ -2746,7 +2756,7 @@ class Desktop(PopupHost, QWidget):
         section = board["groups"][group]
         items = section["tiles"]
         template = section.get("add_tile") or {"size": "medium"}
-        style = {key: template[key] for key in ("size", "color", "opacity") if key in template}
+        style = {key: template[key] for key in ("size", "color", "opacity", "hide_label", "icon_size") if key in template}
         existing = {item["path"] if is_application(item["path"]) else Path(item["path"]) for item in items}
         added = []
         for path in paths:
@@ -3053,6 +3063,44 @@ class Desktop(PopupHost, QWidget):
         field.setFocus()
         field.selectAll()
 
+    def rename_file_dialog(self, item, board):
+        path = Path(item["path"])
+        field = SettingsLineEdit(path.name)
+        switch = SettingsSwitch(show_state_text=False)
+        switch.setChecked(True)
+
+        def accept():
+            name = field.text().strip()
+            if not name:
+                return
+            target = path.with_name(name)
+            if name != path.name:
+                try:
+                    if target.exists() and target != path:
+                        raise FileExistsError(name)
+                    path.rename(target)
+                except OSError as error:
+                    show_windows_notification(f"无法重命名 {path.name}：{error}", "桌面")
+                    return
+                item["path"] = str(target)
+            if switch.isChecked():
+                item["name"] = target.stem if target.suffix.lower() in (".exe", ".lnk") else target.name
+            self.commit(board)
+            self.close_popup_page()
+
+        confirm = {"label": "确定", "color": self.accent, "callback": accept, "enabled": True}
+        self.show_top_level_popup("重命名", fullscreen=True, width=480, height=360, entries=[
+            {"type": "item", "label": "名称", "control": field, "full_width": True},
+            {"type": "item", "label": "同时重命名磁贴", "control": switch},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "取消", "callback": self.close_popup_page}, confirm,
+            ]},
+        ])
+        field.textChanged.connect(lambda text: confirm["button"].setEnabled(bool(text.strip())))
+        field.returnPressed.connect(accept)
+        field.setFocus()
+        field.selectAll()
+
     def choose_tile_color(self, initial, on_selected):
         self.show_top_level_popup(
             "选择磁贴颜色", fullscreen=True, width=680, height=640,
@@ -3250,6 +3298,8 @@ class Desktop(PopupHost, QWidget):
                 menu.addMenu(more)
                 actions[_menu_icon(more.addAction("打开所在位置"), "\uE8B7")] = ("location", None)
                 actions[_menu_icon(more.addAction("属性"), "\uE946")] = ("properties", None)
+                if not is_application(item["path"]):
+                    actions[_menu_icon(more.addAction("重命名"), "\uE8AC")] = ("rename_file", None)
                 try:
                     path = Path(item["path"])
                     if not is_application(item["path"]) and path.is_file() and path.suffix.lower() not in {".lnk", ".url", ".exe"}:
@@ -3271,6 +3321,23 @@ class Desktop(PopupHost, QWidget):
                 if size == item["size"]:
                     _menu_icon(action, "\uE73E")
                 actions[action] = ("size", size)
+            customize = AnimatedActionMenu.for_dashboard(menu)
+            customize.setTitle("更多")
+            menu.addMenu(customize)
+            hide_label = customize.addAction("隐藏磁贴名")
+            if item.get("hide_label"):
+                _menu_icon(hide_label, "\uE73E")
+            actions[hide_label] = ("hide_label", None)
+            if index != -1:
+                icon_sizes = AnimatedActionMenu.for_dashboard(customize)
+                icon_sizes.setTitle("图标大小")
+                customize.addMenu(icon_sizes)
+                current = item.get("icon_size") if item.get("icon_size") in ICON_SIZE_LABELS else "standard"
+                for value, label in ICON_SIZE_LABELS.items():
+                    action = icon_sizes.addAction(label)
+                    if current == value:
+                        _menu_icon(action, "\uE73E")
+                    actions[action] = ("icon_size", value)
             if index != -1 and len(groups) > 1:
                 move = AnimatedActionMenu.for_dashboard(menu)
                 move.setTitle("移动到分组")
@@ -3408,6 +3475,13 @@ class Desktop(PopupHost, QWidget):
             return self.choose_tile_color(initial, set_color)
         elif command == "clear_color":
             item.pop("color", None)
+        elif command == "hide_label":
+            if item.pop("hide_label", None):
+                pass
+            else:
+                item["hide_label"] = True
+        elif command == "icon_size":
+            item["icon_size"] = value
         elif command == "remove":
             return self._unpin_tile((group, index))
         elif command == "remove_add":
@@ -3436,6 +3510,8 @@ class Desktop(PopupHost, QWidget):
                 self.commit(board)
 
             return self.name_dialog("重命名磁贴", rename_tile, value["name"])
+        elif command == "rename_file":
+            return self.rename_file_dialog(item, board)
         self.commit(board, resized=command == "size")
 
     def dragEnterEvent(self, event):
@@ -4140,6 +4216,8 @@ class Desktop(PopupHost, QWidget):
                     tile.custom_color = color if color.isValid() else None
                     tile.opacity = _tile_opacity(item)
                     tile.translucent = tile.opacity != "opaque"
+                    tile.hide_label = bool(item.get("hide_label"))
+                    tile.icon_size = item.get("icon_size") if item.get("icon_size") in ICON_SIZE_LABELS else None
                     tile.setGeometry(x + dx, y + dy, w, h)
                 self.group_rects.append((QRect(x, y, group_width, group_bottom - y - 4), group))
                 group_top = y - CELL
