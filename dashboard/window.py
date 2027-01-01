@@ -48,9 +48,10 @@ from PySide6.QtWidgets import (
 )
 
 from appInfo import APP_NAME
-from config import data_directory, load_config, save_config, update_storage
+from dashboard.builtin_pages import _load_dashboard_entries
+from config import data_directory, load_config, update_storage
 from dashboard.widgets.text import MarkdownLabel
-from dashboard.components.packages import builtin_packages, active_builtin_enabled
+from dashboard.components.packages import builtin_packages
 from dashboard.component_host import DashboardComponentHost
 from dashboard.constants import (
     CAPTION_BUTTON_WIDTH,
@@ -121,7 +122,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         self._page_instances = {}
         self._builtin_packages = builtin_packages()
         config = load_config(CONFIG_FILE)
-        self._active_component_ids = {key for key in self._builtin_packages if active_builtin_enabled(config, key)}
+        self._active_component_ids = set(self._builtin_packages)
         self._register_builtin_pages()
         self._component_directory = APPLICATION_DIR / "components"
         self._package_watch = ComponentDirectoryWatch(self._component_directory)
@@ -216,16 +217,15 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             self._prepare_registered_page(self._initial_page, page)
         self._apply_scale(self._scale)
 
-    def _set_builtin_enabled(self, key, enabled):
-        package = self._builtin_packages[key]
-        if package.required:
-            raise ValueError("必要组件不可停用")
-        config = load_config(CONFIG_FILE)
-        states = config.get("builtin_components")
-        config["builtin_components"] = {**(states if isinstance(states, dict) else {}), key: enabled}
-        save_config(CONFIG_FILE, config)
-
     def _init_home_features(self):
+        self._home_entries = {
+            entry["type"]: entry for entry in _load_dashboard_entries("home.json", {
+                "close": self.close,
+                "exit": lambda: request_main_action("exit"),
+                "restart": lambda: request_main_action("restart"),
+            })
+        }
+        home = self._home_entries["cards"]
         features = self._build_home_features()
         self._home_features = features
         self._feature_search_entries = [
@@ -240,15 +240,16 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         self._feature_search_entries.insert(
             0,
             {
-                "title": "主页",
-                "description": "仪表盘功能入口",
-                "glyph": "\uE80F",
+                "title": home["title"],
+                "description": home["description"],
+                "glyph": home["glyph"],
                 "target": ("home",),
             },
         )
 
     def _populate_home_cards(self):
-        self._unlock_card = FeatureCard("解锁凭据库", "恢复依赖凭据的推送", "\uE72E")
+        unlock = self._home_entries["unlock"]
+        self._unlock_card = FeatureCard(unlock["title"], unlock["description"], unlock["glyph"])
         self._unlock_card.clicked.connect(self._unlock_credentials)
         self._unlock_card.hide()
         self._cards.append(self._unlock_card)
@@ -260,34 +261,16 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             self._flow.addWidget(card)
 
     def _register_builtin_pages(self):
-        self._home_card_specs = [
-            card for key, package in self._builtin_packages.items()
-            if key in self._active_component_ids
-            for card in package.home_cards
-        ]
+        self._home_card_specs = list(self._builtin_packages["hwm"].home_cards)
 
-        cards = {
-            BUILTIN_PAGE_ROUTES[spec["page"][4:]][0]: (index, spec)
-            for index, spec in enumerate(self._home_card_specs)
-            if "page" in spec
-        }
-        factories = {
-            "settings": "settings.DashboardSettingsPage",
-            "assignment": "assignments.DashboardAssignmentPage",
-            "push": "push.DashboardPushPage",
-            "data": "data.DashboardDataPage",
-            "app": "app.DashboardAppPage",
-        }
-        for page_id in factories:
-            if page_id not in cards:
+        for index, card in enumerate(self._home_card_specs):
+            if "page" not in card:
                 continue
-            factory = factories[page_id]
-            index, card = cards[page_id]
+            page_id, category = BUILTIN_PAGE_ROUTES[card["page"][4:]]
             self.register_page(DashboardPageRegistration(
-                page_id, factory, card["title"], card["description"],
+                page_id, card["controller"], card["title"], card["description"],
                 card["glyph"], index,
-                prepare=self._refresh_data_page if page_id == "data" else None,
-                lazy_search=(("作业编辑", "overview"),) if page_id == "assignment" else (),
+                lazy_search=((card["search_title"], category),) if "search_title" in card else (),
             ))
 
     def _build_home_features(self):
@@ -408,24 +391,22 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         page.setSpacing(0)
         self._page = page
 
-        heading = MarkdownLabel(f"{APP_NAME} 仪表盘")
+        heading = MarkdownLabel(self._home_entries["heading"]["label"].replace("{name}", APP_NAME))
         heading.setObjectName("pageTitle")
         heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_font = QFont()
         title_font.setFamilies(["Segoe UI Light", "Microsoft YaHei UI Light"])
         title_font.setWeight(QFont.Weight.Light)
         heading.setFont(title_font)
-        page.addWidget(heading)
 
         line_height = self._base_line_height()
         self._title_gap = QSpacerItem(
-            0, line_height * 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            0, line_height * self._home_entries["heading"]["gap"], QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
-        page.addItem(self._title_gap)
 
         self.search = SearchLineEdit()
         self.search.setObjectName("searchBox")
-        self.search.setPlaceholderText("查找项目和功能")
+        self.search.setPlaceholderText(self._home_entries["search"]["placeholder"])
         self.search.setClearButtonEnabled(True)
         self.search.configure_responsive()
         self.search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -435,24 +416,30 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         search_row = QHBoxLayout(search_container)
         search_row.setContentsMargins(0, 0, 0, 0)
         search_row.addWidget(self.search)
-        page.addWidget(search_container)
 
         self._search_gap = QSpacerItem(
-            0, line_height * 3, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            0, line_height * self._home_entries["search"]["gap"], QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
-        page.addItem(self._search_gap)
 
         self._flow = FlowLayout()
         self._populate_home_cards()
 
-        page.addLayout(self._flow)
+        for kind in self._home_entries:
+            if kind == "heading":
+                page.addWidget(heading)
+                page.addItem(self._title_gap)
+            elif kind == "search":
+                page.addWidget(search_container)
+                page.addItem(self._search_gap)
+            elif kind == "cards":
+                page.addLayout(self._flow)
         page.addStretch(1)
 
         self.home_exit_button = DashboardColorButton(
             "", theme_color("#FFFFFF"), scroll_area, customizable_color=False
         )
         self.home_exit_button.setObjectName("homeExitButton")
-        self.home_exit_button.setAccessibleName("退出")
+        self.home_exit_button.setAccessibleName(self._home_entries["menu"]["label"])
         self.home_exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_exit_button.clicked.connect(self._show_home_exit_popup)
         self.home_exit_button.raise_()
@@ -536,14 +523,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
     def _show_home_exit_popup(self):
         menu = self._new_action_menu()
-        populate_dashboard_action_menu(menu, [
-            {"label": "\u00a0\u00a0关闭窗口", "icon": "\uE8BB",
-             "callback": self.close},
-            {"label": "\u00a0\u00a0退出程序", "icon": "\uE7E8",
-             "callback": lambda: request_main_action("exit")},
-            {"label": "\u00a0\u00a0重启程序", "icon": "\uE777",
-             "callback": lambda: request_main_action("restart")},
-        ], self._scale)
+        populate_dashboard_action_menu(menu, self._home_entries["menu"]["choices"], self._scale)
         self._popup_action_menu(menu, self.home_exit_button)
 
     def _base_line_height(self):
@@ -595,11 +575,11 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
         line_height = self._base_line_height()
         self._title_gap.changeSize(
-            0, line_height * 2,
+            0, line_height * self._home_entries["heading"]["gap"],
             QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
         self._search_gap.changeSize(
-            0, line_height * 3,
+            0, line_height * self._home_entries["search"]["gap"],
             QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
         )
         self._page.invalidate()
@@ -613,7 +593,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         exit_button_size = max(32, round(40 * scale))
         self.home_exit_button.setFixedSize(exit_button_size, exit_button_size)
         self.home_exit_button.setIcon(
-            make_icon("\uE7E8", "#25252a", exit_icon_size)
+            make_icon(self._home_entries["menu"]["icon"], "#25252a", exit_icon_size)
         )
         self.home_exit_button.setIconSize(QSize(exit_icon_size, exit_icon_size))
         exit_font = QFont(self.font())
@@ -991,10 +971,6 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
     def _open_component(self, component):
         if self._lazy_build_pending:
-            return
-        if component == "assignment_preview" and "hwm_preview" not in self._active_component_ids:
-            return
-        if component == "desktop" and "hwm_desktop" not in self._active_component_ids:
             return
         page_id = component.removeprefix("internal_")
         if page_id != component and page_id.startswith("hwm:"):

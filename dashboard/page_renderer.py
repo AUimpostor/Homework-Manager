@@ -328,6 +328,8 @@ def build_page_content(
             vertical.setSpacing(0)
             label = MarkdownLabel(str(spec.get("label", spec.get("text", ""))))
             label.setObjectName("settingsSectionTitle")
+            if layout.count() == 0:
+                label.setProperty("firstSection", True)
             label.setIndent(0)
             label.setMargin(0)
             label.setAlignment(

@@ -21,6 +21,28 @@ from pathlib import Path, PurePosixPath
 from dashboard.components.packages import builtin_packages
 
 
+def builtin_group_title(group):
+    return next(
+        card["title"] for card in builtin_packages()["hwm"].home_cards
+        if card.get("page", "").startswith(f"hwm:{group}/")
+    )
+
+
+def builtin_categories(group):
+    declared = (
+        spec for route, spec in builtin_packages()["hwm"].categories.items()
+        if route.startswith(f"{group}/")
+    )
+    return tuple(sorted(declared, key=lambda item: item["index"]))
+
+
+def builtin_search_placeholder():
+    return next(
+        entry["placeholder"] for entry in _page_template("components/pages/home.json")["entries"]
+        if entry["type"] == "search"
+    )
+
+
 def fallback_route_label(route):
     if route.startswith("hwm:"):
         return route[4:].replace("/", " › ")
@@ -29,35 +51,21 @@ def fallback_route_label(route):
 
 def registered_page_card_details(config=None, application_dir=None):
     """Return registered page cards as (page_id, title, glyph) tuples."""
-    from config import data_directory, load_config
-    from dashboard.components.packages import (
-        active_builtin_enabled,
-        discover_components,
-        active_external_components,
-    )
+    from config import data_directory
+    from dashboard.components.packages import active_external_components, discover_components
     from dashboard.navigation import BUILTIN_PAGE_ROUTES
-    from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
+    from dashboard.resources import APPLICATION_DIR
 
-    if config is None:
-        config = load_config(CONFIG_FILE)
     base = Path(application_dir) if application_dir is not None else APPLICATION_DIR
     cards = []
-    order = 0
-    for package in builtin_packages().values():
-        for card in package.home_cards:
-            route = card.get("page")
-            if isinstance(route, str) and route.startswith("hwm:"):
-                target = BUILTIN_PAGE_ROUTES.get(route[4:])
-                if target is not None:
-                    page_id = target[0]
-                    if active_builtin_enabled(config, f"hwm_{page_id}"):
-                        cards.append((
-                            order,
-                            page_id,
-                            card.get("title", page_id),
-                            card.get("glyph", ""),
-                        ))
-            order += 1
+    home_cards = builtin_packages()["hwm"].home_cards
+    for order, card in enumerate(home_cards):
+        route = card.get("page")
+        if route:
+            target = BUILTIN_PAGE_ROUTES.get(route[4:])
+            if target is not None:
+                cards.append((order, target[0], card["title"], card["glyph"]))
+    order = len(home_cards)
     try:
         enabled = active_external_components(
             data_directory(base) / "components_enabled.json"
@@ -105,9 +113,7 @@ def registered_page_cards(config=None, application_dir=None):
 @lru_cache(maxsize=128)
 def _page_template(location):
     # Only cache unbound built-in documents. resolve() copies every container.
-    parts = location.split("/")
-    key = f"hwm_{parts[2]}" if len(parts) > 3 else "hwm"
-    return builtin_packages()[key].templates[location]
+    return builtin_packages()["hwm"].templates[location]
 
 
 @lru_cache(maxsize=32)
@@ -133,7 +139,17 @@ def _load_dashboard_entries(filename, bindings=None):
 
     def resolve(value):
         if isinstance(value, list):
-            return [resolve(item) for item in value]
+            result = []
+            for item in value:
+                if isinstance(item, dict) and "$if" in item:
+                    name = item["$if"]
+                    if not isinstance(name, str) or name not in bindings:
+                        raise ValueError(f"{path.name}：无效的条件绑定 {name!r}")
+                    if not bindings[name]:
+                        continue
+                    item = {key: part for key, part in item.items() if key != "$if"}
+                result.append(resolve(item))
+            return result
         if isinstance(value, dict):
             if "$binding" in value:
                 name = value["$binding"]

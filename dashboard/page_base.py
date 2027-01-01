@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dashboard.builtin_pages import category_search_items
+from dashboard.builtin_pages import _load_dashboard_entries, category_search_items
 from dashboard.theme import theme_stylesheet
 from dashboard.constants import (
     CAPTION_BUTTON_WIDTH,
@@ -59,6 +59,7 @@ from dashboard.widgets.inputs import (
 from dashboard.widgets.lists import DashboardSchemaList
 from dashboard.widgets.painting import make_icon
 from dashboard.widgets.sidebar import expanded_sidebar_width
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.page_renderer import DashboardComponents
 
 
@@ -121,7 +122,19 @@ class DashboardPage(QWidget):
         self._current_category_index = index
         self._current_category_glyph = self._category_glyphs[index]
         definition = self.CATEGORY_DEFINITIONS[index]
-        page = getattr(self, definition["builder"])()
+        if "template" in definition:
+            page, _ = self._new_category()
+            category_id = definition["id"]
+            bindings = getattr(self, f"_bindings_{category_id}", None)
+            entries = _load_dashboard_entries(definition["template"], bindings() if bindings else None)
+            render = getattr(self, f"_render_{category_id}", self._render_schema)
+            render(page, entries)
+            self._bind_entry_conditions(entries, self._category_components.get(page))
+            ready = getattr(self, f"_ready_{category_id}", None)
+            if ready:
+                ready(page, entries)
+        else:
+            page = getattr(self, definition["builder"])()
         placeholder = self.category_stack.widget(index)
         self.category_stack.insertWidget(index, page)
         self.category_stack.removeWidget(placeholder)
@@ -147,6 +160,24 @@ class DashboardPage(QWidget):
         label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
+
+    def _set_category_description(self, description):
+        label = self.category_description
+        if description:
+            if label is None:
+                label = MarkdownLabel()
+                label.setObjectName("settingsPageDescription")
+                self._align_label(label)
+                label.setWordWrap(True)
+                self.category_header.layout().addWidget(label)
+                self.category_description = label
+            label.setText(description)
+            return
+        if label is not None:
+            self.category_header.layout().removeWidget(label)
+            label.hide()
+            label.deleteLater()
+            self.category_description = None
 
     def _create_standard_control(self, spec):
         kind = spec["control_type"]
@@ -215,6 +246,33 @@ class DashboardPage(QWidget):
         content.addStretch(1)
         return page
 
+    def _bind_entry_conditions(self, entries, components):
+        def bind(entry):
+            for kind, setter in (("visible_when", "setVisible"), ("enabled_when", "setEnabled")):
+                condition = entry.get(kind)
+                if condition is None:
+                    continue
+                control = (self._controls[condition["key"]] if "key" in condition
+                           else components[condition["id"]])
+                target = entry.get("row") or entry.get("widget")
+                if target is None:
+                    raise ValueError(f"条件条目缺少控件: {entry!r}")
+                expected = condition.get("equals", True)
+
+                def update(*_args, control=control, target=target, setter=setter, expected=expected):
+                    getattr(target, setter)(self._control_value(control) == expected)
+                    if setter == "setVisible":
+                        self._queue_category_height_refresh()
+
+                signal = control.toggled if isinstance(control, SettingsSwitch) else control.currentIndexChanged
+                signal.connect(update)
+                update()
+            for child in entry.get("children", ()):
+                bind(child)
+
+        for entry in entries:
+            bind(entry)
+
     def refresh_category(self, index):
         page = self.category_stack.widget(index)
         components = self._category_components.get(page)
@@ -234,7 +292,7 @@ class DashboardPage(QWidget):
         directory = getattr(self, "SEARCH_DIRECTORY", None)
         if directory:
             for index, category in enumerate(self.CATEGORY_DEFINITIONS):
-                filename = f'{directory}/{category["id"]}.json'
+                filename = category.get("template", f'{directory}/{category["id"]}.json')
                 for row, (title, note) in enumerate(category_search_items(filename)):
                     entries.append({
                         "title": title,
@@ -337,7 +395,7 @@ class DashboardPage(QWidget):
         self.category_scroll.verticalScrollBar().setValue(0)
         title, description, _page = self._categories[index]
         self.category_title.setText(title)
-        self.category_description.setText(description)
+        self._set_category_description(description)
         for button_index, (button, _title, _description) in enumerate(self._category_buttons):
             button.setChecked(button_index == index)
         if (
@@ -588,8 +646,11 @@ class DashboardPage(QWidget):
             QLabel#settingsSectionTitle {{
                 color: #201d24;
                 font-size: {max(15, round(21 * scale))}px;
-                padding-top: {round(22 * scale)}px;
-                padding-bottom: {round(8 * scale)}px;
+                padding-top: {round(48 * scale)}px;
+                padding-bottom: {round(12 * scale)}px;
+            }}
+            QLabel#settingsSectionTitle[firstSection="true"] {{
+                padding-top: {round(4 * scale)}px;
             }}
             QLabel#settingsPageDescription {{
                 color: #38363d;

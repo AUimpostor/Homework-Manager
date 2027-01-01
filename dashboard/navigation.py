@@ -24,28 +24,14 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
+from dashboard.builtin_pages import builtin_categories, category_search_items
+from dashboard.components.packages import builtin_packages
 from dashboard.constants import PAGE_TRANSITION_INPUT_LOCK_MS
 
 
 BUILTIN_PAGE_ROUTES = {
-    "settings/display": ("settings", "display"),
-    "settings/appearance": ("settings", "appearance"),
-    "settings/editing": ("settings", "editing"),
-    "settings/custom_info": ("settings", "custom_info"),
-    "settings/preferences": ("settings", "preferences"),
-    "settings/dashboard_appearance": ("settings", "dashboard_appearance"),
-    "settings/desktop": ("settings", "desktop"),
-    "assignment/subject_list": ("assignment", "overview"),
-    "push/schedule": ("push", "schedule"),
-    "push/mail_subscribers": ("push", "mail"),
-    "push/dingtalk_subscribers": ("push", "dingtalk"),
-    "push/qmsg_subscribers": ("push", "qmsg"),
-    "push/format": ("push", "format"),
-    "data/overview": ("data", "overview"),
-    "data/backup": ("data", "backup"),
-    "data/security": ("data", "security"),
-    "app/about": ("app", "about"),
-    "app/update": ("app", "update"),
+    route: (route.split("/")[0], spec["id"])
+    for route, spec in builtin_packages()["hwm"].categories.items()
 }
 
 
@@ -75,12 +61,22 @@ class DashboardPageRegistration:
                 "glyph": self.glyph,
                 "target": (self.id, category, None),
             } for title, category in self.lazy_search]
-        return [{
+        declared = builtin_categories(self.id) if isinstance(self.factory, str) else ()
+        entries = [{
             "title": category["display_name"],
-            "description": category["content"],
+            "description": category.get("content", ""),
             "glyph": category["glyph"],
             "target": (self.id, category["id"], None),
-        } for category in self.page_class().CATEGORY_DEFINITIONS]
+        } for category in declared or self.page_class().CATEGORY_DEFINITIONS]
+        for category in declared:
+            for row, (title, note) in enumerate(category_search_items(category["template"])):
+                entries.append({
+                    "title": title,
+                    "description": f'{category["display_name"]} {note}',
+                    "glyph": category["glyph"],
+                    "target": (self.id, category["id"], row),
+                })
+        return entries
 
 
 class DashboardNavigation:
@@ -300,13 +296,6 @@ class DashboardNavigation:
         finally:
             self._lazy_build_pending = False
 
-    @staticmethod
-    def _refresh_data_page(page):
-        if page.category_stack.currentIndex() == 1:
-            page._refresh_backups()
-        elif page.category_stack.currentIndex() == 0:
-            page.refresh_category(0)
-
     def _prepare_registered_page(self, page_id, page):
         page.apply_sidebar_width(self._stack.width())
         if hasattr(page, "COMPONENT_PACKAGE"):
@@ -317,6 +306,8 @@ class DashboardNavigation:
         prepare = self._page_registry[page_id].prepare
         if prepare is not None:
             prepare(page)
+        elif hasattr(page, "prepare_page"):
+            page.prepare_page()
         if getattr(page, "_pending_search_row", None) is not None:
             page._scroll_to_search_row()
         self._title_bar._title.setText("仪表盘")

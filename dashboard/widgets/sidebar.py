@@ -497,6 +497,7 @@ class SidebarButtonSlideSlot(QWidget):
 
 
 def build_shared_dashboard_sidebar(dashboard):
+    from dashboard.builtin_pages import builtin_search_placeholder
     sidebar = AnimatedSidebar()
     sidebar.setObjectName("settingsSidebar")
     sidebar_layout = QVBoxLayout(sidebar)
@@ -542,7 +543,7 @@ def build_shared_dashboard_sidebar(dashboard):
 
     sidebar.search = SearchLineEdit()
     sidebar.search.setObjectName("settingsSearch")
-    sidebar.search.setPlaceholderText("查找项目和功能")
+    sidebar.search.setPlaceholderText(builtin_search_placeholder())
     sidebar.search.setClearButtonEnabled(True)
     sidebar.search.configure_responsive()
     sidebar.search.setSizePolicy(

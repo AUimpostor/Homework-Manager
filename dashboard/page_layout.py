@@ -93,11 +93,7 @@ def build_standard_dashboard_page(page, categories):
     page.category_title.setObjectName("settingsPageTitle")
     page._align_label(page.category_title)
     header_layout.addWidget(page.category_title)
-    page.category_description = MarkdownLabel()
-    page.category_description.setObjectName("settingsPageDescription")
-    page._align_label(page.category_description)
-    page.category_description.setWordWrap(True)
-    header_layout.addWidget(page.category_description)
+    page.category_description = None
 
     page.category_stack = _CategoryStack()
     page.category_stack.setObjectName("settingsCategoryStack")
@@ -112,7 +108,7 @@ def build_standard_dashboard_page(page, categories):
     category_widgets = []
     for category in categories:
         display_name = category["display_name"]
-        content = category["content"]
+        content = category.get("content", "")
         glyph = category.get("glyph", "")
         button = SidebarButton(mouse_navigation_only=True)
         button.setObjectName("settingsNav")
