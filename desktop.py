@@ -58,7 +58,8 @@ from config import (
 from dashboard.archives import _read_json_archive
 from dashboard.builtin_pages import fallback_route_label, registered_page_card_details
 from dashboard.page_layout import populate_dashboard_action_menu
-from dashboard.popup import AnimatedActionMenu, PopupHost
+from dashboard.action_menu import AnimatedActionMenu
+from dashboard.popup import PopupHost
 from dashboard.search import matches_query
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, dashboard_icon_spec
 from dashboard.theme import dashboard_colors
@@ -173,7 +174,7 @@ def _default_tile_color(dark, opacity, ink):
 
 
 def _opacity_menu(menu, current):
-    submenu = AnimatedActionMenu.for_dashboard(menu, 1.0)
+    submenu = AnimatedActionMenu.for_dashboard(menu)
     submenu.setTitle("磁贴透明度")
     menu.addMenu(submenu)
     actions = {}
@@ -182,7 +183,6 @@ def _opacity_menu(menu, current):
         if value == current:
             _menu_icon(action, "\uE73E")
         actions[action] = value
-    _space_menu_labels(submenu)
     return actions
 
 
@@ -316,12 +316,6 @@ foreach ($source in $request.sources) {
 def _menu_icon(action, icon):
     action.setIcon(make_icon(icon, "#25252a", 16))
     return action
-
-
-def _space_menu_labels(menu):
-    for action in menu.actions():
-        if not action.isSeparator():
-            action.setText("\u00a0\u00a0" + action.text())
 
 
 def _text_advance(text, face):
@@ -1941,7 +1935,7 @@ class Desktop(PopupHost, QWidget):
             return menu
         if menu is not None:
             menu.deleteLater()
-        menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(tile)
         tile._exit_menu = menu
         tile._exit_menu_state = menu_state
         icons = {"close": "\uE8BB", "exit": "\uE7E8", "restart": "\uE777",
@@ -1950,17 +1944,17 @@ class Desktop(PopupHost, QWidget):
             if needs_confirmation(key):
                 target = menu
                 if len(enabled) > 1:
-                    target = AnimatedActionMenu.for_dashboard(menu, 1.0)
-                    target.setTitle("\u00a0\u00a0" + DESKTOP_EXIT_ACTIONS[key])
+                    target = AnimatedActionMenu.for_dashboard(menu)
+                    target.setTitle(DESKTOP_EXIT_ACTIONS[key])
                     _menu_icon(menu.addMenu(target), icons[key])
                 label = "确认" + DESKTOP_EXIT_ACTIONS[key]
             else:
                 target = menu
                 label = DESKTOP_EXIT_ACTIONS[key]
             populate_dashboard_action_menu(target, [{
-                "label": "\u00a0\u00a0" + label, "icon": icons[key],
+                "label": label, "icon": icons[key],
                 "callback": lambda key=key: self._run_exit_action(key),
-            }], 1.0)
+            }])
         menu.adjustSize()
         return menu
 
@@ -2938,11 +2932,10 @@ class Desktop(PopupHost, QWidget):
         timer.start(1)
 
     def choose_tile_target(self, group, tile):
-        menu = AnimatedActionMenu.for_dashboard(tile, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(tile)
         files = _menu_icon(menu.addAction("文件"), "\uE7C3")
         folder = _menu_icon(menu.addAction("文件夹"), "\uE8B7")
         application = _menu_icon(menu.addAction("应用"), "\uECAA")
-        _space_menu_labels(menu)
         selected = menu.exec_at(tile.mapToGlobal(tile.rect().bottomLeft()))
         menu.deleteLater()
         if selected == files:
@@ -3126,14 +3119,13 @@ class Desktop(PopupHost, QWidget):
             self.assignment_menu(point, subject=subject if subject != INFO_TILE else None, tile=tile)
             return
         color, opacity = self.subject_style(subject)
-        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(self)
         edit = _menu_icon(menu.addAction("在编辑中打开"), "\uE70F") if subject != INFO_TILE else None
         if edit:
             menu.addSeparator()
         opacity_actions = _opacity_menu(menu, opacity)
         choose = _menu_icon(menu.addAction("颜色"), "\uE790")
         clear = _menu_icon(menu.addAction("清除颜色"), "\uE75C") if color is not None else None
-        _space_menu_labels(menu)
         selected = tile.exec_context_menu(menu, point) if tile is not None else menu.exec_at(point)
         menu.deleteLater()
         if edit is not None and selected == edit:
@@ -3174,7 +3166,7 @@ class Desktop(PopupHost, QWidget):
         self._animate_tile_opacities(before_opacities)
 
     def _add_archive_menu(self, menu):
-        submenu = AnimatedActionMenu.for_dashboard(menu, 1.0)
+        submenu = AnimatedActionMenu.for_dashboard(menu)
         submenu.setTitle("浏览作业档案")
         menu.addMenu(submenu)
         current = submenu.addAction("当前作业")
@@ -3191,7 +3183,6 @@ class Desktop(PopupHost, QWidget):
         except OSError:
             unavailable = submenu.addAction("无法读取作业档案")
             unavailable.setEnabled(False)
-        _space_menu_labels(submenu)
         return actions
 
     def _select_archive(self, path):
@@ -3200,13 +3191,12 @@ class Desktop(PopupHost, QWidget):
         self.refresh()
 
     def assignment_menu(self, point, subject=None, tile=None):
-        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(self)
         edit = _menu_icon(menu.addAction("在编辑中打开"), "\uE70F") if subject is not None else None
         actions = self._add_archive_menu(menu) if tile is None else {}
         if not edit and not actions:
             menu.deleteLater()
             return
-        _space_menu_labels(menu)
         selected = tile.exec_context_menu(menu, point) if tile is not None else menu.exec_at(point)
         menu.deleteLater()
         if edit is not None and selected == edit:
@@ -3246,7 +3236,7 @@ class Desktop(PopupHost, QWidget):
         board = deepcopy(self.board)
         groups = board["groups"]
         section = groups[group] if group is not None else None
-        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(self)
         actions = {}
         if index is not None:
             item = group_tiles(section)[index]
@@ -3255,7 +3245,7 @@ class Desktop(PopupHost, QWidget):
                 actions[_menu_icon(menu.addAction("重命名磁贴"), "\uE8AC")] = ("rename", item)
                 if touch_tile is None:
                     actions[_menu_icon(menu.addAction("取消固定"), "\uE77A")] = ("remove", None)
-                more = AnimatedActionMenu.for_dashboard(menu, 1.0)
+                more = AnimatedActionMenu.for_dashboard(menu)
                 more.setTitle("更多")
                 menu.addMenu(more)
                 actions[_menu_icon(more.addAction("打开所在位置"), "\uE8B7")] = ("location", None)
@@ -3273,7 +3263,7 @@ class Desktop(PopupHost, QWidget):
             actions[_menu_icon(menu.addAction("颜色"), "\uE790")] = ("color", None)
             if "color" in item:
                 actions[_menu_icon(menu.addAction("清除颜色"), "\uE75C")] = ("clear_color", None)
-            sizes = AnimatedActionMenu.for_dashboard(menu, 1.0)
+            sizes = AnimatedActionMenu.for_dashboard(menu)
             sizes.setTitle("调整大小")
             menu.addMenu(sizes)
             for size, (w, h) in SIZES.items():
@@ -3281,9 +3271,8 @@ class Desktop(PopupHost, QWidget):
                 if size == item["size"]:
                     _menu_icon(action, "\uE73E")
                 actions[action] = ("size", size)
-            _space_menu_labels(sizes)
             if index != -1 and len(groups) > 1:
-                move = AnimatedActionMenu.for_dashboard(menu, 1.0)
+                move = AnimatedActionMenu.for_dashboard(menu)
                 move.setTitle("移动到分组")
                 menu.addMenu(move)
                 for i, other in enumerate(groups):
@@ -3296,7 +3285,6 @@ class Desktop(PopupHost, QWidget):
         elif group is None:
             actions[_menu_icon(menu.addAction("新建分组"), "\uE710")] = ("new", None)
             self._add_grid_action(menu, actions)
-        _space_menu_labels(menu)
         menu_point = self.mapToGlobal(point)
         if tile is not None and touch_tile is None:
             selected = tile.exec_context_menu(menu, menu_point)
@@ -3316,7 +3304,7 @@ class Desktop(PopupHost, QWidget):
                                group_position, tile_position)
 
     def _add_group_actions(self, menu, actions, section, groups):
-        add = AnimatedActionMenu.for_dashboard(menu, 1.0)
+        add = AnimatedActionMenu.for_dashboard(menu)
         add.setTitle("添加")
         menu.addMenu(add)
         actions[_menu_icon(add.addAction("文件"), "\uE7C3")] = ("add", None)
@@ -3570,7 +3558,7 @@ class Desktop(PopupHost, QWidget):
         return tile, item["name"], target
 
     def _choose_transfer(self, point, paths, destination, can_move):
-        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(self)
         folder_name = destination.name or str(destination)
         copy = _menu_icon(menu.addAction(f"复制到“{folder_name}”"), "\uE8C8")
         move = _menu_icon(menu.addAction(f"移动到“{folder_name}”"), "\uE8DE")
@@ -3648,7 +3636,7 @@ class Desktop(PopupHost, QWidget):
                 self._pulse_tile(tile)
 
     def _choose_open_with(self, point, paths, tile_name, target):
-        menu = AnimatedActionMenu.for_dashboard(self, 1.0)
+        menu = AnimatedActionMenu.for_dashboard(self)
         label = (f"用“{tile_name}”打开“{paths[0].name or str(paths[0])}”"
                  if len(paths) == 1 else f"用“{tile_name}”打开 {len(paths)} 个项目")
         open_with = _menu_icon(menu.addAction(label), "\uE8E5")

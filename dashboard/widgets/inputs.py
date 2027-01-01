@@ -28,7 +28,6 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRect,
     QRectF,
-    QVariantAnimation,
     QSignalBlocker,
     QSize,
     QTimer,
@@ -37,7 +36,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout, QColor, QFont, QIcon, QPainter, QPalette, QPen,
-    QPixmap, QRegion, QSyntaxHighlighter, QTextDocument, QTextLayout,
+    QPixmap, QSyntaxHighlighter, QTextDocument, QTextLayout,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -59,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLabel, MarkdownLineEdit
 from inline_markdown import draw_inline_text, inline_html
+from dashboard.action_menu import PopupExpansion
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
@@ -384,44 +384,6 @@ class _StandardFieldSize:
         self._field_scale = scale
         self.setFixedHeight(max(28, round(self.STANDARD_HEIGHT * scale)))
         self.updateGeometry()
-
-
-class PopupExpansion(QVariantAnimation):
-    """Reveal the final layout without moving or resizing any rows."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self._popup = None
-        self.setStartValue(0.)
-        self.setEndValue(1.)
-        self.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.valueChanged.connect(self._reveal)
-        self.finished.connect(self.finish)
-
-    def expand(self, popup, anchor_y):
-        self.finish()
-        self._popup = popup
-        self._upward = popup.geometry().center().y() < anchor_y
-        self._mask = popup.mask()
-        self.setDuration(105 if popup.height() <= 160 else 205)
-        self._reveal(0.)
-        self.start()
-
-    def _reveal(self, progress):
-        if self._popup is None:
-            return
-        rect = self._popup.rect()
-        rect.setHeight(max(1, round(rect.height() * progress)))
-        if self._upward:
-            rect.moveBottom(self._popup.rect().bottom())
-        region = QRegion(rect)
-        self._popup.setMask(region if self._mask.isEmpty() else region & self._mask)
-
-    def finish(self):
-        self.stop()
-        if self._popup is not None:
-            self._popup.setMask(self._mask)
-            self._popup = None
 
 
 class SettingsComboBox(_StandardFieldSize, _HoverEvents, QComboBox):

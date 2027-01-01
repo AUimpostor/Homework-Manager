@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.action_menu import standard_dashboard_menu_style
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color
@@ -184,45 +185,6 @@ def build_standard_dashboard_page(page, categories):
     return layout, right, right_layout
 
 
-def standard_dashboard_menu_style(scale, *, custom_arrow=False):
-    right_padding = max(33, round(44 * scale)) if custom_arrow else max(18, round(24 * scale))
-    style = f"""
-        QMenu#settingsCancelMenu {{
-            background: #f2f2f2;
-            color: #242328;
-            border: 1px solid transparent;
-            padding: {max(2, round(3 * scale))}px 0px;
-        }}
-        QMenu#settingsCancelMenu::item {{
-            background: transparent;
-            padding: {max(6, round(8 * scale))}px {right_padding}px {max(6, round(8 * scale))}px {max(14, round(20 * scale))}px;
-        }}
-        QMenu#settingsCancelMenu::icon {{
-            left: {max(14, round(20 * scale))}px;
-        }}
-        QMenu#settingsCancelMenu::separator {{
-            height: 1px;
-            background: transparent;
-            margin: {max(3, round(4 * scale))}px {max(9, round(12 * scale))}px;
-        }}
-        QMenu#settingsCancelMenu::item:selected {{
-            background: #d8d8d8;
-            color: #242328;
-        }}
-        QMenu#settingsCancelMenu::item:disabled {{
-            color: #858585;
-        }}
-    """
-    if custom_arrow:
-        style += """
-        QMenu#settingsCancelMenu::right-arrow {
-            image: none;
-            width: 0px;
-        }
-        """
-    return style
-
-
 def standard_dashboard_list_style(scale):
     """返回页面和顶层浮窗共用的列表卡片外观"""
     accent = theme_color(ACCENT)
@@ -328,7 +290,10 @@ def standard_dashboard_page_chrome_style(scale, search_pad_left, search_pad_righ
     """
 
 
-def populate_dashboard_action_menu(menu, choices, scale):
+def populate_dashboard_action_menu(menu, choices, scale=None):
+    # 图标尺寸默认跟随菜单自身的统一缩放，调用方不再手动传参
+    if scale is None:
+        scale = getattr(menu, "_menu_scale", 1.0)
     actions = []
     for choice in choices:
         action = menu.addAction(str(choice["label"]))
@@ -354,7 +319,7 @@ def connect_dashboard_action(button, spec, page):
     def open_menu():
         dashboard = getattr(page, "dashboard", page)
         menu = dashboard._new_action_menu()
-        populate_dashboard_action_menu(menu, choices, dashboard._scale)
+        populate_dashboard_action_menu(menu, choices)
         menu.aboutToHide.connect(menu.deleteLater)
         dashboard._popup_action_menu(menu, button)
 

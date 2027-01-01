@@ -299,7 +299,7 @@ class ColorPicker(QWidget):
         index = self.swatches.index(swatch)
         if index >= len(self._custom_colors):
             return
-        menu = AnimatedActionMenu.for_dashboard(swatch, self._scale)
+        menu = AnimatedActionMenu.for_dashboard(swatch)
         remove = menu.addAction("移除")
         replace = menu.addAction("用当前选色覆盖")
         replace.setEnabled(self.save.isEnabled())

@@ -523,7 +523,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
 
     def _show_home_exit_popup(self):
         menu = self._new_action_menu()
-        populate_dashboard_action_menu(menu, self._home_entries["menu"]["choices"], self._scale)
+        populate_dashboard_action_menu(menu, self._home_entries["menu"]["choices"])
         self._popup_action_menu(menu, self.home_exit_button)
 
     def _base_line_height(self):
@@ -919,7 +919,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             self._title_bar.set_settings_mode(True, current.sidebar.width())
 
     def _new_action_menu(self):
-        return AnimatedActionMenu.for_dashboard(self, self._scale)
+        return AnimatedActionMenu.for_dashboard(self)
 
     def _popup_action_menu(self, menu, anchor, align_left=False):
         previous = getattr(self, "_action_menu", None)

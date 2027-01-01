@@ -166,7 +166,7 @@ class DashboardSettingsPage(DashboardPage):
         self.cancel_menu = AnimatedActionMenu(self.cancel_button)
         self.cancel_menu.setObjectName("settingsCancelMenu")
         self.cancel_confirm_action, = populate_dashboard_action_menu(
-            self.cancel_menu, next(entry["choices"] for entry in entries if entry.get("id") == "cancel"), self._scale
+            self.cancel_menu, next(entry["choices"] for entry in entries if entry.get("id") == "cancel")
         )
         layout.addWidget(footer)
 

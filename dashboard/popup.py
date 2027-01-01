@@ -15,8 +15,6 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-import math
-
 from PySide6.QtCore import (
     Property,
     QCoreApplication,
@@ -30,7 +28,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -42,16 +40,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dashboard.action_menu import AnimatedActionMenu, _MenuSelectionFade, _SELECTION_FADES
 from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT
-from dashboard.widgets.text import MarkdownLabel, MarkdownMenu
+from dashboard.widgets.text import MarkdownLabel
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.page_layout import (
     build_page_content, build_standard_popup_footer, standard_dashboard_list_style,
-    standard_dashboard_menu_style, standard_dashboard_footer_style,
+    standard_dashboard_footer_style,
 )
-from dashboard.widgets.inputs import LongTextEdit, PopupExpansion
-from dashboard.widgets.painting import paint_radial_reveal
+from dashboard.widgets.inputs import LongTextEdit
+from dashboard.widgets.painting import paint_radial_reveal, pixel_fill_rect
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
     enable_touch_scrolling,
@@ -213,196 +212,6 @@ class PopupBackButton(QPushButton):
         self._draw_arrow(painter, idle, 1.0 - progress)
         self._draw_arrow(painter, active, progress)
         painter.end()
-
-
-_SELECTION_FADES = set()
-
-
-class _MenuSelectionFade(QWidget):
-    """保留菜单选中项并渐隐的顶层覆盖层"""
-
-    def __init__(self, pixmap, rect, top_left):
-        super().__init__(
-            None,
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-            | Qt.WindowType.WindowTransparentForInput,
-        )
-        self._pixmap = pixmap
-        self._opacity = 1.0
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setGeometry(top_left.x(), top_left.y(), rect.width(), rect.height())
-        self._animation = QPropertyAnimation(self, b"fadeOpacity", self)
-        self._animation.setDuration(500)
-        self._animation.setEasingCurve(QEasingCurve.Type.Linear)
-        self._animation.setKeyValueAt(0.0, 1.0)
-        self._animation.setKeyValueAt(0.12, 1.0)
-        self._animation.setKeyValueAt(1.0, 0.0)
-        self._animation.finished.connect(self._finish)
-        _SELECTION_FADES.add(self)
-        self.show()
-
-    def start_fade(self):
-        """首帧已经同步提交后再开始计时，避免动画提前流逝"""
-        self._animation.start()
-
-    @Property(float)
-    def fadeOpacity(self):
-        return self._opacity
-
-    @fadeOpacity.setter
-    def fadeOpacity(self, value):
-        self._opacity = value
-        self.update()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setOpacity(self._opacity)
-        painter.drawPixmap(0, 0, self._pixmap)
-        painter.end()
-
-    def _finish(self):
-        _SELECTION_FADES.discard(self)
-        self.hide()
-        self.deleteLater()
-
-
-class AnimatedActionMenu(MarkdownMenu):
-    @classmethod
-    def for_dashboard(cls, parent, scale):
-        menu = cls(parent)
-        menu._menu_scale = scale
-        menu.setObjectName("settingsCancelMenu")
-        font = QFont(parent.font())
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-        font.setPixelSize(max(9, round(14 * scale)))
-        menu.setFont(font)
-        menu.setStyleSheet(theme_stylesheet(
-            standard_dashboard_menu_style(scale, custom_arrow=True)
-        ))
-        return menu
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._popup_animation = PopupExpansion(self)
-        self._anchor_y = None
-        self._pending_selection = None
-        self._pending_pixmap = None
-        self.aboutToHide.connect(self._fade_selected_action)
-
-    def mouseReleaseEvent(self, event):
-        self._record_selection(self.actionAt(event.position().toPoint()))
-        super().mouseReleaseEvent(event)
-        if self.isVisible():
-            self._pending_selection = None
-            self._pending_pixmap = None
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._record_selection(self.activeAction())
-        super().keyPressEvent(event)
-        if self.isVisible():
-            self._pending_selection = None
-            self._pending_pixmap = None
-
-    def _record_selection(self, action):
-        valid = (
-            action is not None
-            and action.isEnabled()
-            and action.isVisible()
-            and not action.isSeparator()
-            and action.menu() is None
-        )
-        if not valid:
-            self._pending_selection = None
-            self._pending_pixmap = None
-            return
-        rect = self.actionGeometry(action)
-        self._pending_selection = action
-        self._pending_pixmap = self.grab(rect) if not rect.isEmpty() else None
-
-    def _fade_selected_action(self):
-        action = self._pending_selection
-        pixmap = self._pending_pixmap
-        self._pending_selection = None
-        self._pending_pixmap = None
-        if action is None:
-            return
-        rect = self.actionGeometry(action)
-        if rect.isEmpty():
-            return
-        if pixmap is None or pixmap.isNull():
-            pixmap = self.grab(rect)
-        fade = _MenuSelectionFade(pixmap, rect, self.mapToGlobal(rect.topLeft()))
-        fade.raise_()
-        # 菜单仍可见时同步提交覆盖层首帧，随后菜单隐藏不会出现空白帧
-        fade.repaint()
-        fade.start_fade()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        ratio = self.devicePixelRatioF()
-        pixel = 1.0 / ratio
-        width = math.floor(self.width() * ratio + 0.5) / ratio
-        height = math.floor(self.height() * ratio + 0.5) / ratio
-        border = QColor(theme_color("#7a7a7a"))
-        painter.fillRect(QRectF(0, 0, width, pixel), border)
-        painter.fillRect(QRectF(0, height - pixel, width, pixel), border)
-        painter.fillRect(QRectF(0, 0, pixel, height), border)
-        painter.fillRect(QRectF(width - pixel, 0, pixel, height), border)
-        separator = QColor(theme_color("#909090"))
-        margin = max(9, round(12 * getattr(self, "_menu_scale", 1.0)))
-        for action in self.actions():
-            if action.isSeparator() and action.isVisible():
-                rect = self.actionGeometry(action)
-                y = round(rect.center().y() * ratio) / ratio
-                x1 = round(margin * ratio) / ratio
-                x2 = round((self.width() - margin) * ratio) / ratio
-                painter.fillRect(QRectF(x1, y, x2 - x1, pixel), separator)
-        arrow_font = QFont("Segoe MDL2 Assets")
-        arrow_font.setPixelSize(max(9, round(self.font().pixelSize() * 0.85)))
-        painter.setFont(arrow_font)
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        for action in self.actions():
-            if action.menu() and action.isVisible():
-                rect = self.actionGeometry(action)
-                painter.drawText(rect.adjusted(0, 0, -self.font().pixelSize(), 0),
-                                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                                 "\uE76C")
-        painter.end()
-
-    def popup_above(self, anchor, align_left=False, gap=4):
-        self.adjustSize()
-        size = self.sizeHint()
-        x = 0 if align_left else anchor.width() - size.width()
-        self._anchor_y = anchor.mapToGlobal(anchor.rect().center()).y()
-        self.popup(anchor.mapToGlobal(QPoint(x, -size.height() - gap)))
-
-    def exec_at(self, position):
-        self._anchor_y = position.y()
-        return self.exec(position)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._pending_selection = None
-        parent = self.parentWidget()
-        anchor_y = self._anchor_y
-        self._anchor_y = None
-        if isinstance(parent, AnimatedActionMenu):
-            row = parent.actionGeometry(self.menuAction())
-            anchor_y = parent.mapToGlobal(row.center()).y()
-        self._popup_animation.expand(self, QCursor.pos().y() if anchor_y is None else anchor_y)
-
-    def hideEvent(self, event):
-        self._popup_animation.finish()
-        super().hideEvent(event)
 
 
 class PopupBackdrop(QWidget):
