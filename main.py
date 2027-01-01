@@ -200,11 +200,6 @@ def python_executable():
 
 
 def launch_component(component, extra_args=()):
-    if component in ("assignment_preview", "desktop"):
-        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-        key = "hwm_desktop" if component == "desktop" else "hwm_preview"
-        if not builtin_enabled(load_config(CONFIG_FILE), key):
-            return None
     if getattr(sys, "frozen", False):
         command = [sys.executable] if component == "main" else [
             sys.executable, "--component", component
@@ -291,12 +286,6 @@ def open_dashboard_window(page=None):
 
 def _open_dashboard_window(page):
     global _dashboard_process
-    if page in ("assignment", "hwm:data/backup") or (isinstance(page, str) and page.startswith("hwm:assignment/subject:")):
-        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-
-        key = "hwm_data" if page == "hwm:data/backup" else "hwm_assignment"
-        if not builtin_enabled(load_config(CONFIG_FILE), key):
-            page = None
     if component_running("dashboard"):
         from dashboard.constants import WINDOW_TITLE
         activate_window(WINDOW_TITLE, raise_on_denied=True)
@@ -417,22 +406,16 @@ def sync_desktop_display(watching):
 def load_tray_click_action():
     config = load_config(CONFIG_FILE)
     action = config.get("tray_click_action", "dashboard")
-    if action == "desktop":
-        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-        return action if builtin_enabled(config, "hwm_desktop") else "dashboard"
     return action if action in (
-        "dashboard", "assignment_edit", "menu"
+        "dashboard", "assignment_edit", "menu", "desktop"
     ) else "dashboard"
 
 
 def load_open_action():
     config = load_config(CONFIG_FILE)
     action = config.get("open_action", "dashboard")
-    if action == "desktop":
-        from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-        return action if builtin_enabled(config, "hwm_desktop") else "dashboard"
     return action if action in (
-        "dashboard", "assignment_edit"
+        "dashboard", "assignment_edit", "desktop"
     ) else "dashboard"
 
 
@@ -567,13 +550,8 @@ _SCHEDULE_SERVICE_THREADS = []
 
 
 def scheduled_push_enabled():
-    from dashboard.components.packages import active_builtin_enabled as builtin_enabled
-
     try:
-        return (
-            builtin_enabled(load_config(CONFIG_FILE), "hwm_push")
-            and load_push_schedule(RESOURCE_DIR) is not None
-        )
+        return load_push_schedule(RESOURCE_DIR) is not None
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return False
 
@@ -682,14 +660,11 @@ def main():
             run_error_prompt("应用注册失败", str(error))
             return
     initialize_data_directory(RESOURCE_DIR)
-    from dashboard.components.packages import builtin_registry, builtin_enabled, read_enabled_components
+    from dashboard.components.packages import read_enabled_components
     config = load_config(CONFIG_FILE)
     # 同一轮应用运行中，从托盘或仪表盘重新打开桌面也沿用启动时的设置
     os.environ["HWM_DESKTOP_SETTINGS"] = json.dumps(
         {key: config[key] for key in DESKTOP_RESTART_KEYS}, ensure_ascii=False, separators=(",", ":")
-    )
-    os.environ["HWM_ACTIVE_BUILTINS"] = json.dumps(
-        [key for key in builtin_registry() if builtin_enabled(config, key)]
     )
     try:
         active_components = read_enabled_components(DATA_DIR / "components_enabled.json")
@@ -855,7 +830,7 @@ def main():
             show_windows_notification(f"无法执行组件托盘选项：{error}", "组件操作失败")
 
     def build_tray_menu(config):
-        from dashboard.components.packages import available_tray_items, active_builtin_enabled as builtin_enabled
+        from dashboard.components.packages import available_tray_items
 
         components = available_tray_items(
             APPLICATION_DIR / "components", DATA_DIR / "components_enabled.json",
@@ -863,16 +838,6 @@ def main():
         )
         order, visible = normalize_tray_menu_preferences(config, components)
         defaults = default_menu_actions.copy()
-        if not builtin_enabled(config, "hwm_assignment"):
-            order = [key for key in order if key != "assignment_edit"]
-            if defaults["assignment_edit"]:
-                defaults["dashboard"] = True
-        if not builtin_enabled(config, "hwm_preview"):
-            order = [key for key in order if key != "assignment_preview"]
-        if not builtin_enabled(config, "hwm_desktop"):
-            order = [key for key in order if key != "desktop"]
-            if defaults["desktop"]:
-                defaults["dashboard"] = True
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
         def component_handler(package_id, item_id):
