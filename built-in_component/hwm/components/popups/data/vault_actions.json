@@ -1,0 +1,5 @@
+{"entries": [{"type": "actions", "footer": true, "buttons": [
+  {"label": "取消", "callback": {"$binding": "close"}},
+  {"label": "删除密文", "$if": "can_delete", "callback": {"$binding": "delete"}},
+  {"label": {"$binding": "submit_label"}, "callback": {"$binding": "submit"}, "color": {"$binding": "accent"}}
+]}]}

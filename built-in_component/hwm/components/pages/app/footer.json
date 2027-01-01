@@ -1,0 +1,1 @@
+{"entries": [{"type": "primary", "id": "restart", "label": "重启程序", "menu": [{"label": "  确定重启程序", "icon": "\ue73e", "callback": {"$binding": "restart"}}]}]}

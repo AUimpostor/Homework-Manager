@@ -1,0 +1,7 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "blocked"}},
+  {"type": "text", "text": {"$binding": "missing"}},
+  {"type": "text", "text": "请在组件详细信息的“管理权限”中授权"},
+  {"type": "link", "label": {"$binding": "details_label"}, "mode": "goto", "action": {"$binding": "details"}},
+  {"type": "actions", "footer": true, "buttons": {"$binding": "buttons"}}
+]}

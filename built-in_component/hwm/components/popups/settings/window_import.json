@@ -1,0 +1,4 @@
+{"entries": [
+  {"type": "item", "label": "WindowProbe 文件", "control": {"$binding": "browse"}},
+  {"type": "item", "label": "忽略窗口尺寸和窗口属性", "note": "启用时，不会匹配窗口尺寸和窗口属性", "control": {"$binding": "ignore"}}
+]}

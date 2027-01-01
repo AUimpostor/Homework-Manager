@@ -1,0 +1,7 @@
+{"entries": [
+  {"type": "title", "label": "推送凭据", "note": {"$binding": "note"}},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "关闭", "callback": {"$binding": "close"}},
+    {"label": "删除全部密文", "callback": {"$binding": "delete"}}
+  ]}
+]}

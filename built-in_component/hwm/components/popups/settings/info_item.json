@@ -1,0 +1,6 @@
+{"entries": [
+  {"type": "item", "label": "文本大小", "control": {"$binding": "size"}},
+  {"type": "item", "label": "位置", "control": {"$binding": "alignment"}},
+  {"type": "item", "label": {"$binding": "field_label"}, "note": {"$binding": "field_note"}, "control": {"$binding": "field"}},
+  {"type": "item", "label": "显示格式", "note": {"$binding": "template_note"}, "control": {"$binding": "template"}}
+]}

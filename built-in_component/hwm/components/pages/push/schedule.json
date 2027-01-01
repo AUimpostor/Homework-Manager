@@ -1,0 +1,83 @@
+{
+  "category": {"display_name": "定时推送", "content": "设置自动推送计划", "glyph": "E121", "index": 0},
+  "entries": [
+    {
+      "type": "title",
+      "label": "推送计划",
+      "children": [
+        {
+          "type": "text",
+          "text": "在所选日期的指定时间向所选渠道中的已启用订阅发送作业"
+        },
+        {
+          "type": "item",
+          "label": "启用定时推送",
+          "id": "schedule_enabled",
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时邮件推送",
+          "id": "schedule_email_enabled",
+          "enabled_when": {"id": "schedule_enabled"},
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_email_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时钉钉推送",
+          "id": "schedule_dingtalk_enabled",
+          "enabled_when": {"id": "schedule_enabled"},
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_dingtalk_enabled"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时 QQ 推送",
+          "id": "schedule_qmsg_enabled",
+          "enabled_when": {"id": "schedule_enabled"},
+          "control_type": "switch",
+          "value": {"$binding": "schedule_qmsg_enabled"}
+        },
+        {
+          "type": "item",
+          "label": "发送成功后通知",
+          "id": "schedule_notification",
+          "enabled_when": {"id": "schedule_enabled"},
+          "control_type": "switch",
+          "value": {
+            "$binding": "schedule_notification"
+          }
+        },
+        {
+          "type": "item",
+          "label": "定时",
+          "id": "schedule_time",
+          "enabled_when": {"id": "schedule_enabled"},
+          "control_type": "time",
+          "output": "hh:mm:ss",
+          "value": {
+            "$binding": "schedule_time"
+          }
+        },
+        {
+          "type": "link",
+          "id": "schedule_weekdays_link",
+          "enabled_when": {"id": "schedule_enabled"},
+          "label": "选择在每周的哪几日推送",
+          "mode": "auto",
+          "action": {
+            "$binding": "select_schedule_weekdays"
+          }
+        }
+      ]
+    }
+  ]
+}

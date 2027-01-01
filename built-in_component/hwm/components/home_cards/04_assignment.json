@@ -1,0 +1,8 @@
+{
+  "page": "hwm:assignment/subject_list",
+  "controller": "assignments.DashboardAssignmentPage",
+  "search_title": "作业编辑",
+  "title": "编辑",
+  "description": "管理作业",
+  "glyph": "E70F"
+}

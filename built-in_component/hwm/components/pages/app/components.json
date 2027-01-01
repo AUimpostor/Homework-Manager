@@ -1,0 +1,15 @@
+{
+  "category": {"display_name": "组件", "content": "管理应用组件", "glyph": "E74C", "index": 2},
+  "entries": [
+    {"type": "title", "label": "内置组件"},
+    {"type": "list", "id": "builtin", "schema": {"key": "key", "item": {"title": "name", "subtitle": "detail"}, "icon": {"$binding": "icon"}, "expandable": {"actions": {"$binding": "actions"}}}, "data": []},
+    {"type": "title", "label": "外部组件"},
+    {"type": "text", "id": "status", "text": " "},
+    {"type": "list", "id": "external", "schema": {"key": "key", "item": {"title": "name", "subtitle": "detail"}, "icon": {"$binding": "icon"}, "expandable": {"actions": {"$binding": "actions"}}, "empty_text": "未发现外部组件包"}, "data": []},
+    {"type": "separator", "buttons": [
+      {"type": "secondary", "label": "添加组件", "callback": {"$binding": "add"}},
+      {"type": "secondary", "label": "打开组件目录", "callback": {"$binding": "open_directory"}},
+      {"type": "secondary", "label": "重新扫描", "callback": {"$binding": "refresh"}}
+    ]}
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "entries": [
+    {"type": "title", "label": {"$binding": "name"}}
+  ]
+}

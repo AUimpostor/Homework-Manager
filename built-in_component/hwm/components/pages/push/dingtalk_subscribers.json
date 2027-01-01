@@ -1,0 +1,73 @@
+{
+  "category": {"id": "dingtalk", "display_name": "钉钉", "content": "管理钉钉接收群组", "glyph": "E902", "index": 2},
+  "entries": [
+    {
+      "type": "title",
+      "label": "接收群组"
+    },
+    {
+      "type": "list",
+      "schema": {
+        "selection": "single",
+        "key": "webhook",
+        "add_entry": true,
+        "add_title": "添加接收群组",
+        "add_icon": "E710",
+        "add_callback": {
+          "$binding": "add_subscriber"
+        },
+        "icon": {
+          "field": "enabled",
+          "enabled": "E902",
+          "disabled": "EA39"
+        },
+        "reorder_callback": {
+          "$binding": "reorder_subscribers"
+        },
+        "expandable": {
+          "actions": [
+            {
+              "label": "更改",
+              "callback": {
+                "$binding": "edit_subscriber"
+              }
+            },
+            {
+              "label": "移除",
+              "callback": {
+                "$binding": "remove_subscriber"
+              },
+              "pass_button": true
+            },
+            {
+              "label": {
+                "$binding": "subscriber_toggle_label"
+              },
+              "callback": {
+                "$binding": "toggle_subscriber"
+              }
+            }
+          ]
+        },
+        "empty_text": "暂无接收群组",
+        "item": {
+          "title": "name"
+        }
+      },
+      "data": {
+        "$binding": "subscribers"
+      },
+      "object_name": "dingtalkSubscriberList",
+      "id": "subscribers"
+    },
+    {
+      "type": "title",
+      "label": "服务说明",
+      "children": [
+        {"type": "text", "text": "实际的推送服务由钉钉提供（钉钉自定义机器人）\n\n每个机器人每分钟最多发送 20 条消息，发送过于频繁可能触发限流\n\n如果启用了加签，请填写加签密钥\n\n以钉钉官方信息为准，参见："},
+        {"type": "link", "label": "访问钉钉网站", "mode": "browser", "action": "https://www.dingtalk.com"},
+        {"type": "link", "label": "查看自定义机器人文档", "mode": "browser", "action": "https://dingtalk.apifox.cn/doc-3550006"}
+      ]
+    }
+  ]
+}

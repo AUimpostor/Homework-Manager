@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"label": "  没有计划且被隐藏的作业", "icon": {"$binding": "icon"}, "callback": {"$binding": "unscheduled"}},
+    {"label": "  所有被隐藏的作业", "icon": {"$binding": "icon"}, "callback": {"$binding": "all"}}
+  ]
+}

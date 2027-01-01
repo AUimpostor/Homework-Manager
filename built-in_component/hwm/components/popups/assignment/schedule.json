@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {"type": "title", "label": "计划", "children": [
+      {
+        "type": "item", "id": "schedule_type", "control": {"$binding": "type"}, "full_width": true,
+        "choices": [["none", "无计划"], ["always", "始终"], ["weekly", "每周"], ["date_time", "时间区间"]]
+      },
+      {"type": "item", "control": {"$binding": "weekdays"}, "full_width": true,
+       "visible_when": {"id": "schedule_type", "equals": "weekly"}},
+      {"type": "item", "label": "起始时间", "control": {"$binding": "start"}, "full_width": true, "note": "必要格式：YYYY-MM-DD HH:MM",
+       "visible_when": {"id": "schedule_type", "equals": "date_time"}},
+      {"type": "item", "label": "结束时间", "control": {"$binding": "end"}, "full_width": true,
+       "visible_when": {"id": "schedule_type", "equals": "date_time"}}
+    ]}
+  ]
+}

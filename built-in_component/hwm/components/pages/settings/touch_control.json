@@ -1,0 +1,54 @@
+{
+  "category": {
+    "display_name": "控制",
+    "glyph": "E815",
+    "index": 7
+  },
+  "entries": [
+    {
+      "type": "title",
+      "label": "触摸惯性",
+      "children": [
+        {
+          "type": "item",
+          "key": "touch_scroll_inertia_enabled",
+          "control_type": "switch",
+          "label": "启用触摸惯性"
+        },
+        {
+          "type": "item",
+          "key": "touch_scroll_deceleration_percent",
+          "enabled_when": {"key": "touch_scroll_inertia_enabled"},
+          "control_type": "slider",
+          "label": "减速度",
+          "note": "数值越大减速越快、滑行越短",
+          "minimum": 10,
+          "maximum": 200,
+          "suffix": " %"
+        },
+        {
+          "type": "item",
+          "key": "touch_scroll_minimum_velocity_cm_s",
+          "enabled_when": {"key": "touch_scroll_inertia_enabled"},
+          "control_type": "slider",
+          "label": "起滑速度",
+          "note": "松手速度低于该值时不会滑行",
+          "minimum": 1,
+          "maximum": 50,
+          "suffix": " cm/s"
+        },
+        {
+          "type": "item",
+          "key": "touch_scroll_maximum_velocity_cm_s",
+          "enabled_when": {"key": "touch_scroll_inertia_enabled"},
+          "control_type": "slider",
+          "label": "最高速度",
+          "note": "惯性滑行的速度上限",
+          "minimum": 5,
+          "maximum": 100,
+          "suffix": " cm/s"
+        }
+      ]
+    }
+  ]
+}

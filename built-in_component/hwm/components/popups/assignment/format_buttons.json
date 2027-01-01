@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {"label": "粗体", "glyph": "E8DD", "marker": "**"},
+    {"label": "斜体", "glyph": "E8DB", "marker": "*"},
+    {"label": "删除线", "glyph": "EDE0", "marker": "~~"},
+    {"label": "下划线", "glyph": "E8DC", "marker": "++"}
+  ]
+}

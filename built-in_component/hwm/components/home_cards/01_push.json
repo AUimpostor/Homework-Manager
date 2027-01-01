@@ -1,0 +1,7 @@
+{
+  "page": "hwm:push/schedule",
+  "controller": "push.DashboardPushPage",
+  "title": "推送",
+  "description": "邮件、钉钉、QQ、定时推送",
+  "glyph": "E724"
+}

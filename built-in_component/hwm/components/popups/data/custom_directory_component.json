@@ -1,0 +1,3 @@
+{"entries": [{"type": "checkbox", "control": {"$binding": "control"}, "link": {
+  "label": "查看数据所属组件的详细信息", "action": {"$binding": "details"}
+}}]}

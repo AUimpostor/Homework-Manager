@@ -1,0 +1,4 @@
+{"entries": [
+  {"type": "item", "label": "新密码", "control": {"$binding": "new"}},
+  {"type": "item", "label": "确认新密码", "control": {"$binding": "confirm"}}
+]}

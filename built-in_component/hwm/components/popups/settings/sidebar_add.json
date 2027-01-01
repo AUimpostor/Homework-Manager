@@ -1,0 +1,7 @@
+{"entries": [
+  {"type": "text", "text": "向桌面侧边栏添加操作或项目"},
+  {"type": "item", "label": "类型", "control": {"$binding": "kind"}},
+  {"type": "item", "label": "页面", "note": "选择要打开的页面", "control": {"$binding": "page"}},
+  {"type": "item", "label": "文件", "note": "选择要选中的任意文件", "control": {"$binding": "file"}},
+  {"type": "item", "label": "目录", "note": "选择要打开的任意目录", "control": {"$binding": "directory"}}
+]}

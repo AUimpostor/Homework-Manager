@@ -1,0 +1,5 @@
+{
+  "entries": [
+    {"label": "  确认移除", "icon": {"$binding": "icon"}, "callback": {"$binding": "unscheduled"}}
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "entries": [
+    {"type": "item", "label": {"$binding": "label"}, "control": {"$binding": "control"}, "full_width": true}
+  ]
+}

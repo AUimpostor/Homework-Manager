@@ -28,7 +28,7 @@ assets/icon/example_icon.svg 组件图标
 - 打包时直接压缩包根目录中的内容，避免多套一层文件夹。同一 ID 只保留一份，ZIP 和开发文件夹并存会使两者都报重复错误
 - 文件和目录条目合计最多 256 个，包总大小最多 8 MiB，ZIP 压缩前后分别检查。包内路径使用 `/`，不得使用绝对路径、`..` 或符号链接
 - 定义文件使用 UTF-8 JSON，每份最多 256 KiB，不能有重复键。页面、浮窗和首页卡片目录只放 `.json` 文件，页面和浮窗各最多 16 个
-- 组件 ID、数据键和各组动作 ID 须匹配 `[a-z][a-z0-9_]{0,31}`，组件 ID 不能占用[内置注册表](built-in_component/registry.json)中的名称。页面和浮窗路径的每段须匹配 `[a-z][a-z0-9_]*`
+- 组件 ID、数据键和各组动作 ID 须匹配 `[a-z][a-z0-9_]{0,31}`，组件 ID 不能使用内置组件 ID `hwm` 或旧版保留 ID `hwm_settings`、`hwm_app`、`hwm_assignment`、`hwm_push`、`hwm_preview`、`hwm_desktop`、`hwm_data`。页面和浮窗路径的每段须匹配 `[a-z][a-z0-9_]*`
 
 `pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
 
@@ -47,6 +47,19 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 图标按控件尺寸居中并保持宽高比。SVG 的画布空白也占用图标区域，绘制内容周围留白过多会使图标看起来偏小。ICO 可以包含多个分辨率，界面会选择适合显示尺寸的图像。
 
 ## 页面、浮窗和首页卡片
+
+### 仪表盘内置包
+
+以下约定仅适用于随程序分发的 [hwm](built-in_component/hwm/) 包，外部组件不能指定 Python 控制器或绑定
+
+- [首页](built-in_component/hwm/components/pages/home.json) 的 `heading`、`search` 和 `cards` 按声明顺序布局，`gap` 以行高为单位，`unlock` 定义凭据库解锁卡片，`menu` 定义退出菜单
+- 每个页面组有一张 [首页卡片](built-in_component/hwm/components/home_cards/)，`page` 指定默认路由，`title` 同时用于侧栏分组，`controller` 引用 `dashboard.pages` 下的模块和页面类。动态分类可提供 `search_title` 作为页面加载前的搜索入口
+- [信息](built-in_component/hwm/components/pages/settings/custom_info.json) 在 `entries` 同级声明 `"category": {"display_name": "信息", "glyph": "E77B", "index": 3}`，分别指定名称、四位 MDL2 图标编码和组内位置。位置从 0 开始连续排列，`content` 可提供分类说明。分类 ID 默认取文件名去掉扩展名，也可用 `id` 保留已有标识。路由始终按路径生成，例如 `hwm:settings/custom_info`
+- 内置分类按需渲染。页面模块可用 `_bindings_<分类ID>` 提供数据及动作，`_ready_<分类ID>` 连接渲染后的控件，复杂动态布局可用 `_render_<分类ID>` 处理。普通页面只需声明条目，未声明 `category` 的页脚和片段不会单独注册
+- 条目的 `visible_when` 和 `enabled_when` 分别控制显隐和可用性。通过 `key` 或 `id` 引用同页开关或下拉框，`equals` 默认为 `true`。例如 `"visible_when": {"key": "dashboard_accent", "equals": "custom"}` 和 `"enabled_when": {"id": "schedule_enabled"}`
+- 列表元素可用 `"$if": "is_branch"` 在加载模板时按绑定值决定是否创建，例如更新页的分支版本标题。该条件只在构建时求值，不监听控件变化
+
+### 外部组件
 
 页面和浮窗都包含 `title`、可选的 `description` 和 `entries`，版本号只写在清单中。地址由组件 ID、冒号和去掉扩展名的相对路径组成
 

@@ -26,71 +26,23 @@ from dashboard.components import packages
 
 
 class BuiltinTests(unittest.TestCase):
-    def test_policy(self):
-        registry = packages.builtin_registry()
-        for key, policy in registry.items():
-            self.assertEqual(packages.builtin_enabled({}, key), policy["default_enabled"])
-            self.assertTrue(packages.builtin_enabled({"builtin_components": {key: True}}, key))
-            self.assertEqual(packages.builtin_enabled({"builtin_components": {key: False}}, key),
-                             policy["required"])
-            self.assertEqual(packages.builtin_enabled({"builtin_components": {key: "false"}}, key),
-                             policy["default_enabled"])
+    def test_single_required_package(self):
+        components = packages.builtin_packages()
+        self.assertEqual(list(components), ["hwm"])
+        core = components["hwm"]
+        self.assertTrue(core.required)
+        self.assertEqual(
+            [card.get("page") or card["component"] for card in core.home_cards],
+            ["hwm:settings/display", "hwm:push/schedule", "assignment_preview", "desktop",
+             "hwm:assignment/subject_list", "hwm:data/overview", "hwm:app/about"],
+        )
 
     def test_reserved_ids_and_policy(self):
-        for key in packages.builtin_registry():
+        for key in packages._RESERVED_IDS:
             with self.assertRaises(ValueError):
                 packages.parse_component_manifest({"id": key, "name": "demo"})
         with self.assertRaises(ValueError):
             packages.parse_component_manifest({"id": "demo", "name": "demo", "required": True})
-
-    def test_preview_has_its_own_optional_component(self):
-        components = packages.builtin_packages()
-        preview = components["hwm_preview"]
-        self.assertFalse(preview.required)
-        self.assertTrue(packages.builtin_enabled({}, preview.id))
-        self.assertEqual(preview.home_cards[0]["component"], "assignment_preview")
-        self.assertFalse(any(
-            card.get("component") == "assignment_preview"
-            for key, component in components.items() if key != preview.id
-            for card in component.home_cards
-        ))
-
-    def test_disabled_preview_is_removed_from_home(self):
-        from dashboard.window import Dashboard
-
-        components = packages.builtin_packages()
-        active = set(components)
-        active.remove("hwm_preview")
-        dashboard = SimpleNamespace(
-            _builtin_packages=components,
-            _active_component_ids=active,
-            register_page=lambda page: None,
-            _refresh_data_page=lambda: None,
-        )
-        Dashboard._register_builtin_pages(dashboard)
-        self.assertFalse(any(card.get("component") == "assignment_preview"
-                             for card in dashboard._home_card_specs))
-        active.add("hwm_preview")
-        Dashboard._register_builtin_pages(dashboard)
-        self.assertTrue(any(card.get("component") == "assignment_preview"
-                            for card in dashboard._home_card_specs))
-
-    def test_disabling_preview_saves_state_until_restart(self):
-        from dashboard.window import Dashboard
-
-        components = packages.builtin_packages()
-        active = set(components)
-        dashboard = SimpleNamespace(
-            _builtin_packages=components,
-            _active_component_ids=active,
-        )
-        config = {"builtin_components": {"hwm_push": False}}
-        with patch("dashboard.window.load_config", return_value=config), \
-             patch("dashboard.window.save_config") as save:
-            Dashboard._set_builtin_enabled(dashboard, "hwm_preview", False)
-        self.assertIn("hwm_preview", active)
-        self.assertEqual(config["builtin_components"], {"hwm_push": False, "hwm_preview": False})
-        save.assert_called_once()
 
     def test_embedded_packages_match_source(self):
         from build import embed_builtin_components

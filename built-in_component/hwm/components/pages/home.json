@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {"type": "heading", "label": "{name} 仪表盘", "gap": 2},
+    {"type": "search", "placeholder": "查找项目和功能", "gap": 3},
+    {"type": "cards", "title": "主页", "description": "仪表盘功能入口", "glyph": "\uE80F"},
+    {"type": "unlock", "title": "解锁凭据库", "description": "恢复依赖凭据的推送", "glyph": "\uE72E"},
+    {
+      "type": "menu",
+      "label": "退出",
+      "icon": "\uE7E8",
+      "choices": [
+        {"label": "\u00a0\u00a0关闭窗口", "icon": "\uE8BB", "callback": {"$binding": "close"}},
+        {"label": "\u00a0\u00a0退出程序", "icon": "\uE7E8", "callback": {"$binding": "exit"}},
+        {"label": "\u00a0\u00a0重启程序", "icon": "\uE777", "callback": {"$binding": "restart"}}
+      ]
+    }
+  ]
+}

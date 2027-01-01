@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {"type": "title", "label": "选项"},
+    {"type": "list", "data": {"$binding": "options"}, "schema": {
+      "key": "id", "add_entry": true, "add_title": "添加选项", "add_icon": "E710",
+      "add_callback": {"$binding": "edit"},
+      "item": {"title": "name", "subtitle": "subtitle"}, "empty_text": "暂无选项",
+      "expandable": {"actions": [
+        {"label": "编辑", "callback": {"$binding": "edit"}},
+        {"label": "删除", "callback": {"$binding": "delete"}}
+      ]},
+      "reorder_callback": {"$binding": "reorder"}
+    }}
+  ]
+}

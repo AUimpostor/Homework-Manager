@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {"type": "item", "label": "移动到科目", "control": {"$binding": "selector"}, "full_width": true},
+    {"type": "actions", "footer": true, "buttons": [
+      {"label": "取消", "callback": {"$binding": "close"}},
+      {"label": "确定", "callback": {"$binding": "commit"}, "color": {"$binding": "accent"}}
+    ]}
+  ]
+}

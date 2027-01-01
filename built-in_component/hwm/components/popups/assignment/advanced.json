@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"type": "checkbox", "control": {"$binding": "marker"}},
+    {"type": "checkbox", "control": {"$binding": "number"}}
+  ]
+}

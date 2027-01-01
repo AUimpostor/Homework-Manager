@@ -1,0 +1,9 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "request"}},
+  {"type": "text", "text": {"$binding": "explanation"}},
+  {"type": "text", "text": "请确认信任此组件后再授权"},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "允许", "callback": {"$binding": "confirm"}},
+    {"label": "取消", "callback": {"$binding": "close"}, "color": {"$binding": "accent"}}
+  ]}
+]}

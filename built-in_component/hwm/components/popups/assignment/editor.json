@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {"type": "layout", "value": {"$binding": "format"}},
+    {"type": "widget", "value": {"$binding": "text"}},
+    {"type": "layout", "value": {"$binding": "dictionary"}},
+    {"type": "layout", "value": {"$binding": "properties"}},
+    {"type": "entries", "value": {"$binding": "schedule"}}
+  ]
+}

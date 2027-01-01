@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {"type": "text", "text": "选择 ZIP 组件包或含 pack.json 的组件文件夹"},
+    {"type": "actions", "buttons": [
+      {"label": "选择 ZIP 文件", "callback": {"$binding": "archive"}},
+      {"label": "选择文件夹", "callback": {"$binding": "folder"}}
+    ]},
+    {"type": "actions", "footer": true, "buttons": [
+      {"label": "取消", "callback": {"$binding": "close"}}
+    ]}
+  ]
+}

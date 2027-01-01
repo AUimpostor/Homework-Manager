@@ -1,0 +1,6 @@
+{"entries": [{"type": "list", "schema": {
+  "key": "key", "item": {"title": "label", "subtitle": "confirmation"},
+  "icon": {"field": "enabled", "enabled": "E73E", "disabled": "E711"},
+  "reorder_callback": {"$binding": "reorder"},
+  "expandable": {"actions": {"$binding": "actions"}}
+}, "data": {"$binding": "data"}}]}

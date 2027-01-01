@@ -1,0 +1,34 @@
+{
+  "category": {"display_name": "更新", "content": "检查版本更新", "glyph": "E896", "index": 1},
+  "entries": [
+    {
+      "type": "title",
+      "id": "status",
+      "label": "当前状态",
+      "children": [
+        {"type": "text", "id": "status_text", "text": "正在检查更新…"},
+        {"type": "link", "label": "重新检查更新", "action": {"$binding": "check_updates"}}
+      ]
+    },
+    {"type": "title", "$if": "is_branch", "id": "branch_stable", "label": "此分支的最新正式版本"},
+    {"type": "title", "$if": "is_branch", "id": "branch_prerelease", "label": "此分支的最新预发布版本"},
+    {
+      "type": "title",
+      "id": "stable",
+      "label": "主分支的最新正式版本",
+      "note": "来自主分支 GitHub Releases 的最新正式版本"
+    },
+    {
+      "type": "title",
+      "id": "prerelease",
+      "label": "主分支的最新预发布版本",
+      "note": "不推荐使用 Beta 版本，除非你希望格外参与先进构建，因为它们可能在某些部分存在缺陷"
+    },
+    {
+      "type": "link",
+      "id": "releases",
+      "label": "在 GitHub 上查看主分支的所有版本",
+      "action": {"$binding": "open_releases"}
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {"type": "item", "label": "左侧", "control": {"$binding": "left"}},
+    {"type": "item", "label": "右侧", "control": {"$binding": "right"}},
+    {"type": "item", "label": "顶部", "control": {"$binding": "top"}},
+    {"type": "item", "label": "底部", "control": {"$binding": "bottom"}},
+    {"type": "actions", "footer": true, "buttons": [
+      {"label": "取消", "callback": {"$binding": "close"}},
+      {"label": "确定", "callback": {"$binding": "commit"}, "color": {"$binding": "accent"}}
+    ]}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {"type": "text", "text": {"$binding": "text"}},
+    {"type": "actions", "footer": true, "buttons": [
+      {"label": "取消", "callback": {"$binding": "close"}},
+      {"label": "删除", "callback": {"$binding": "confirm"}, "color": {"$binding": "accent"}}
+    ]}
+  ]
+}

@@ -1,0 +1,3 @@
+{"entries": [{"type": "actions", "footer": true, "buttons": [
+  {"label": "确定", "callback": {"$binding": "close"}, "color": {"$binding": "accent"}}
+]}]}

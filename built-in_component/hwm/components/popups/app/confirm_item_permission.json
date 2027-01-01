@@ -1,0 +1,10 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "request"}},
+  {"type": "text", "text": {"$binding": "item"}},
+  {"type": "text", "text": {"$binding": "detail"}},
+  {"type": "text", "text": {"$binding": "explanation"}},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "授权", "callback": {"$binding": "confirm"}},
+    {"label": "取消", "callback": {"$binding": "close"}, "color": {"$binding": "accent"}}
+  ]}
+]}

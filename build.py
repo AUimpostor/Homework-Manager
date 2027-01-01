@@ -63,12 +63,10 @@ def run_pyinstaller(arguments: list[str], log_path: Path, append: bool) -> None:
 def embed_builtin_components(module_directory: Path) -> None:
     """Generate the Python module that PyInstaller puts in its code archive."""
     root = PROJECT_DIR / "built-in_component"
-    paths = [root / "registry.json"]
-    for key in json.loads(paths[0].read_text(encoding="utf-8-sig")):
-        package = root / key
-        paths.extend([package / "pack.json", *sorted((package / "components").rglob("*.json"))])
-        paths.extend(path for path in sorted((package / "assets/icon").glob("*"))
-                     if path.is_file() and path.suffix.lower() in (".svg", ".ico"))
+    package = root / "hwm"
+    paths = [package / "pack.json", *sorted((package / "components").rglob("*.json"))]
+    paths.extend(path for path in sorted((package / "assets/icon").glob("*"))
+                 if path.is_file() and path.suffix.lower() in (".svg", ".ico"))
     documents = {}
     for path in paths:
         if path.suffix.lower() in (".svg", ".ico"):

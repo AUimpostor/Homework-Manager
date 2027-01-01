@@ -1,0 +1,8 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "request"}},
+  {"type": "list", "schema": {"item": {"title": ["status", "name"], "subtitle": ["timing", "detail"]}, "expandable": {"actions": [{"label": {"$binding": "toggle_label"}, "callback": {"$binding": "toggle"}}]}}, "data": {"$binding": "rows"}},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "取消", "callback": {"$binding": "close"}},
+    {"label": {"$binding": "save_label"}, "callback": {"$binding": "save"}, "color": {"$binding": "accent"}}
+  ]}
+]}

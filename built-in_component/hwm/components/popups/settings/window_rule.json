@@ -1,0 +1,9 @@
+{"entries": [
+  {"type": "item", "label": "进程名（含 .exe）", "control": {"$binding": "process"}},
+  {"type": "item", "label": "窗口类名", "control": {"$binding": "class_name"}},
+  {"type": "item", "label": "窗口标题（留空仅匹配无标题窗口）", "control": {"$binding": "title"}},
+  {"type": "item", "label": "宽度（像素，留空不限）", "control": {"$binding": "width"}},
+  {"type": "item", "label": "高度（像素，留空不限）", "control": {"$binding": "height"}},
+  {"type": "item", "label": "置顶窗口", "control": {"$binding": "topmost"}},
+  {"type": "item", "label": "工具窗口", "control": {"$binding": "tool_window"}}
+]}

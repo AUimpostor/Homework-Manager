@@ -1,0 +1,1 @@
+{"entries": [{"type": "item", "label": "页面", "note": "选择要打开的页面", "control": {"$binding": "control"}}]}

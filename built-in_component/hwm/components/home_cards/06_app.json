@@ -1,0 +1,7 @@
+{
+  "page": "hwm:app/about",
+  "controller": "app.DashboardAppPage",
+  "title": "应用",
+  "description": "关于、更新、组件",
+  "glyph": "hwm:icon-line.svg"
+}

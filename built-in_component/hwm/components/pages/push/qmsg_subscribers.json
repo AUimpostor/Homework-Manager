@@ -1,0 +1,33 @@
+{
+  "category": {"id": "qmsg", "display_name": "QQ", "content": "管理 QQ 接收目标", "glyph": "E8BD", "index": 3},
+  "entries": [
+    {
+      "type": "title",
+      "label": "QQ 接收目标"
+    },
+    {"type": "list", "id": "subscribers", "data": {"$binding": "subscribers"},
+      "object_name": "qmsgSubscriberList", "schema": {
+        "selection": "single", "add_entry": true, "add_title": "添加接收目标", "add_icon": "E710",
+        "add_callback": {"$binding": "add_subscriber"},
+        "icon": {"field": "enabled", "enabled": "E902", "disabled": "EA39"},
+        "reorder_callback": {"$binding": "reorder_subscribers"},
+        "expandable": {"actions": [
+          {"label": "更改", "callback": {"$binding": "edit_subscriber"}},
+          {"label": "移除", "callback": {"$binding": "remove_subscriber"}, "pass_button": true},
+          {"label": {"$binding": "subscriber_toggle_label"}, "callback": {"$binding": "toggle_subscriber"}}
+        ]},
+        "empty_text": "暂无 QQ 接收目标", "item": {"title": "name"}
+      }
+    },
+    {
+      "type": "title",
+      "label": "服务说明",
+      "children": [
+        {"type":"text", "text": "实际的推送服务由 Qmsg 酱提供\n\n每条消息最多 1800 个字符，同一 API Key 每 3 秒可提交一次，每天最多 500 次\n\n根据 Qmsg 酱的使用协议，禁止发送违法违规内容，否则可能导致 API Key 被封禁\n网址、IP 地址和连续数字也可能导致消息被拦截\n\n以 Qmsg 酱官方信息为准，参见："},
+        {"type": "link", "label": "访问 Qmsg 酱网站", "mode": "browser", "action": "https://qmsg.zendee.cn"},
+        {"type": "link", "label": "访问 Qmsg 酱控制台", "mode": "browser", "action": "https://qmsg.zendee.cn/user"},
+        {"type": "link", "label": "查看 Qmsg 酱文档", "mode": "browser", "action": "https://qmsg.zendee.cn/docs"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "request"}},
+  {"type": "text", "text": {"$binding": "explanation"}},
+  {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "允许管理员运行", "callback": {"$binding": "confirm"}},
+    {"label": "以普通权限运行", "callback": {"$binding": "normal"}, "color": {"$binding": "accent"}}
+  ]}
+]}

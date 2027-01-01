@@ -1,0 +1,8 @@
+{"entries": [
+  {"type": "text", "text": {"$binding": "request"}},
+  {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
+  {"type": "actions", "footer": true, "buttons": [
+    {"label": "允许此操作", "callback": {"$binding": "confirm"}},
+    {"label": "取消", "callback": {"$binding": "close"}, "color": {"$binding": "accent"}}
+  ]}
+]}
