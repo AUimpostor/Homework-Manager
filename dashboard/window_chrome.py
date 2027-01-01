@@ -233,6 +233,9 @@ class TitleBar(QWidget):
         if snapshot is not None:
             if isinstance(snapshot, ResizeSnapshot):
                 snapshot.animation.stop()
+            else:
+                # 停止动画，避免已取消的快照稍后触发 finished 回调
+                snapshot.stop()
             snapshot.hide()
             snapshot.deleteLater()
         if not self._window.isMinimized():
@@ -264,6 +267,18 @@ class TitleBar(QWidget):
 
     def animate_restore(self):
         window = self._window
+        if window._closing:
+            return
+        previous = self._snapshot
+        if previous is not None:
+            # 丢弃残留快照，防止旧动画的回调改动本次恢复状态
+            self._snapshot = None
+            if isinstance(previous, ResizeSnapshot):
+                previous.animation.stop()
+            else:
+                previous.stop()
+            previous.hide()
+            previous.deleteLater()
         window._begin_acrylic_fallback()
         snapshot = CloseSnapshot(
             window.grab(), window.geometry(),
@@ -276,8 +291,11 @@ class TitleBar(QWidget):
 
     def _finish_restore(self):
         self._snapshot = None
-        if not self._window.isMinimized():
-            self._window.setWindowOpacity(1.0)
+        window = self._window
+        if not window.isMinimized():
+            # 先同步画好真实窗口再恢复不透明，随后由快照隐藏交接，避免闪出空帧
+            window.repaint()
+            window.setWindowOpacity(1.0)
         self._finish_transition()
 
     def mousePressEvent(self, event):

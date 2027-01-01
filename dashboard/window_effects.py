@@ -457,12 +457,10 @@ class CloseSnapshot(QWidget):
     SCALE_RATIO = 0.96
     SLIDE_SCALE_RATIO = 0.93
     SLIDE_FADE_START = 0.18
-    SLIDE_FADE_IN_END = 0.55
     FADE_DURATION = 180
     PRESENT_DELAY = 16
     SLIDE_EASE = QEasingCurve(QEasingCurve.Type.OutCubic)
     FADE_EASE_IN = QEasingCurve(QEasingCurve.Type.Linear)
-    FADE_EASE_OUT = QEasingCurve(QEasingCurve.Type.OutQuad)
     finished = Signal()
     presented = Signal()
 
@@ -495,7 +493,6 @@ class CloseSnapshot(QWidget):
             self._base = QRectF(geometry.translated(-bounds.topLeft()))
             if self._restoring:
                 self._progress = 1.0
-                self._opacity = 0.0
                 self._offset = QPointF(self._slide)
             self._animation = QVariantAnimation(self)
             self._animation.setDuration(self.SLIDE_DURATION)
@@ -523,11 +520,10 @@ class CloseSnapshot(QWidget):
     def _on_slide_progress(self, progress):
         eased = self.SLIDE_EASE.valueForProgress(progress)
         if self._restoring:
+            # 恢复时不从全透明起步，避免窗口先消失数帧再淡入
             self._offset = self._slide * (1.0 - eased)
             self._progress = 1.0 - eased
-            self._opacity = self.FADE_EASE_OUT.valueForProgress(
-                min(1.0, progress / self.SLIDE_FADE_IN_END)
-            )
+            self._opacity = 1.0
         else:
             self._offset = self._slide * eased
             self._progress = eased
@@ -559,7 +555,11 @@ class CloseSnapshot(QWidget):
         self.show()
         self.raise_()
         self.repaint()
-        QTimer.singleShot(self.PRESENT_DELAY, self._start_animation)
+        if self._restoring:
+            # 主窗口此时已经透明，无需等待快照上屏再开动画
+            self._start_animation()
+        else:
+            QTimer.singleShot(self.PRESENT_DELAY, self._start_animation)
 
     def _start_animation(self):
         if not self.isVisible():
@@ -567,9 +567,13 @@ class CloseSnapshot(QWidget):
         self.presented.emit()
         self._animation.start()
 
+    def stop(self):
+        self._animation.stop()
+
     def _finish(self):
-        self.hide()
+        # 先通知宿主完成交接，再隐藏快照，避免两者之间出现空帧
         self.finished.emit()
+        self.hide()
         self.deleteLater()
 
     def paintEvent(self, _event):
