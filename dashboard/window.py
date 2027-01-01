@@ -1072,10 +1072,15 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             page = "hwm:data/backup"
         if not page:
             return
-        self.showNormal()
+        was_minimized = self.isMinimized()
+        if was_minimized:
+            self.showNormal()
         self.raise_()
         self.activateWindow()
-        self.open_page(page)
+        if was_minimized:
+            QTimer.singleShot(0, self, lambda: self.open_page(page))
+        else:
+            self.open_page(page)
 
     def set_shutdown_event(self, event):
         self._shutdown_event = event

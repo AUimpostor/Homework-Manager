@@ -298,7 +298,8 @@ def _open_dashboard_window(page):
         if not builtin_enabled(load_config(CONFIG_FILE), key):
             page = None
     if component_running("dashboard"):
-        activate_window(f"{APP_NAME} 仪表盘", raise_on_denied=True)
+        from dashboard.constants import WINDOW_TITLE
+        activate_window(WINDOW_TITLE, raise_on_denied=True)
         if page in ("assignment", "hwm:data/backup"):
             request_dashboard_page("archive" if page == "hwm:data/backup" else page)
         elif page:
