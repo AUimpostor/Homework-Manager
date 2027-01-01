@@ -1,6 +1,6 @@
 # Homework Manager
 
-在 Windows 桌面上管理、展示和分享作业 / Manage, display and share homework on Windows
+在 Windows 上管理、展示和分享作业 / Manage, display and share homework on Windows
 
 > **版本提示 / Version Notice**
 > - 日常教学推荐使用正式版。正式版经过实际环境测试，或仅在实测版本上做了小幅修补。<br>

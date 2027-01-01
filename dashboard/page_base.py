@@ -620,7 +620,6 @@ class DashboardPage(QWidget):
         self.category_header.layout().setSpacing(round(8 * scale))
         icon_size = max(14, round(22 * scale))
         search_size = max(10, round(16 * scale))
-        card_description_size = max(9, round(14 * scale))
         search_pad_left = max(6, round(12 * scale))
         search_pad_right = max(10, round(24 * scale))
         for button, glyph in self._nav_icons:
@@ -699,7 +698,7 @@ class DashboardPage(QWidget):
                 font-size: {max(9, round(12 * scale))}px;
             }}
             QLabel#settingsLink {{
-                font-size: {card_description_size}px;
+                font-size: {max(11, round(15 * scale))}px;
             }}
             """
             + standard_dashboard_menu_style(scale)
