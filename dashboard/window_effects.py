@@ -24,14 +24,17 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
     QTimer,
     QVariantAnimation,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QGraphicsEffect, QWidget
+
+from dashboard.theme import ACCENT, theme_color
 
 
 class PressScaleEffect(QGraphicsEffect):
@@ -379,7 +382,23 @@ class InputGuard(QWidget):
 
 
 class ResizeSnapshot(QWidget):
-    """在固定画布中缩放两端的快照，避免逐帧调整主窗口布局"""
+    """在固定画布内重绘窗口外框与两端内容，避免逐帧调整主窗口布局
+
+    外框按强缓出曲线在两端矩形间缩放，范围内始终垫着主题底色，不会透出桌面
+    旧内容轻微放大淡出，新内容从略小处淡入落定，不拉伸文字也避免两态长时间重叠
+    最大化与还原共用同一套时间轴，还原略快
+    """
+
+    MAXIMIZE_DURATION = 300
+    RESTORE_DURATION = 260
+    MORPH_EASE = _page_curve(0.23, 1, 0.32, 1)
+    DISSOLVE_EASE = _page_curve(0.3, 0, 0.7, 1)
+    REVEAL_EASE = _page_curve(0.04, 0.90, 0.52, 0.91)
+    OUTGOING_SCALE = 1.02
+    INCOMING_SCALE = 0.985
+    OUTGOING_END = 0.34
+    REVEAL_START = 0.04
+    REVEAL_END = 0.50
 
     def __init__(self, window):
         super().__init__(
@@ -389,43 +408,175 @@ class ResizeSnapshot(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._surface = QColor(theme_color("#ffffff"))
         self._source = window.grab()
-        self._start = window.geometry()
         self._target = None
+        self._start = QRect(window.geometry())
+        self._start_shell = self._shell_rect(window)
+        self._end = QRect()
+        self._end_shell = QRect()
         # 首次显示前就覆盖两端区域，避免主窗口透明后再扩展快照窗口
-        end = window.normalGeometry() if window.isMaximized() else window.screen().availableGeometry()
-        self.setGeometry(self._start.united(end))
+        predicted = window.normalGeometry() if window.isMaximized() else window.screen().availableGeometry()
+        bounds = self._start.united(predicted)
+        self.setGeometry(bounds)
+        self._local_start = self._local_rect(self._start, bounds)
+        self._local_start_shell = self._local_rect(self._start_shell, bounds)
+        self._local_end = QRectF()
+        self._local_end_shell = QRectF()
+        maximizing = not window.isMaximized()
         self.animation = QVariantAnimation(self)
-        self.animation.setDuration(60)
-        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.animation.setDuration(
+            self.MAXIMIZE_DURATION if maximizing else self.RESTORE_DURATION
+        )
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.setEasingCurve(QEasingCurve.Type.Linear)
         self.animation.valueChanged.connect(lambda _: self.update())
 
+    @staticmethod
+    def _shell_rect(window):
+        rect = QRect(window.geometry())
+        margins = window.contentsMargins()
+        return rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+
+    @staticmethod
+    def _local_rect(rect, bounds):
+        return QRectF(rect.translated(-bounds.topLeft()))
+
+    @staticmethod
+    def _lerp_rect(start, end, progress):
+        return QRectF(
+            start.x() + (end.x() - start.x()) * progress,
+            start.y() + (end.y() - start.y()) * progress,
+            start.width() + (end.width() - start.width()) * progress,
+            start.height() + (end.height() - start.height()) * progress,
+        )
+
+    @staticmethod
+    def _snap_rect(rect):
+        left = round(rect.left())
+        top = round(rect.top())
+        right = round(rect.right())
+        bottom = round(rect.bottom())
+        return QRect(left, top, max(0, right - left), max(0, bottom - top))
+
+    @staticmethod
+    def _segment(progress, start, end):
+        if progress <= start:
+            return 0.0
+        if progress >= end:
+            return 1.0
+        return (progress - start) / (end - start)
+
     def transition_to(self, window):
-        end = window.geometry()
+        self._end = QRect(window.geometry())
+        self._end_shell = self._shell_rect(window)
         self._target = window.grab()
-        bounds = self.geometry()
-        if not bounds.contains(end):
-            bounds = bounds.united(end)
+        bounds = self.geometry().united(self._end)
+        if bounds != self.geometry():
             self.setGeometry(bounds)
-        self.animation.setStartValue(QRectF(self._start.translated(-bounds.topLeft())))
-        self.animation.setEndValue(QRectF(end.translated(-bounds.topLeft())))
+        self._local_start = self._local_rect(self._start, bounds)
+        self._local_start_shell = self._local_rect(self._start_shell, bounds)
+        self._local_end = self._local_rect(self._end, bounds)
+        self._local_end_shell = self._local_rect(self._end_shell, bounds)
+        self.update()
         self.animation.start()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        if self._target is None:
-            painter.drawPixmap(self._start.topLeft() - self.pos(), self._source)
-        elif self.animation.currentTime() == self.animation.duration():
-            painter.drawPixmap(self.animation.endValue().topLeft().toPoint(), self._target)
-        else:
-            rect = self.animation.currentValue()
-            progress = self.animation.easingCurve().valueForProgress(
-                self.animation.currentTime() / self.animation.duration()
+    def _draw_content(self, painter, pixmap, rect, opacity, scale):
+        if opacity <= 0.0:
+            return
+        painter.setOpacity(opacity)
+        if abs(scale - 1.0) < 1e-4:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawPixmap(rect.topLeft().toPoint(), pixmap)
+            return
+        width = rect.width() * scale
+        height = rect.height() * scale
+        center = rect.center()
+        target = QRectF(
+            center.x() - width / 2.0,
+            center.y() - height / 2.0,
+            width,
+            height,
+        )
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+
+    def _border_thickness(self):
+        ratio = self.devicePixelRatioF()
+        return 1.0 / ratio if ratio > 0 else 1.0
+
+    def _paint_border(self, painter, rect):
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        thickness = self._border_thickness()
+        color = QColor(ACCENT)
+        x = float(rect.x())
+        y = float(rect.y())
+        width = float(rect.width())
+        height = float(rect.height())
+        painter.setOpacity(1.0)
+        painter.fillRect(QRectF(x, y, width, thickness), color)
+        painter.fillRect(QRectF(x, y + height - thickness, width, thickness), color)
+        painter.fillRect(QRectF(x, y + thickness, thickness, height - 2 * thickness), color)
+        painter.fillRect(
+            QRectF(x + width - thickness, y + thickness, thickness, height - 2 * thickness),
+            color,
+        )
+
+    def _paint_transition(self, painter, sheet, progress):
+        painter.save()
+        painter.setClipRect(sheet)
+        painter.fillRect(sheet, self._surface)
+        outgoing_time = self._segment(progress, 0.0, self.OUTGOING_END)
+        outgoing_alpha = 1.0 - self.DISSOLVE_EASE.valueForProgress(outgoing_time)
+        outgoing_scale = 1.0 + (self.OUTGOING_SCALE - 1.0) * outgoing_time
+        if outgoing_alpha > 0.0:
+            # 旧内容只留在原窗口内部，去掉快照自带的描边，避免与外框描边重影
+            thickness = self._border_thickness()
+            painter.save()
+            painter.setClipRect(
+                self._local_start_shell.adjusted(thickness, thickness, -thickness, -thickness),
+                Qt.ClipOperation.IntersectClip,
             )
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawPixmap(rect, self._source, QRectF(self._source.rect()))
-            painter.setOpacity(progress)
-            painter.drawPixmap(rect, self._target, QRectF(self._target.rect()))
+            self._draw_content(
+                painter, self._source, self._local_start, outgoing_alpha, outgoing_scale
+            )
+            painter.restore()
+        reveal = self.REVEAL_EASE.valueForProgress(
+            self._segment(progress, self.REVEAL_START, self.REVEAL_END)
+        )
+        incoming_scale = self.INCOMING_SCALE + (
+            1.0 - self.INCOMING_SCALE
+        ) * reveal
+        self._draw_content(
+            painter, self._target, self._local_end, reveal, incoming_scale
+        )
+        painter.restore()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        if self._target is None or self._end.isEmpty():
+            bounds = self.geometry()
+            origin = self._start.translated(-bounds.topLeft())
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawPixmap(origin.topLeft(), self._source)
+            self._paint_border(painter, self._start_shell.translated(-bounds.topLeft()))
+            painter.end()
+            return
+        duration = max(1, self.animation.duration())
+        progress = min(1.0, max(0.0, self.animation.currentTime() / duration))
+        morph = self.MORPH_EASE.valueForProgress(progress)
+        sheet = self._snap_rect(self._lerp_rect(self._local_start, self._local_end, morph))
+        border = self._snap_rect(self._lerp_rect(
+            self._local_start_shell, self._local_end_shell, morph
+        ))
+        if not sheet.isEmpty():
+            self._paint_transition(painter, sheet, progress)
+        self._paint_border(painter, border)
         painter.end()
 
 
