@@ -29,7 +29,7 @@ from PySide6.QtWidgets import QSizePolicy, QSpacerItem
 from config import data_directory, update_stats
 from assignment_schedule import WEEKDAYS
 from dashboard.widgets.text import MarkdownLabel
-from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color
 from dashboard.page_base import DashboardPage
@@ -57,29 +57,9 @@ class DashboardPushSignals(QObject):
 class DashboardPushPage(DashboardPage):
     """Native dashboard UI for email, DingTalk and Qmsg push channels."""
 
-    SIDEBAR_GROUP_LABEL = "推送"
-    PUSH_CATEGORIES = (
-        ("定时推送", "设置自动推送计划", "\uE121"),
-        ("邮件", "管理收件邮箱和发件邮箱", "\uE715"),
-        ("钉钉", "管理钉钉接收群组", "\uE902"),
-        ("QQ", "管理 QQ 接收目标", "\uE8BD"),
-        ("格式", "编辑消息格式", "\uE790"),
-    )
-    CATEGORY_DEFINITIONS = tuple(
-        {
-            "display_name": title,
-            "content": description,
-            "glyph": glyph,
-            "id": category,
-            "builder": builder,
-        }
-        for (title, description, glyph), category, builder in zip(
-            PUSH_CATEGORIES,
-            ("schedule", "mail", "dingtalk", "qmsg", "format"),
-            ("_build_schedule", "_build_subscribers",
-             "_build_dingtalk_subscribers", "_build_qmsg_subscribers", "_build_format"),
-        )
-    )
+    SIDEBAR_GROUP_LABEL = builtin_group_title("push")
+    SEARCH_DIRECTORY = "push"
+    CATEGORY_DEFINITIONS = builtin_categories("push")
     SALUTATIONS = ("无", "同学", "妈妈", "爸爸", "爷爷", "奶奶", "家长", "老师", "自定义")
 
     def __init__(self, dashboard, *, initial_category=None):
@@ -100,7 +80,6 @@ class DashboardPushPage(DashboardPage):
         self._smtp_check_generation = 0
         self._push_in_progress = False
         super().__init__(dashboard, initial_category=initial_category)
-        self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         self._update_send_push_button()
         self._update_save_format_button()
@@ -125,6 +104,8 @@ class DashboardPushPage(DashboardPage):
 
     def _build_footer(self, layout):
         entries = _load_dashboard_entries("push/footer.json", {
+            **{f'{category["id"]}_category': index
+               for index, category in enumerate(self.CATEGORY_DEFINITIONS)},
             "save_schedule": self._save_schedule,
             "send_push": self._show_send_push_confirm,
             "dingtalk_message": self._open_dingtalk_message_popup,
@@ -159,18 +140,17 @@ class DashboardPushPage(DashboardPage):
             self._component_controls.append(control)
         return control
 
-    def _build_subscribers(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("push/mail_subscribers.json", {
+    def _bindings_mail(self):
+        return {
             **self._subscriber_bindings(
                 "subscribers", "email", self._open_subscriber_editor, "确定移除收件邮箱"
             ),
             "open_smtp_settings": self._open_smtp_popup,
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_mail(self, page, entries):
         self.subscriber_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
-        return page
 
     def _save_push_settings(self):
         from subscriptionService import save_settings
@@ -499,17 +479,16 @@ class DashboardPushPage(DashboardPage):
         )
         sync_custom_row()
 
-    def _build_dingtalk_subscribers(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("push/dingtalk_subscribers.json", {
+    def _bindings_dingtalk(self):
+        return {
             **self._subscriber_bindings(
                 "dingtalk_subscribers", "webhook", self._open_dingtalk_editor, "确定移除接收群组"
             ),
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_dingtalk(self, page, entries):
         self.dingtalk_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
-        return page
 
     def _open_dingtalk_editor(self, subscriber_index=None, *, authorized=False):
         try:
@@ -648,15 +627,14 @@ class DashboardPushPage(DashboardPage):
             }),
         )
 
-    def _build_qmsg_subscribers(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("push/qmsg_subscribers.json", {
+    def _bindings_qmsg(self):
+        return {
             **self._subscriber_bindings("qmsg_subscribers", None, self._open_qmsg_editor, "确定移除接收目标"),
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_qmsg(self, page, entries):
         self.qmsg_list = self._category_components[page]["subscribers"]
         self._update_send_push_button()
-        return page
 
     def _open_qmsg_editor(self, subscriber_index=None, *, authorized=False):
         if not authorized:
@@ -752,10 +730,9 @@ class DashboardPushPage(DashboardPage):
             }),
         )
 
-    def _build_schedule(self):
-        page, _ = self._new_category()
+    def _bindings_schedule(self):
         schedule_channels = self.push_settings.get("schedule_channels", ["email"])
-        values = {
+        return {
             "schedule_enabled": self.push_settings.get("schedule_enabled", False),
             "schedule_email_enabled": "email" in schedule_channels,
             "schedule_dingtalk_enabled": "dingtalk" in schedule_channels,
@@ -764,7 +741,8 @@ class DashboardPushPage(DashboardPage):
             "schedule_time": self.push_settings.get("schedule_time", "18:00:00"),
             "select_schedule_weekdays": self._open_schedule_weekdays,
         }
-        self._render_schema(page, _load_dashboard_entries("push/schedule.json", values))
+
+    def _ready_schedule(self, page, entries):
         controls = self._category_components[page]
         self.schedule_enabled = self._configure_component(controls["schedule_enabled"])
         self.schedule_email_enabled = self._configure_component(controls["schedule_email_enabled"])
@@ -773,25 +751,11 @@ class DashboardPushPage(DashboardPage):
         self.schedule_notification = self._configure_component(controls["schedule_notification"])
         self.schedule_time = self._configure_component(controls["schedule_time"])
         self.schedule_weekdays_link = controls["schedule_weekdays_link"]
-        self.schedule_enabled.toggled.connect(
-            self._update_schedule_controls_enabled
-        )
-        self._update_schedule_controls_enabled()
-        return page
+        self.schedule_enabled.toggled.connect(self._clear_disabled_channels)
+        self._clear_disabled_channels()
 
-    def _update_schedule_controls_enabled(self, _enabled=None):
-        enabled = self.schedule_enabled.isChecked()
-        for control in (
-            self.schedule_email_enabled,
-            self.schedule_dingtalk_enabled,
-            self.schedule_qmsg_enabled,
-            self.schedule_notification,
-            self.schedule_time,
-            self.schedule_weekdays_link,
-        ):
-            control.setEnabled(enabled)
-        if not enabled:
-            # 关闭总开关时同时关闭两个推送渠道，避免保留隐藏的启用状态
+    def _clear_disabled_channels(self, _enabled=None):
+        if not self.schedule_enabled.isChecked():
             for channel in (
                 self.schedule_email_enabled,
                 self.schedule_dingtalk_enabled,
@@ -806,7 +770,9 @@ class DashboardPushPage(DashboardPage):
             control = SettingsSwitch(label, show_state_text=False)
             control.setChecked(day in self.schedule_weekdays)
             choices[day] = control
-            entries.append({"type": "checkbox", "label": label, "control": control})
+            entries.extend(_load_dashboard_entries("popup/push/weekday.json", {
+                "label": label, "control": control,
+            }))
 
         def confirm():
             selected = [day for day, control in choices.items() if control.isChecked()]
@@ -816,10 +782,9 @@ class DashboardPushPage(DashboardPage):
             self.schedule_weekdays = selected
             self.dashboard.close_popup_page()
 
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "取消", "callback": self.dashboard.close_popup_page},
-            {"label": "确定", "callback": confirm, "color": ACCENT},
-        ]})
+        entries.extend(_load_dashboard_entries("popup/push/schedule_weekdays.json", {
+            "close": self.dashboard.close_popup_page, "confirm": confirm, "accent": ACCENT,
+        }))
         self.dashboard.show_top_level_popup("选择在每周的哪几日推送", entries=entries)
 
     def _save_schedule(self):
@@ -1015,10 +980,9 @@ class DashboardPushPage(DashboardPage):
             # 浮窗已关闭，控件已被销毁
             return
 
-    def _build_format(self):
-        page, _ = self._new_category()
+    def _bindings_format(self):
         from subscriptionService import DEFAULTS
-        entries = _load_dashboard_entries("push/format.json", {
+        return {
             "title_template": self.push_settings.get("title_template", DEFAULTS["title_template"]),
             "body_template": self.push_settings.get("body_template", DEFAULTS["body_template"]),
             "open_push_preview": self._open_push_preview,
@@ -1027,8 +991,9 @@ class DashboardPushPage(DashboardPage):
             "qmsg_template": self.push_settings.get("qmsg_template", DEFAULTS["qmsg_template"]),
             "open_qmsg_preview": self._open_qmsg_preview,
             "open_custom_info_settings": self._open_custom_info_settings,
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_format(self, page, entries):
         controls = self._category_components[page]
         self.title_template = self._configure_component(controls["title_template"])
         self.body_template = self._configure_component(controls["body_template"])
@@ -1042,7 +1007,6 @@ class DashboardPushPage(DashboardPage):
         for key in ("title_template", "body_template", "dingtalk_template", "qmsg_template"):
             getattr(self, key).textChanged.connect(self._update_save_format_button)
         self._update_save_format_button()
-        return page
 
     def _update_save_format_button(self, *_args):
         if not hasattr(self, "save_format_button") or not hasattr(self, "qmsg_template"):
@@ -1162,7 +1126,7 @@ class DashboardPushPage(DashboardPage):
                         "dingtalk" in schedule_channels
                     )
                     self.schedule_qmsg_enabled.setChecked("qmsg" in schedule_channels)
-                    self._update_schedule_controls_enabled()
+                    self._clear_disabled_channels()
                 if self._source_vars and self.security is not None:
                     for key, field in self._source_vars.items():
                         field.setText(
@@ -1284,18 +1248,6 @@ class DashboardPushPage(DashboardPage):
                 "accent": ACCENT,
             }),
         )
-
-    def global_search_entries(self):
-        return [
-            {
-                "title": title,
-                "description": description,
-                "glyph": glyph,
-                "target": ("push", index, None),
-            }
-            for index, (title, description, glyph)
-            in enumerate(self.PUSH_CATEGORIES)
-        ]
 
     def apply_scale(self, scale):
         changed = self._scale != scale

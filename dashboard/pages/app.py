@@ -24,25 +24,24 @@ import urllib.request
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from appInfo import (
     APP_NAME, APP_VERSION, IS_BRANCH, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION, UPSTREAM_URL,
 )
 from dashboard.widgets.text import MarkdownLabel
-from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content, build_standard_dashboard_footer
 from dashboard.releases import (
     PROJECT_URL,
 )
-from dashboard.resources import CONFIG_FILE, LICENSE_BUNDLE_DIR
+from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
-from dashboard.components.packages import ITEM_GROUPS, builtin_enabled
-from config import load_config
+from dashboard.components.packages import ITEM_GROUPS
 from runtime import request_main_action
 from dashboard.widgets.lists import DashboardSchemaList
 
@@ -55,30 +54,8 @@ class DashboardAppSignals(QObject):
 class DashboardAppPage(DashboardPage):
     """应用页：关于信息与 GitHub 版本更新检查"""
 
-    SIDEBAR_GROUP_LABEL = "应用"
-    CATEGORY_DEFINITIONS = (
-        {
-            "display_name": "关于",
-            "content": "版本信息、许可与项目链接",
-            "glyph": "\uE946",
-            "id": "about",
-            "builder": "_build_about_category",
-        },
-        {
-            "display_name": "更新",
-            "content": "检查版本更新",
-            "glyph": "\uE896",
-            "id": "update",
-            "builder": "_build_update_category",
-        },
-        {
-            "display_name": "组件",
-            "content": f"管理 {APP_NAME} 组件",
-            "glyph": "\uE74C",
-            "id": "components",
-            "builder": "_build_components_category",
-        },
-    )
+    SIDEBAR_GROUP_LABEL = builtin_group_title("app")
+    CATEGORY_DEFINITIONS = builtin_categories("app")
     REQUEST_TIMEOUT = 15
 
     def __init__(self, dashboard, *, initial_category=None):
@@ -94,18 +71,9 @@ class DashboardAppPage(DashboardPage):
         self._components_page = None
         super().__init__(dashboard, initial_category=initial_category)
         self._signals = DashboardAppSignals(self)
-        self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
-        footer, components = build_standard_dashboard_footer(self, [{
-            "type": "primary",
-            "id": "restart",
-            "label": "重启程序",
-            "menu": [{
-                "label": "\u00a0\u00a0确定重启程序",
-                "icon": "\uE73E",
-                "callback": lambda: request_main_action("restart"),
-            }],
-        }])
+        footer, components = build_standard_dashboard_footer(self, _load_dashboard_entries(
+            "app/footer.json", {"restart": lambda: request_main_action("restart")}))
         self._footer_layout.addWidget(footer)
         self._components_footer = footer
         restart_button = components["restart"]
@@ -117,30 +85,17 @@ class DashboardAppPage(DashboardPage):
         self._signals.releases_failed.connect(self._show_release_error)
         self._select_category(self.category_stack.currentIndex(), record=False)
 
-    def _build_components_category(self):
-        page, _ = self._new_category()
+    def _ready_components(self, page, entries):
         self._components_page = page
-        content = page.layout()
-        self._third_party_layout = QVBoxLayout()
-        self._third_party_layout.setContentsMargins(0, 0, 0, 0)
-        self._third_party_layout.setSpacing(content.spacing())
-        content.addLayout(self._third_party_layout)
-        content.addStretch(1)
-        self._components_list = None
         self._refresh_components(reuse=True)
-        return page
 
     def _add_component(self):
-        self.dashboard.show_top_level_popup("添加组件", entries=[
-            {"type": "text", "text": "选择 ZIP 组件包或含 pack.json 的组件文件夹"},
-            {"type": "actions", "buttons": [
-                {"label": "选择 ZIP 文件", "callback": self._add_component_archive},
-                {"label": "选择文件夹", "callback": self._add_component_folder},
-            ]},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-            ]},
-        ])
+        self.dashboard.show_top_level_popup("添加组件", entries=_load_dashboard_entries(
+            "popup/app/add_component.json", {
+                "archive": self._add_component_archive,
+                "folder": self._add_component_folder,
+                "close": self.dashboard.close_popup_page,
+            }))
 
     def _add_component_archive(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -188,46 +143,20 @@ class DashboardAppPage(DashboardPage):
         self.dashboard.close_popup_page()
         self._refresh_components()
 
-    def _refresh_components(self, *, reuse=False, builtin_only=False):
-        content = self._third_party_layout
+    def _refresh_components(self, *, reuse=False):
+        controls = self._category_components[self._components_page]
         dashboard = self.dashboard
-        entries = [{"type": "title", "label": "内置组件"}]
-        builtin_order = ("hwm", "hwm_settings", "hwm_app", "hwm_assignment", "hwm_push", "hwm_data")
         packages = dashboard._builtin_packages
-        ordered = [packages[key] for key in builtin_order if key in packages]
-        ordered.extend(package for key, package in packages.items() if key not in builtin_order)
-        config = load_config(CONFIG_FILE)
-        selected = {key for key in packages if builtin_enabled(config, key)}
-        self._append_component_list(entries, ordered, selected, "")
-        if builtin_only and self._components_list is not None:
-            self._components_list[0].set_data(entries[-1]["data"])
-            return
-        entries.append({"type": "title", "label": "外部组件"})
+        controls["builtin"].set_data(self._component_records(packages.values(), packages, ""))
         packages, enabled, error = dashboard.scan_component_packages(reuse=reuse)
-        self._append_component_list(entries, packages, enabled, error)
-        lists = [entry for entry in entries if entry.get("type") == "list"]
-        lists[1]["schema"]["empty_text"] = "未发现外部组件包"
-        if self._components_list is None:
-            status = {"type": "text", "text": " "}
-            entries.insert(-1, status)
-            entries.append({"type": "separator", "buttons": [
-                {"type": "secondary", "label": "添加组件", "callback": self._add_component},
-                {"type": "secondary", "label": "打开组件目录", "callback": self.dashboard.open_component_directory},
-                {"type": "secondary", "label": "重新扫描", "callback": self._refresh_components},
-            ]})
-            build_page_content(content, entries, self)
-            self._components_status = status["widget"]
-            self._components_list = [entry["widget"] for entry in lists]
-        else:
-            for widget, entry in zip(self._components_list, lists):
-                widget.set_data(entry["data"])
-        self._components_status.setText(error or "")
-        self._components_status.parentWidget().setVisible(bool(error))
-        self._components_list[1].setVisible(not error)
+        controls["external"].set_data(self._component_records(packages, enabled, error))
+        controls["status"].setText(error or "")
+        controls["status"].parentWidget().setVisible(bool(error))
+        controls["external"].setVisible(not error)
         if self.category_stack.currentWidget() is self._components_page:
             self._refresh_category_stack_height()
 
-    def _append_component_list(self, entries, packages, enabled, error):
+    def _component_records(self, packages, enabled, error):
         dashboard = self.dashboard
         component_records = []
         for package in packages:
@@ -272,16 +201,7 @@ class DashboardAppPage(DashboardPage):
                     "label": self._component_toggle_label,
                     "callback": self._component_toggle_action,
                 })
-        entries.append({
-                "type": "list",
-                "schema": {
-                    "key": "key",
-                    "item": {"title": "name", "subtitle": "detail"},
-                    "icon": lambda record: record["icon"],
-                    "expandable": {"actions": lambda record: record["actions"]},
-                },
-                "data": component_records,
-            })
+        return component_records
 
     @staticmethod
     def _component_toggle_label(record):
@@ -305,8 +225,7 @@ class DashboardAppPage(DashboardPage):
             fields = [("组件来源", package.filename), ("加载错误", package.error)]
         else:
             if package.builtin:
-                config = load_config(CONFIG_FILE)
-                enabled = {key for key in dashboard._builtin_packages if builtin_enabled(config, key)}
+                enabled = dashboard._builtin_packages
                 error = ""
             else:
                 _, enabled, error = dashboard.scan_component_packages()
@@ -330,7 +249,7 @@ class DashboardAppPage(DashboardPage):
             ]
         def toggle_enabled():
             def finish():
-                self._refresh_components(builtin_only=package.builtin)
+                self._refresh_components()
                 self._show_component_details(package, replace=self.dashboard._popup_layer is not None)
             self._request_component_enabled(package, not selected, finish)
 
@@ -361,9 +280,9 @@ class DashboardAppPage(DashboardPage):
         })
         if not buttons:
             entries = [entry for entry in entries if entry.get("type") != "actions"]
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "确定", "callback": close, "color": ACCENT},
-        ]})
+        entries.extend(_load_dashboard_entries("popup/app/details_footer.json", {
+            "close": close, "accent": ACCENT,
+        }))
         if replace:
             dashboard._popup_layer.replace_current_page("组件详细信息", entries)
         else:
@@ -436,17 +355,15 @@ class DashboardAppPage(DashboardPage):
                 self.dashboard.close_popup_page()
                 update()
             tray = record["group"] == "tray_items"
-            self.dashboard.show_top_level_popup("确认托盘选项授权" if tray else "确认自动运行授权", entries=[
-                {"type": "text", "text": f"允许 {package.name} 执行以下操作？"},
-                {"type": "text", "text": f"{record['timing']} {record['name']}"},
-                {"type": "text", "text": record["detail"]},
-                {"type": "text", "text": "从托盘执行此操作时，不再检查组件的其他权限" if tray else
-                 "每次到达上述时机都会自动执行，仍需在管理权限中授权对应操作，管理员运行还需系统确认"},
-                {"type": "actions", "footer": True, "buttons": [
-                    {"label": "授权", "callback": confirm},
-                    {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
-                ]},
-            ])
+            self.dashboard.show_top_level_popup("确认托盘选项授权" if tray else "确认自动运行授权", entries=_load_dashboard_entries(
+                "popup/app/confirm_item_permission.json", {
+                    "request": f"允许 {package.name} 执行以下操作？",
+                    "item": f"{record['timing']} {record['name']}",
+                    "detail": record["detail"],
+                    "explanation": "从托盘执行此操作时，不再检查组件的其他权限" if tray else
+                        "每次到达上述时机都会自动执行，仍需在管理权限中授权对应操作，管理员运行还需系统确认",
+                    "confirm": confirm, "close": self.dashboard.close_popup_page, "accent": ACCENT,
+                }))
 
         def save():
             try:
@@ -461,16 +378,13 @@ class DashboardAppPage(DashboardPage):
         title = ITEM_GROUPS[rows[0]["group"]] + "权限"
         if apply:
             title = "允许添加托盘选项" if all(r["group"] == "tray_items" for r in rows) else "确认组件操作授权"
-        self.dashboard.show_top_level_popup(title, entries=[
-            {"type": "text", "text": f"{package.name}（{package.id}）请求以下操作，请逐项授权，未授权的操作不会执行"},
-            {"type": "list", "schema": {"item": {"title": ["status", "name"], "subtitle": ["timing", "detail"]},
-             "expandable": {"actions": [{"label": lambda r: "撤销授权" if choices[key(r)] else "授权",
-                                         "callback": toggle}]}}, "data": rows},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-                {"label": "保存并启用此组件" if apply else "确定", "callback": save, "color": ACCENT},
-            ]},
-        ])
+        self.dashboard.show_top_level_popup(title, entries=_load_dashboard_entries(
+            "popup/app/item_permissions.json", {
+                "request": f"{package.name}（{package.id}）请求以下操作，请逐项授权，未授权的操作不会执行",
+                "rows": rows, "toggle_label": lambda r: "撤销授权" if choices[key(r)] else "授权",
+                "toggle": toggle, "close": self.dashboard.close_popup_page,
+                "save_label": "保存并启用此组件" if apply else "确定", "save": save, "accent": ACCENT,
+            }))
 
     def _request_component_enabled(self, package, enabled, finished):
         def apply():
@@ -512,13 +426,10 @@ class DashboardAppPage(DashboardPage):
         for permission in package.permissions:
             label = labels.get(permission, permission)
             control = SettingsSwitch(label, show_state_text=False)
-            control.blockSignals(True)
             control.setChecked(
                 self.dashboard._component_permission_granted(package, permission)
             )
             permission_choices[permission] = control.isChecked()
-            control.blockSignals(False)
-            control.sync_checked_visual()
             control.toggled.connect(
                 lambda checked, key=permission, widget=control:
                     self._stage_component_permission(package, key, checked, widget, permission_choices)
@@ -547,26 +458,20 @@ class DashboardAppPage(DashboardPage):
             choices[permission] = allowed
             return
         label, explanation = SENSITIVE_COMPONENT_PERMISSIONS[permission]
-        control.blockSignals(True)
-        control.setChecked(False)
-        control.blockSignals(False)
-        control.sync_checked_visual()
+        with QSignalBlocker(control):
+            control.setChecked(False)
+
         def confirm():
             choices[permission] = True
-            control.blockSignals(True)
-            control.setChecked(True)
-            control.blockSignals(False)
-            control.sync_checked_visual()
+            with QSignalBlocker(control):
+                control.setChecked(True)
             self.dashboard._popup_layer.go_back()
-        self.dashboard.show_top_level_popup("授权敏感权限", entries=[
-            {"type": "text", "text": f"{package.name}（{package.id}）请求启用权限：{label}"},
-            {"type": "text", "text": explanation},
-            {"type": "text", "text": "请确认信任此组件后再授权"},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "允许", "callback": confirm},
-                {"label": "取消", "callback": self.dashboard.close_popup_page, "color": ACCENT},
-            ]},
-        ])
+        self.dashboard.show_top_level_popup("授权敏感权限", entries=_load_dashboard_entries(
+            "popup/app/sensitive_permission.json", {
+                "request": f"{package.name}（{package.id}）请求启用权限：{label}",
+                "explanation": explanation, "confirm": confirm,
+                "close": self.dashboard.close_popup_page, "accent": ACCENT,
+            }))
 
     def _show_component_permissions(self, package):
         dashboard = self.dashboard
@@ -618,8 +523,6 @@ class DashboardAppPage(DashboardPage):
     def _toggle_component_enabled(self, package_id, record):
         enabled = not record.get("enabled", False)
         if package_id in self.dashboard._builtin_packages:
-            self._request_component_enabled(self.dashboard._builtin_packages[package_id],
-                                            enabled, lambda: self._refresh_components(builtin_only=True))
             return
         packages, _, error = self.dashboard.scan_component_packages()
         package = next(
@@ -638,46 +541,49 @@ class DashboardAppPage(DashboardPage):
             self._refresh_components()
         self._request_component_enabled(package, enabled, finish)
 
-    def _build_about_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("app/about.json", {
+    def _bindings_components(self):
+        return {
+            "icon": lambda record: record["icon"],
+            "actions": lambda record: record["actions"],
+            "add": self._add_component,
+            "open_directory": self.dashboard.open_component_directory,
+            "refresh": self._refresh_components,
+        }
+
+    def _bindings_about(self):
+        return {
             "name": self.dashboard._builtin_packages["hwm"].name,
             "version": f"{'分支版本' if IS_BRANCH else '版本'} {APP_VERSION}",
             "upstream_base_version": f"基于主分支版本：{UPSTREAM_BASE_VERSION}" if IS_BRANCH and UPSTREAM_BASE_VERSION else "",
             "upstream_compatible_version": f"兼容主分支版本：{UPSTREAM_COMPATIBLE_VERSION}" if IS_BRANCH and UPSTREAM_COMPATIBLE_VERSION else "",
             "open_project": lambda: self.dashboard.open_builtin_target(PROJECT_URL),
-            "show_updates": lambda: self._select_category(1),
+            "show_updates": lambda: self._select_category(self._category_index("update")),
             "open_license": lambda: self._open_license_file("LICENSE.md"),
             "open_notices": lambda: self._open_license_file("THIRD_PARTY_NOTICES.md"),
             "open_license_folder": self._open_license_folder,
-        })
-        entries[0]["children"] = [
-            entry for entry in entries[0]["children"]
-            if entry.get("type") != "text" or entry.get("text")
-        ]
-        return self._render_schema(page, entries)
+        }
 
-    def _build_update_category(self):
-        page, content = self._new_category()
-        entries = _load_dashboard_entries("app/update.json", {
+    def _bindings_update(self):
+        return {
+            "is_branch": IS_BRANCH,
             "check_updates": self._check_for_updates,
             "open_releases": lambda: self.dashboard.open_builtin_target(PROJECT_URL.rstrip("/") + "/releases"),
-        })
+        }
+
+    def _render_update(self, page, entries):
+        content = page.layout()
         self._stable_host = self._new_release_host()
         self._prerelease_host = self._new_release_host()
         components = DashboardComponents()
         for entry in entries:
-            if entry.get("id") == "stable" and IS_BRANCH:
-                for key, title in (("stable", "此分支的最新正式版本"), ("prerelease", "此分支的最新预发布版本")):
-                    build_page_content(content, [{"type": "title", "label": title}], self)
-                    host = self._new_release_host()
-                    self._branch_hosts[key] = host
-                    content.addWidget(host)
-                    self._render_placeholder(host, "尚未获取版本信息")
-            if entry.get("id") in ("stable", "prerelease"):
-                entry["label"] = "主分支的最新正式版本" if entry["id"] == "stable" else "主分支的最新预发布版本"
             build_page_content(content, [entry], self, components=components)
-            if entry.get("id") == "stable":
+            if entry.get("id", "").startswith("branch_"):
+                key = entry["id"].removeprefix("branch_")
+                host = self._new_release_host()
+                self._branch_hosts[key] = host
+                content.addWidget(host)
+                self._render_placeholder(host, "尚未获取版本信息")
+            elif entry.get("id") == "stable":
                 content.addWidget(self._stable_host)
             elif entry.get("id") == "prerelease":
                 content.addWidget(self._prerelease_host)
@@ -696,13 +602,17 @@ class DashboardAppPage(DashboardPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if index == 1 and not getattr(self, "_releases_loaded", False):
+        if self.CATEGORY_DEFINITIONS[index]["id"] == "update" and not getattr(self, "_releases_loaded", False):
             if not getattr(self, "_updating", False):
                 QTimer.singleShot(0, self._check_for_updates)
         if hasattr(self, "_components_footer"):
             self._components_footer.setVisible(
                 self.category_stack.currentWidget() is self._components_page
             )
+
+    def _category_index(self, category_id):
+        return next(index for index, category in enumerate(self.CATEGORY_DEFINITIONS)
+                    if category["id"] == category_id)
 
     def _check_for_updates(self):
         if self._updating:
@@ -839,10 +749,8 @@ class DashboardAppPage(DashboardPage):
 
     def _show_release_notes(self, version, body):
         self.dashboard.show_top_level_popup(
-            "更新日志", description=version, entries=[{
-                "type": "text", "text": body or "该版本没有提供更新日志",
-                "selectable": True,
-            }],
+            "更新日志", description=version, entries=_load_dashboard_entries(
+                "popup/app/release_notes.json", {"body": body or "该版本没有提供更新日志"}),
         )
 
     def _render_release(self, host, release, prerelease):
@@ -873,10 +781,9 @@ class DashboardAppPage(DashboardPage):
             "type": "secondary", "label": "查看更新日志",
             "callback": lambda: self._show_release_notes(tag or name, body),
         })
-        build_page_content(layout, [
-            {"type": "text", "text": display_name},
-            {"type": "separator", "buttons": buttons},
-        ], self)
+        build_page_content(layout, _load_dashboard_entries("app/release.json", {
+            "name": display_name, "buttons": buttons,
+        }), self)
 
     @staticmethod
     def _format_release_date(value):
@@ -908,7 +815,7 @@ class DashboardAppPage(DashboardPage):
         return [
             {
                 "title": category["display_name"],
-                "description": category["content"],
+                "description": category.get("content", ""),
                 "glyph": category["glyph"],
                 "target": ("app", index, None),
             }

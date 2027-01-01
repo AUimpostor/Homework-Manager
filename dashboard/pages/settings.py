@@ -60,6 +60,8 @@ from config import (
 )
 from dashboard.builtin_pages import (
     _load_dashboard_entries,
+    builtin_categories,
+    builtin_group_title,
     fallback_route_label,
     registered_page_card_details,
     registered_page_cards,
@@ -88,6 +90,7 @@ from dashboard.widgets.scrolling import (
     ANIMATION_PARAMETER_UI,
     RESTART_REQUIRED_CONFIG_KEYS,
     TITLE_THEME_PARAMETER_UI,
+    refresh_touch_scrolling,
 )
 from runtime import (
     show_restart_notification,
@@ -100,61 +103,11 @@ from runtime import (
 class DashboardSettingsPage(DashboardPage):
     """设置页以内嵌双栏布局呈现，并直接编辑应用配置"""
 
-    SIDEBAR_GROUP_LABEL = "设置"
+    SIDEBAR_GROUP_LABEL = builtin_group_title("settings")
     SEARCH_DIRECTORY = "settings"
     RANGE_KEYS = tuple(f"display_range_{side}_percent" for side in ("left", "right", "top", "bottom"))
 
-    CATEGORY_DEFINITIONS = (
-        {
-            "display_name": "作业浮窗",
-            "content": "设置作业浮窗窗口",
-            "glyph": "\uE7F4",
-            "id": "display",
-            "builder": "_build_display_category",
-        },
-        {
-            "display_name": "作业显示",
-            "content": "调整显示的作业内容",
-            "glyph": "\uE790",
-            "id": "appearance",
-            "builder": "_build_appearance_category",
-        },
-        {
-            "display_name": "编辑",
-            "content": "启用概述、所有科目",
-            "glyph": "\uE70F",
-            "id": "editing",
-            "builder": "_build_editing_category",
-        },
-        {
-            "display_name": "信息",
-            "content": "学校、班级",
-            "glyph": "\uE77B",
-            "id": "custom_info",
-            "builder": "_build_custom_info_category",
-        },
-        {
-            "display_name": "程序",
-            "content": "启动、打开方式和窗口尺寸",
-            "glyph": "\uE71D",
-            "id": "preferences",
-            "builder": "_build_preferences_category",
-        },
-        {
-            "display_name": "桌面",
-            "content": "调整桌面侧边栏的操作和项目",
-            "glyph": "\uE7F4",
-            "id": "desktop",
-            "builder": "_build_desktop_category",
-        },
-        {
-            "display_name": "界面外观",
-            "content": "调整界面外观",
-            "glyph": "\uE790",
-            "id": "dashboard_appearance",
-            "builder": "_build_dashboard_appearance_category",
-        },
-    )
+    CATEGORY_DEFINITIONS = builtin_categories(SEARCH_DIRECTORY)
 
     OPEN_ACTIONS = (
         ("dashboard", "仪表盘"),
@@ -236,9 +189,9 @@ class DashboardSettingsPage(DashboardPage):
             make_icon("\uE73E", "#25252a", cancel_icon_size)
         )
 
-    def _build_display_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("settings/display.json", {
+    def _bindings_display(self):
+        self._animation_params_link = None
+        return {
             "display_animation_choices": [
                 (key, entry["label"]) for key, entry in DISPLAY_ANIMATION_REGISTRY.items()
             ],
@@ -246,9 +199,7 @@ class DashboardSettingsPage(DashboardPage):
             "select_display_range": self._select_display_range,
             "edit_display_range": self._edit_display_range,
             "accent": ACCENT,
-        })
-        self._animation_params_link = None
-        return self._render_schema(page, entries)
+        }
 
     def _set_display_range(self, bounds):
         if bounds != self._display_range:
@@ -257,13 +208,11 @@ class DashboardSettingsPage(DashboardPage):
 
     def _edit_display_range(self):
         sliders = []
-        entries = []
-        for label, value in zip(("左侧", "右侧", "顶部", "底部"), self._display_range):
+        for value in self._display_range:
             slider = NumberSlider(0, 100, " %", self)
             slider.apply_scale(self._scale)
             slider.setValue(value)
             sliders.append(slider)
-            entries.append({"type": "item", "label": label, "control": slider})
 
         def commit():
             bounds = tuple(slider.value() for slider in sliders)
@@ -274,10 +223,10 @@ class DashboardSettingsPage(DashboardPage):
             self._set_display_range(bounds)
             self.dashboard.close_popup_page()
 
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "取消", "callback": self.dashboard.close_popup_page},
-            {"label": "确定", "callback": commit, "color": ACCENT},
-        ]})
+        entries = _load_dashboard_entries("popup/settings/display_range.json", {
+            **dict(zip(("left", "right", "top", "bottom"), sliders)),
+            "close": self.dashboard.close_popup_page, "commit": commit, "accent": ACCENT,
+        })
         self.dashboard.show_top_level_popup("手动调整显示区域", entries=entries)
 
     def _select_display_range(self):
@@ -302,54 +251,33 @@ class DashboardSettingsPage(DashboardPage):
         picker.showFullScreen()
         picker.activateWindow()
 
-    def _build_appearance_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("settings/appearance.json", {
+    def _bindings_appearance(self):
+        return {
             "title_theme_choices": [
                 (key, spec["label"]) for key, spec in TITLE_THEME_REGISTRY.items()
             ],
             "edit_title_theme_parameters": self._edit_title_theme_parameters,
-        })
+        }
+
+    def _ready_appearance(self, page, entries):
         theme_params_link = next(
             item for entry in entries for item in entry.get("children", ())
             if item.get("id") == "title_theme_parameters"
         )
-        self._render_schema(page, entries)
-        effect_rows = {
-            item["key"]: item["row"] for entry in entries
-            for item in entry.get("children", ())
-            if item.get("key", "").startswith("display_text_")
-        }
-        for effect, keys in (
-            ("shadow", ("radius", "strength")),
-            ("outline", ("color", "radius")),
-        ):
-            control = self._controls[f"display_text_{effect}_enabled"]
-
-            def update_effect_visibility(_checked=None, *, control=control, effect=effect, keys=keys):
-                for key in keys:
-                    effect_rows[f"display_text_{effect}_{key}"].setEnabled(control.isChecked())
-
-            control.toggled.connect(update_effect_visibility)
-            update_effect_visibility()
         self._title_theme_params_link_spec = theme_params_link
         self._title_theme_params_link = theme_params_link["widget"]
         self._controls["title_theme"].currentIndexChanged.connect(
             self._update_title_theme_parameters_link
         )
         self._update_title_theme_parameters_link()
-        return page
 
-    def _build_preferences_category(self):
-        page, _ = self._new_category()
-        desktop_action = (("desktop", "Homework Manager 桌面"),) if "hwm_desktop" in self.dashboard._active_component_ids else ()
-        entries = _load_dashboard_entries("settings/preferences.json", {
+    def _bindings_preferences(self):
+        desktop_action = (("desktop", "Homework Manager 桌面"),)
+        return {
             "open_actions": self.OPEN_ACTIONS + desktop_action,
             "tray_actions": self.TRAY_ACTIONS + desktop_action,
             "edit_tray_menu": self._edit_tray_menu,
-        })
-        self._render_schema(page, entries)
-        return page
+        }
 
     def _read_subjects(self):
         path = data_directory(APPLICATION_DIR) / "assignment.json"
@@ -361,20 +289,19 @@ class DashboardSettingsPage(DashboardPage):
         records = assignment_subjects(self._config, (key for item in data for key in item))
         return [dict(row, original_key=row["key"]) for row in records]
 
-    def _build_editing_category(self):
-        page, _ = self._new_category()
+    def _bindings_editing(self):
         self._saved_subjects = self._read_subjects()
         self._subjects = self._saved_subjects.copy()
-        entries = _load_dashboard_entries("settings/editing.json", {
+        return {
             "subjects": self._subjects,
             "icon": lambda record: record["icon"],
             "add_subject": lambda *_: self._edit_subject(),
             "edit_subject": lambda record, index: self._edit_subject(index),
             "delete_subject": self._delete_subject,
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_editing(self, page, entries):
         self._subject_list = self._category_components[page]["subjects"]
-        return page
 
     def _refresh_subject_list(self):
         self._subject_list.set_data(self._subjects)
@@ -401,13 +328,11 @@ class DashboardSettingsPage(DashboardPage):
             DashboardSchemaList.remove_item(self._subjects, index)
             self._refresh_subject_list()
 
-        self.dashboard.show_top_level_popup("删除科目", entries=[
-            {"type": "text", "text": f"确定删除科目“{record['name']}”吗？保存设置后生效"},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-                {"label": "删除", "callback": confirm, "color": ACCENT},
-            ]},
-        ])
+        entries = _load_dashboard_entries("popup/settings/delete_subject.json", {
+            "text": f"确定删除科目“{record['name']}”吗？保存设置后生效",
+            "close": self.dashboard.close_popup_page, "confirm": confirm, "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup("删除科目", entries=entries)
 
     def _edit_subject(self, index=None):
         current = self._subjects[index] if index is not None else {"icon": "\uE8D6"}
@@ -459,32 +384,7 @@ class DashboardSettingsPage(DashboardPage):
             "添加科目" if index is None else "更改科目", entries=entries,
         )
 
-    def _build_custom_info_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("settings/custom_info.json")
-        self._render_schema(page, entries)
-        return page
-
-    def _build_dashboard_appearance_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("settings/dashboard_appearance.json")
-        self._render_schema(page, entries)
-        custom_entry = next(
-            item for section in entries for item in section.get("children", [])
-            if item.get("key") == "dashboard_custom_accent"
-        )
-        accent_control = self._controls["dashboard_accent"]
-
-        def update_custom_accent_visibility(*_args):
-            custom_entry["row"].setVisible(accent_control.currentData() == "custom")
-            self._refresh_category_stack_height()
-
-        accent_control.currentIndexChanged.connect(update_custom_accent_visibility)
-        update_custom_accent_visibility()
-        return page
-
-    def _build_desktop_category(self):
-        page, _layout = self._new_category()
+    def _bindings_desktop(self):
         items = normalize_desktop_sidebar_items(
             self._config.get("desktop_sidebar_items")
         )
@@ -493,7 +393,7 @@ class DashboardSettingsPage(DashboardPage):
         self._reset_window_rules()
         self._info_items = desktop_info_items(self._config.get("desktop_info_items"))
         self._info_order = desktop_info_order(self._config.get("desktop_info_order"))
-        entries = _load_dashboard_entries("settings/desktop.json", {
+        return {
             "info_positions": [(p, DESKTOP_INFO_POSITION_LABELS[p]) for p in DESKTOP_INFO_POSITIONS],
             "info_items": self._info_records(),
             "info_actions": self._info_actions,
@@ -507,26 +407,13 @@ class DashboardSettingsPage(DashboardPage):
             "sidebar_actions": self._desktop_sidebar_actions,
             "add_sidebar_item": self._add_desktop_sidebar_item,
             "reorder_sidebar_items": self._reorder_desktop_sidebar_items,
-            "desktop_notice": "启用内置组件“桌面”后即可调整桌面设置",
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_desktop(self, page, entries):
         components = self._category_components[page]
         self._desktop_sidebar_list = components["desktop_sidebar_items"]
         self._window_list = components["desktop_window_rules"]
         self._info_list = components["desktop_info_items"]
-        info_switch = self._controls["desktop_info_enabled"]
-        position_row = next(
-            item["row"] for entry in entries for item in entry.get("children", ())
-            if item.get("key") == "desktop_info_position"
-        )
-        for widget in (position_row, self._info_list):
-            info_switch.toggled.connect(widget.setEnabled)
-            widget.setEnabled(info_switch.isChecked())
-        notice = components["desktop_notice"]
-        enabled = "hwm_desktop" in self.dashboard._active_component_ids
-        page.setEnabled(enabled)
-        notice.parentWidget().setVisible(not enabled)
-        return page
 
     def _reset_window_rules(self):
         self._window_rules = []
@@ -584,10 +471,9 @@ class DashboardSettingsPage(DashboardPage):
         ]
 
     def _window_popup(self, title, entries, commit):
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "取消", "callback": self.dashboard.close_popup_page},
-            {"label": "确定", "callback": commit, "color": ACCENT},
-        ]})
+        entries.extend(_load_dashboard_entries("popup/settings/confirm.json", {
+            "close": self.dashboard.close_popup_page, "commit": commit, "accent": ACCENT,
+        }))
         self.dashboard.show_top_level_popup(title, entries=entries)
 
     def _import_window_rules(self, *_):
@@ -616,21 +502,15 @@ class DashboardSettingsPage(DashboardPage):
             self.dashboard.close_popup_page()
             self._windows_changed()
 
-        self._window_popup("导入窗口规则", [{
-            "type": "item", "label": "WindowProbe 文件", "control": browse
-        }, {
-            "type": "item", "label": "忽略窗口尺寸和窗口属性", "control": ignore,
-            "note": "启用时，不会匹配窗口尺寸和窗口属性",
-        }], commit)
+        self._window_popup("导入窗口规则", _load_dashboard_entries(
+            "popup/settings/window_import.json", {"browse": browse, "ignore": ignore}
+        ), commit)
 
     def _edit_window_rule(self, index=None):
         rule = self._window_rules[index] if index is not None else {"enabled": True}
         match = rule.get("match", {})
-        entries, controls = [], {}
-        for key, label in (("process", "进程名（含 .exe）"), ("class_name", "窗口类名"),
-                           ("title", "窗口标题（留空仅匹配无标题窗口）"),
-                           ("width", "宽度（像素，留空不限）"), ("height", "高度（像素，留空不限）"),
-                           ("topmost", "置顶窗口"), ("tool_window", "工具窗口")):
+        controls = {}
+        for key in ("process", "class_name", "title", "width", "height", "topmost", "tool_window"):
             if key in ("topmost", "tool_window"):
                 control = SettingsComboBox()
                 for text, value in (("不限", None), ("是", True), ("否", False)):
@@ -639,7 +519,6 @@ class DashboardSettingsPage(DashboardPage):
             else:
                 control = SettingsLineEdit(str(match.get(key, "")))
             controls[key] = control
-            entries.append({"type": "item", "label": label, "control": control})
 
         def commit():
             values = {key: self._control_value(control) for key, control in controls.items()}
@@ -668,6 +547,7 @@ class DashboardSettingsPage(DashboardPage):
             self._windows_changed()
             self.dashboard.close_popup_page()
 
+        entries = _load_dashboard_entries("popup/settings/window_rule.json", controls)
         self._window_popup("添加窗口规则" if index is None else "更改窗口规则", entries, commit)
 
     def _info_records(self):
@@ -710,28 +590,23 @@ class DashboardSettingsPage(DashboardPage):
         for value, label in DESKTOP_INFO_SIZE_LABELS.items():
             size.addItem(label, value)
         self._set_control_value(size, item["size"])
-        entries = [{"type": "item", "label": "文本大小", "control": size}]
         alignment = SettingsComboBox()
         for value, label in DESKTOP_INFO_ALIGNMENT_LABELS.items():
             alignment.addItem(label, value)
         self._set_control_value(alignment, item["alignment"])
-        entries.append({"type": "item", "label": "位置", "control": alignment})
         if key == "custom":
             field = SettingsLineEdit(item["text"])
-            entries.append({"type": "item", "label": "文本内容", "control": field})
+            field_label, field_note = "文本内容", ""
         else:
             tokens = DESKTOP_DATE_TOKENS if key == "date" else DESKTOP_TIME_TOKENS
             labels = ("年份", "月份", "日") if key == "date" else ("小时", "分钟", "秒")
             variables = "、".join(f"{token} {label}" for token, label in zip(tokens, labels))
             field = SettingsLineEdit(item["value_format"])
             field.set_template_tokens(*tokens)
-            entries.append({"type": "item", "label": "日期格式" if key == "date" else "时间格式",
-                            "note": f"可用的变量：{variables}",
-                            "control": field})
+            field_label = "日期格式" if key == "date" else "时间格式"
+            field_note = f"可用的变量：{variables}"
         template = SettingsLineEdit(item["format"])
         template.set_template_tokens("%value%")
-        entries.append({"type": "item", "label": "显示格式", "control": template,
-                        "note": f"可用的变量：%value% {record['title']}"})
 
         def commit():
             changes = {"size": size.currentData(), "alignment": alignment.currentData(),
@@ -743,11 +618,12 @@ class DashboardSettingsPage(DashboardPage):
             self._update_info_item(key, **changes)
             self.dashboard.close_popup_page()
 
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "取消", "callback": self.dashboard.close_popup_page},
-            {"label": "确定", "callback": commit, "color": ACCENT},
-        ]})
-        self.dashboard.show_top_level_popup(record["title"], entries=entries)
+        entries = _load_dashboard_entries("popup/settings/info_item.json", {
+            "size": size, "alignment": alignment, "field": field, "field_label": field_label,
+            "field_note": field_note, "template": template,
+            "template_note": f"可用的变量：%value% {record['title']}",
+        })
+        self._window_popup(record["title"], entries, commit)
 
     def _desktop_sidebar_item(self, identifier):
         for item in self._desktop_sidebar_items or []:
@@ -898,25 +774,12 @@ class DashboardSettingsPage(DashboardPage):
             self._mark_dirty("desktop_sidebar_items")
             self.dashboard.close_popup_page()
 
-        entries = [
-            {
-                "type": "item",
-                "label": "文件" if is_file else "目录",
-                "note": "选择要选中的任意文件" if is_file else "选择要打开的任意目录",
-                "control": browse,
-            },
-            {
-                "type": "actions",
-                "footer": True,
-                "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "确定", "callback": commit, "color": ACCENT},
-                ],
-            },
-        ]
-        self.dashboard.show_top_level_popup(
-            "更改文件" if is_file else "更改目录", entries=entries
-        )
+        entries = _load_dashboard_entries("popup/settings/sidebar_path.json", {
+            "label": "文件" if is_file else "目录",
+            "note": "选择要选中的任意文件" if is_file else "选择要打开的任意目录",
+            "control": browse,
+        })
+        self._window_popup("更改文件" if is_file else "更改目录", entries, commit)
 
     def _choose_desktop_sidebar_page(self, current=None):
         choices = self._desktop_page_choices()
@@ -946,28 +809,11 @@ class DashboardSettingsPage(DashboardPage):
                 self._mark_dirty("desktop_sidebar_items")
             self.dashboard.close_popup_page()
 
-        entries = [
-            {
-                "type": "item",
-                "label": "页面",
-                "note": "选择要打开的页面",
-                "control": combo,
-            },
-            {
-                "type": "actions",
-                "footer": True,
-                "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "确定", "callback": commit, "color": ACCENT},
-                ],
-            },
-        ]
-        self.dashboard.show_top_level_popup("选择页面", entries=entries)
+        entries = _load_dashboard_entries("popup/settings/sidebar_page.json", {"control": combo})
+        self._window_popup("选择页面", entries, commit)
         return True
 
     def _add_desktop_sidebar_item(self, *_args):
-        if "hwm_desktop" not in self.dashboard._active_component_ids:
-            return
         existing_types = {
             item.get("type") for item in self._desktop_sidebar_items or []
         }
@@ -983,24 +829,12 @@ class DashboardSettingsPage(DashboardPage):
         page_combo.apply_scale(self._scale)
         for value, label in self._desktop_page_choices():
             page_combo.addItem(label, value)
-        page_spec = {
-            "type": "item",
-            "label": "页面",
-            "note": "选择要打开的页面",
-            "control": page_combo,
-        }
-        file_spec = {
-            "type": "item",
-            "label": "文件",
-            "note": "选择要选中的任意文件",
-            "control": SettingsBrowseEdit(title="选择文件"),
-        }
-        directory_spec = {
-            "type": "item",
-            "label": "目录",
-            "note": "选择要打开的任意目录",
-            "control": SettingsBrowseEdit(title="选择目录", directory=True),
-        }
+        entries = _load_dashboard_entries("popup/settings/sidebar_add.json", {
+            "kind": combo, "page": page_combo,
+            "file": SettingsBrowseEdit(title="选择文件"),
+            "directory": SettingsBrowseEdit(title="选择目录", directory=True),
+        })
+        page_spec, file_spec, directory_spec = entries[2:5]
 
         def update_rows(*_args):
             kind = combo.currentData()
@@ -1059,22 +893,7 @@ class DashboardSettingsPage(DashboardPage):
                 self.dashboard.close_popup_page()
 
         combo.currentIndexChanged.connect(update_rows)
-        entries = [
-            {"type": "text", "text": "向桌面侧边栏添加操作或项目"},
-            {"type": "item", "label": "类型", "control": combo},
-            page_spec,
-            file_spec,
-            directory_spec,
-            {
-                "type": "actions",
-                "footer": True,
-                "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "确定", "callback": commit, "color": ACCENT},
-                ],
-            },
-        ]
-        self.dashboard.show_top_level_popup("添加操作或项目", entries=entries)
+        self._window_popup("添加操作或项目", entries, commit)
         update_rows()
 
     def _edit_desktop_sidebar_item(self, record, _index=None):
@@ -1432,17 +1251,9 @@ class DashboardSettingsPage(DashboardPage):
             return actions
 
         def build_entries():
-            entries = [{
-                "type": "list",
-                "schema": {
-                    "key": "key",
-                    "item": {"title": "label", "subtitle": "confirmation"},
-                    "icon": {"field": "enabled", "enabled": "\uE73E", "disabled": "\uE711"},
-                    "reorder_callback": reorder,
-                    "expandable": {"actions": record_actions},
-                },
-                "data": menu_records(),
-            }]
+            entries = _load_dashboard_entries("popup/settings/menu_choices.json", {
+                "reorder": reorder, "actions": record_actions, "data": menu_records(),
+            })
             actions = _load_dashboard_entries("popup/settings/tray_menu.json", {
                 "close": self.dashboard.close_popup_page,
                 "commit": commit,
@@ -1529,6 +1340,9 @@ class DashboardSettingsPage(DashboardPage):
         if updated["display_range_top_percent"] >= updated["display_range_bottom_percent"]:
             self._show_validation_error("显示区域的顶部必须小于底部")
             return
+        if updated["touch_scroll_minimum_velocity_cm_s"] > updated["touch_scroll_maximum_velocity_cm_s"]:
+            self._show_validation_error("起滑速度不能高于最高速度")
+            return
         for key in ("assignment_font_color", "secondary_assignment_font_color"):
             if not QColor(str(updated[key])).isValid():
                 self._show_validation_error("{}不是有效的颜色值".format(
@@ -1570,6 +1384,7 @@ class DashboardSettingsPage(DashboardPage):
             for key in RESTART_REQUIRED_CONFIG_KEYS
         )
         self._config = updated
+        refresh_touch_scrolling(updated)
         if self._desktop_sidebar_items is not None:
             normalized = normalize_desktop_sidebar_items(
                 self._desktop_sidebar_items

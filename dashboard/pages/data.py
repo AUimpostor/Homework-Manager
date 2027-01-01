@@ -47,7 +47,7 @@ from dashboard.archives import (
     _validate_config_archive,
     export_uaf_pdf,
 )
-from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
 from dashboard.constants import ACCENT, VAULT_SETUP_DESCRIPTION
 from dashboard.page_base import DashboardPage
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE
@@ -114,18 +114,15 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
             "\n若忘记密码且无法在已授权的电脑上自动解锁，将无法恢复凭据"
             "\n以后可在仪表盘的 数据 - 安全 中管理凭据库和修改密码"
         )
-    entries = []
     fields = {}
-
-    def add(key, label):
-        fields[key] = SensitiveLineEdit()
-        entries.append({"type": "item", "label": label, "control": fields[key]})
-
     if state in ("locked", "ready"):
-        add("password", "当前密码" if verify else "凭据库密码")
+        fields["password"] = SensitiveLineEdit()
+        entries = _load_dashboard_entries("popup/data/vault_unlock.json", {
+            **fields, "label": "当前密码" if verify else "凭据库密码",
+        })
     else:
-        add("new", "新密码")
-        add("confirm", "确认新密码")
+        fields = {key: SensitiveLineEdit() for key in ("new", "confirm")}
+        entries = _load_dashboard_entries("popup/data/vault_setup.json", fields)
 
     def refresh():
         if not resume:
@@ -164,25 +161,17 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
             finish()
 
         popup.closed.connect(discard)
-        popup.replace_current_page("更改密码", [
-            {"type": "item", "label": "新密码", "control": new},
-            {"type": "item", "label": "确认新密码", "control": confirm},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": dashboard.close_popup_page},
-                {"label": "保存", "callback": save, "color": ACCENT},
-            ]},
-        ], description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁",
+        popup.replace_current_page("更改密码", _load_dashboard_entries("popup/data/vault_password.json", {
+            "new": new, "confirm": confirm, "close": dashboard.close_popup_page,
+            "save": save, "accent": ACCENT,
+        }), description="请将新密码与 HWM 文件夹分开保管，已授权的 Windows 用户仍可自动解锁",
             animate=True)
 
     def database(total, counts):
-        dashboard.show_top_level_popup("管理凭据库", [
-            {"type": "title", "label": "推送凭据",
-             "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，Qmsg API Key {api_key} 项".format(**counts)},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "关闭", "callback": dashboard.close_popup_page},
-                {"label": "删除全部密文", "callback": confirm_delete},
-            ]},
-        ], description=f"凭据库共保存 {total} 项加密凭据")
+        dashboard.show_top_level_popup("管理凭据库", _load_dashboard_entries("popup/data/vault_manage.json", {
+            "note": "SMTP 密码 {password} 项，钉钉 Webhook {webhook} 项，加签密钥 {secret} 项，Qmsg API Key {api_key} 项".format(**counts),
+            "close": dashboard.close_popup_page, "delete": confirm_delete,
+        }), description=f"凭据库共保存 {total} 项加密凭据")
 
     def continue_after_verification():
         if popup._layer_below is not None:
@@ -246,10 +235,9 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
             dashboard.show_top_level_popup(
                 "确认永久删除全部凭据密文",
                 description="所有组件的凭据将无法恢复",
-                entries=[{"type": "actions", "buttons": [
-                    {"label": "取消", "callback": dashboard.close_popup_page},
-                    {"label": "确认永久删除", "callback": erase},
-                ]}],
+                entries=_load_dashboard_entries("popup/data/vault_delete.json", {
+                    "close": dashboard.close_popup_page, "erase": erase,
+                }),
             )
 
         if dashboard._popup_layer is popup and popup._fullscreen:
@@ -262,12 +250,13 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
         else:
             show_confirmation()
 
-    buttons = [{"label": "取消", "callback": dashboard.close_popup_page}]
-    if state == "locked" and not verify:
-        buttons.append({"label": "删除密文", "callback": confirm_delete})
-    buttons.append({"label": "验证" if verify else "解锁" if state == "locked" else "保存",
-                    "callback": submit, "color": ACCENT})
-    entries.append({"type": "actions", "footer": True, "buttons": buttons})
+    actions = _load_dashboard_entries("popup/data/vault_actions.json", {
+        "close": dashboard.close_popup_page, "delete": confirm_delete,
+        "can_delete": state == "locked" and not verify,
+        "submit_label": "验证" if verify else "解锁" if state == "locked" else "保存",
+        "submit": submit, "accent": ACCENT,
+    })
+    entries.extend(actions)
     width = round(700 * getattr(dashboard, "_scale", 1.0))
     height = round(620 * getattr(dashboard, "_scale", 1.0))
     previous = dashboard._popup_layer
@@ -285,55 +274,38 @@ def show_vault(dashboard, *, startup=False, resume=None, action=None, after_veri
 class DashboardDataPage(DashboardPage):
     """数据页：使用统计、档案管理与凭据安全"""
 
-    SIDEBAR_GROUP_LABEL = "数据"
+    SIDEBAR_GROUP_LABEL = builtin_group_title("data")
     SEARCH_DIRECTORY = "data"
     BACKUP_TYPES = (
         ("config", "配置"),
         ("custom", "自定义数据"),
         ("assignment", "作业"),
     )
-    CATEGORY_DEFINITIONS = (
-        {
-            "display_name": "概览",
-            "content": "使用统计",
-            "glyph": "\uE9D9",
-            "id": "overview",
-            "builder": "_build_overview_category",
-        },
-        {
-            "display_name": "档案",
-            "content": "管理档案",
-            "glyph": "\uE777",
-            "id": "backup",
-            "builder": "_build_backup_category",
-        },
-        {
-            "display_name": "安全",
-            "content": "管理凭据库和密码",
-            "glyph": "\uE72E",
-            "id": "security",
-            "builder": "_build_security_category",
-        },
-    )
+    CATEGORY_DEFINITIONS = builtin_categories("data")
 
     def __init__(self, dashboard, *, initial_category=None):
         self._backup_type = "config"
         self._backup_type_combo = None
         self._backup_list = None
         super().__init__(dashboard, initial_category=initial_category)
-        self.search.setPlaceholderText("查找项目和功能")
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
 
     def _backup_type_label(self):
         return dict(self.BACKUP_TYPES)[self._backup_type]
 
-    def _build_overview_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("data/overview.json", {
+    def prepare_page(self):
+        index = self.category_stack.currentIndex()
+        category = self.CATEGORY_DEFINITIONS[index]["id"]
+        if category == "backup":
+            self._refresh_backups()
+        elif category == "overview":
+            self.refresh_category(index)
+
+    def _bindings_overview(self):
+        return {
             "stats": self._overview_stats,
             "reset_config": self._reset_config,
-        })
-        return self._render_schema(page, entries)
+        }
 
     def _overview_stats(self):
         stats = load_stats(APPLICATION_DIR)
@@ -346,15 +318,15 @@ class DashboardDataPage(DashboardPage):
             "push_qmsg_count": stats.get("push_qmsg_count", 0),
         }
 
-    def _build_security_category(self):
-        page, _ = self._new_category()
-        self._render_schema(page, _load_dashboard_entries("data/security.json", {
+    def _bindings_security(self):
+        return {
             "manage_vault": lambda: show_vault(self.dashboard, action="manage"),
             "vault_password": lambda: show_vault(self.dashboard, action="password"),
-        }))
+        }
+
+    def _ready_security(self, page, entries):
         self._security_controls = self._category_components[page]
         self.refresh_security()
-        return page
 
     def refresh_security(self):
         if hasattr(self, "_security_controls"):
@@ -362,9 +334,8 @@ class DashboardDataPage(DashboardPage):
             self._security_controls.select_category(int(exists))
             self._security_controls["manage"].setEnabled(exists)
 
-    def _build_backup_category(self):
-        page, _ = self._new_category()
-        entries = _load_dashboard_entries("data/backup.json", {
+    def _bindings_backup(self):
+        return {
             "backup_types": self.BACKUP_TYPES,
             "backup_type": self._backup_type,
             "create_backup": self._create_backup,
@@ -372,14 +343,14 @@ class DashboardDataPage(DashboardPage):
             "export_backup": self._export_backup,
             "restore_backup": self._restore_backup,
             "delete_backup": self._delete_backup,
-        })
-        self._render_schema(page, entries)
+        }
+
+    def _ready_backup(self, page, entries):
         components = self._category_components[page]
         self._backup_list = components["backups"]
         self._backup_type_combo = components["backup_type"]
         self._configure_backup_combo(self._scale)
         self._backup_type_combo.currentIndexChanged.connect(self._on_backup_type_changed)
-        return page
 
     def _export_backup(self, record, index):
         if self._backup_type == "custom":
@@ -423,20 +394,18 @@ class DashboardDataPage(DashboardPage):
             self.dashboard.show_message_popup("自定义数据", f"档案中没有可{operation}的数据")
             return
 
-        entries = [{"type": "text", "text": f"选择要{operation}的数据目录"}]
+        entries = []
         controls = {}
         for directory in directories:
             label = "根目录下的文件" if directory == "." else directory
             control = SettingsSwitch(label, show_state_text=False)
             control.setChecked(True)
             controls[directory] = control
-            entry = {"type": "checkbox", "control": control}
-            if directory != ".":
-                entry["link"] = {
-                    "label": "查看数据所属组件的详细信息",
-                    "action": lambda name=directory: self._show_data_component(name),
-                }
-            entries.append(entry)
+            filename = "custom_directory_root.json" if directory == "." else "custom_directory_component.json"
+            entries.extend(_load_dashboard_entries(f"popup/data/{filename}", {
+                "control": control,
+                "details": lambda name=directory: self._show_data_component(name),
+            }))
 
         def confirm():
             selected = [name for name, control in controls.items() if control.isChecked()]
@@ -445,10 +414,12 @@ class DashboardDataPage(DashboardPage):
                 return
             callback(selected)
 
-        entries.append({"type": "actions", "footer": True, "buttons": [
-            {"label": "取消", "callback": self.dashboard.close_popup_page},
-            {"label": operation, "callback": confirm, "color": ACCENT},
-        ]})
+        template = _load_dashboard_entries("popup/data/custom_directories.json", {
+            "text": f"选择要{operation}的数据目录", "close": self.dashboard.close_popup_page,
+            "operation": operation, "confirm": confirm, "accent": ACCENT,
+        })
+        entries.insert(0, template[0])
+        entries.append(template[1])
         self.dashboard.show_top_level_popup(f"{operation}自定义数据", entries=entries)
 
     def _export_backup_file(self, record, export_type, directories=None):
@@ -741,7 +712,7 @@ class DashboardDataPage(DashboardPage):
 
     def _select_category(self, index, record=True):
         super()._select_category(index, record)
-        if index == 1 and self.dashboard._active_page is self:
+        if self.CATEGORY_DEFINITIONS[index]["id"] == "backup" and self.dashboard._active_page is self:
             self._refresh_backups()
 
     def _configure_backup_combo(self, scale):

@@ -43,8 +43,7 @@ from config import (
     save_config,
 )
 from inline_markdown import toggle_inline_style
-from dashboard.widgets.text import MarkdownLabel
-from dashboard.builtin_pages import _load_dashboard_entries
+from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
 from dashboard.constants import (
     ACCENT,
     assignment_subjects,
@@ -85,7 +84,7 @@ def _dictionary_fields(value):
 class DashboardAssignmentPage(DashboardPage):
     """Subject-based assignment editor embedded in the modern dashboard."""
 
-    SIDEBAR_GROUP_LABEL = "编辑"
+    SIDEBAR_GROUP_LABEL = builtin_group_title("assignment")
 
     def __init__(self, dashboard, *, initial_category=None):
         self.assignments = self._load_assignments()
@@ -102,19 +101,17 @@ class DashboardAssignmentPage(DashboardPage):
         self._subject_names = {item["key"]: item["name"] for item in subjects}
         self._assignment_subjects = list(self._subject_names)
         self._subject_offset = int(not subjects or bool(config["assignment_overview"]))
-        overview = (
-            {
-                "display_name": "概述" if subjects else "暂无科目",
-                "content": "按科目管理全部作业",
-                "glyph": "\uE74C",
-                "id": "overview",
-                "builder": "_build_assignment_category",
-            },
-        )
+        overview_spec = dict(builtin_categories("assignment")[0])
+        self._subject_template = overview_spec.pop("template")
+        labels, = _load_dashboard_entries("assignment/subject_labels.json")
+        overview_spec["builder"] = "_build_assignment_category"
+        if not subjects:
+            overview_spec["display_name"] = labels["empty"]
+        overview = (overview_spec,)
         self.CATEGORY_DEFINITIONS = overview[:self._subject_offset] + tuple(
             {
                 "display_name": item["name"],
-                "content": f"管理{item['name']}的作业",
+                "content": labels["description"].replace("{name}", item["name"]),
                 "glyph": item["icon"],
                 "id": f"subject:{item['key']}",
                 "builder": "_build_assignment_category",
@@ -123,7 +120,6 @@ class DashboardAssignmentPage(DashboardPage):
         )
         super().__init__(dashboard, initial_category=initial_category)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
-        self.search.setPlaceholderText("查找项目和功能")
         self._visibility_timer = QTimer(self)
         self._visibility_timer.setSingleShot(True)
         self._visibility_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -254,7 +250,8 @@ class DashboardAssignmentPage(DashboardPage):
         host_layout.setSpacing(round(8 * self._scale))
         if subject is None:
             if not self._assignment_subjects:
-                host_layout.addWidget(MarkdownLabel("请在设置的“编辑”分类中添加科目"))
+                entries = _load_dashboard_entries("assignment/empty_subjects.json")
+                build_page_content(host_layout, entries, self)
             for item_subject in self._assignment_subjects:
                 self._add_assignment_list(host_layout, index, item_subject, heading=True)
         else:
@@ -304,20 +301,17 @@ class DashboardAssignmentPage(DashboardPage):
             return f"移除“{name}”的所有隐藏项目"
 
         def remove_hidden_menu(_record):
-            confirm_icon = "\uE73E"
             if scheduled_hidden():
-                return [
-                    {"label": "\u00a0\u00a0没有计划且被隐藏的作业", "icon": confirm_icon,
-                     "callback": lambda rec, idx: self._remove_hidden_assignments(subject, False)},
-                    {"label": "\u00a0\u00a0所有被隐藏的作业", "icon": confirm_icon,
-                     "callback": lambda rec, idx: self._remove_hidden_assignments(subject, True)},
-                ]
-            return [
-                {"label": "\u00a0\u00a0确认移除", "icon": confirm_icon,
-                 "callback": lambda rec, idx: self._remove_hidden_assignments(subject, False)},
-            ]
+                filename = "assignment/remove_scheduled_menu.json"
+            else:
+                filename = "assignment/remove_hidden_menu.json"
+            return _load_dashboard_entries(filename, {
+                "icon": "\uE73E",
+                "unscheduled": lambda rec, idx: self._remove_hidden_assignments(subject, False),
+                "all": lambda rec, idx: self._remove_hidden_assignments(subject, True),
+            })
 
-        entries = _load_dashboard_entries("assignment/subject_list.json", {
+        entries = _load_dashboard_entries(self._subject_template, {
             "reorder_assignments": reorder_assignments,
             "can_remove_hidden": lambda record: not assignment_is_visible(record),
             "remove_hidden_label": remove_hidden_label,
@@ -333,9 +327,8 @@ class DashboardAssignmentPage(DashboardPage):
             "assignments": self._assignment_card_data(subject),
         })
         if heading:
-            entries.insert(0, {
-                "type": "title",
-                "label": self._subject_names[subject],
+            entries[:0] = _load_dashboard_entries("assignment/subject_heading.json", {
+                "name": self._subject_names[subject],
             })
         components = DashboardComponents()
         build_page_content(layout, entries, self, components=components)
@@ -487,13 +480,11 @@ class DashboardAssignmentPage(DashboardPage):
             if self._persist_assignments():
                 self._refresh_assignment_views({subject, target})
 
-        self.dashboard.show_top_level_popup("移动作业", entries=[
-            {"type": "item", "label": "移动到科目", "control": selector, "full_width": True},
-            {"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-                {"label": "确定", "color": ACCENT, "callback": commit},
-            ]},
-        ])
+        entries = _load_dashboard_entries("popup/assignment/move.json", {
+            "selector": selector, "close": self.dashboard.close_popup_page,
+            "commit": commit, "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup("移动作业", entries=entries)
 
     def _open_assignment_editor(self, subject, index=None):
         editing = index is not None
@@ -553,12 +544,8 @@ class DashboardAssignmentPage(DashboardPage):
         format_row.setContentsMargins(0, 0, 0, 0)
         format_row.setSpacing(max(4, round(6 * self._scale)))
         format_buttons = []
-        for label, glyph, marker in (
-            ("粗体", "\uE8DD", "**"),
-            ("斜体", "\uE8DB", "*"),
-            ("删除线", "\uEDE0", "~~"),
-            ("下划线", "\uE8DC", "++"),
-        ):
+        for item in _load_dashboard_entries("popup/assignment/format_buttons.json"):
+            label, glyph, marker = item["label"], chr(int(item["glyph"], 16)), item["marker"]
             button = DashboardColorButton("", customizable_color=False)
             button.setAccessibleName(label)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -616,8 +603,6 @@ class DashboardAssignmentPage(DashboardPage):
         text_editor.textChanged.connect(update_format_buttons)
         update_format_buttons()
         format_row.addStretch(1)
-        form.addLayout(format_row)
-        form.addWidget(text_editor)
         dictionary_row = QHBoxLayout()
         dictionary_row.setContentsMargins(0, 0, 0, 0)
         dictionary_stack = QStackedWidget()
@@ -653,7 +638,6 @@ class DashboardAssignmentPage(DashboardPage):
         expand_button = DashboardColorButton("展开")
         expand_button.apply_scale(self._scale)
         dictionary_row.addWidget(expand_button, 0, Qt.AlignmentFlag.AlignTop)
-        form.addLayout(dictionary_row)
 
         dictionary_state = {"expanded": False, "collapsed_height": 0}
         dictionary_animation = QVariantAnimation(dictionary_stack)
@@ -743,8 +727,8 @@ class DashboardAssignmentPage(DashboardPage):
             if not fields:
                 insert(value)
                 return
-            preview_entry = {"type": "text", "text": ""}
-            entries = [{"type": "title", "label": "预览"}, preview_entry]
+            entries = _load_dashboard_entries("popup/assignment/dictionary_preview.json")
+            preview_entry = entries[1]
             controls = []
             for match, options in fields:
                 if options is None:
@@ -758,7 +742,9 @@ class DashboardAssignmentPage(DashboardPage):
                     control.apply_scale(self._scale)
                     for option_label, result in options:
                         control.addItem(option_label, result)
-                entries.append({"type": "item", "label": label, "control": control, "full_width": True})
+                entries.extend(_load_dashboard_entries("popup/assignment/dictionary_field.json", {
+                    "label": label, "control": control,
+                }))
                 controls.append(control)
             def rendered():
                 parts = []
@@ -781,10 +767,10 @@ class DashboardAssignmentPage(DashboardPage):
                 result = rendered()
                 self.dashboard.close_popup_page()
                 insert(result)
-            entries.append({"type": "actions", "footer": True, "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-                {"label": "插入", "color": ACCENT, "callback": confirm_insert},
-            ]})
+            entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
+                "close": self.dashboard.close_popup_page, "commit": confirm_insert,
+                "label": "插入", "accent": ACCENT,
+            }))
             self.dashboard.show_top_level_popup("填写词典内容", entries=entries)
             update_preview()
 
@@ -817,7 +803,9 @@ class DashboardAssignmentPage(DashboardPage):
                 prompt = SettingsLineEdit("")
                 prompt.apply_scale(self._scale)
                 prompt.setPlaceholderText("例如：选择页码类型" if is_choice else "例如：描述")
-                entries = [{"type": "item", "label": "提示", "control": prompt, "full_width": True}]
+                entries = _load_dashboard_entries("popup/assignment/dictionary_field.json", {
+                    "label": "提示", "control": prompt,
+                })
                 if is_choice:
                     options = []
                     option_ids = count()
@@ -828,7 +816,9 @@ class DashboardAssignmentPage(DashboardPage):
                         for title, key in (("显示名称", "name"), ("插入内容", "value")):
                             field = SettingsLineEdit(record[key] if record else "")
                             field.apply_scale(self._scale)
-                            option_entries.append({"type": "item", "label": title, "control": field, "full_width": True})
+                            option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_field.json", {
+                                "label": title, "control": field,
+                            }))
                             fields.append(field)
                         name, result = fields
                         result.setPlaceholderText("留空时不插入文字")
@@ -852,10 +842,10 @@ class DashboardAssignmentPage(DashboardPage):
                             list_entry["widget"].set_data(options)
                             self.dashboard.close_popup_page()
 
-                        option_entries.append({"type": "actions", "footer": True, "buttons": [
-                            {"label": "取消", "callback": self.dashboard.close_popup_page},
-                            {"label": "保存" if record else "添加", "color": ACCENT, "callback": save_option},
-                        ]})
+                        option_entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
+                            "close": self.dashboard.close_popup_page, "commit": save_option,
+                            "label": "保存" if record else "添加", "accent": ACCENT,
+                        }))
                         self.dashboard.show_top_level_popup(
                             "编辑选项" if record else "添加选项", entries=option_entries
                         )
@@ -867,21 +857,12 @@ class DashboardAssignmentPage(DashboardPage):
                     def reorder_options(records, _order):
                         options[:] = records
 
-                    list_entry = {"type": "list", "data": options, "schema": {
-                        "key": "id",
-                        "add_entry": True,
-                        "add_title": "添加选项",
-                        "add_icon": "\uE710",
-                        "add_callback": edit_option,
-                        "item": {"title": "name", "subtitle": "subtitle"},
-                        "empty_text": "暂无选项",
-                        "expandable": {"actions": [
-                            {"label": "编辑", "callback": edit_option},
-                            {"label": "删除", "callback": delete_option},
-                        ]},
-                        "reorder_callback": reorder_options,
-                    }}
-                    entries.extend([{"type": "title", "label": "选项"}, list_entry])
+                    choice_entries = _load_dashboard_entries("popup/assignment/dictionary_choices.json", {
+                        "options": options, "edit": edit_option, "delete": delete_option,
+                        "reorder": reorder_options,
+                    })
+                    list_entry = choice_entries[1]
+                    entries.extend(choice_entries)
                 def insert_format():
                     if is_choice and not options:
                         self.dashboard.show_message_popup("输入无效", "请至少添加一个选项")
@@ -898,10 +879,10 @@ class DashboardAssignmentPage(DashboardPage):
                     content_input.textCursor().insertText(template)
                     self.dashboard.close_popup_page()
                     content_input.setFocus()
-                entries.append({"type": "actions", "footer": True, "buttons": [
-                    {"label": "取消", "callback": self.dashboard.close_popup_page},
-                    {"label": "插入格式", "color": ACCENT, "callback": insert_format},
-                ]})
+                entries.extend(_load_dashboard_entries("popup/assignment/dictionary_actions.json", {
+                    "close": self.dashboard.close_popup_page, "commit": insert_format,
+                    "label": "插入格式", "accent": ACCENT,
+                }))
                 self.dashboard.show_top_level_popup(
                     "插入格式 - 选择" if is_choice else "插入格式 - 输入文本",
                     entries=entries,
@@ -955,22 +936,15 @@ class DashboardAssignmentPage(DashboardPage):
                 self.dashboard.close_popup_page()
                 refresh_dictionary_buttons()
 
+            entries = _load_dashboard_entries("popup/assignment/dictionary_entry.json", {
+                "name": name_input, "subject": subject_input, "content": content_input,
+                "choose": lambda: show_format_editor(True),
+                "input": lambda: show_format_editor(False),
+                "close": self.dashboard.close_popup_page, "save": save_dictionary_button,
+                "save_label": "保存" if button_index is not None else "添加", "accent": ACCENT,
+            })
             self.dashboard.show_top_level_popup(
-                "变更词典条目" if button_index is not None else "添加词典条目",
-                entries=[
-                    {"type": "item", "label": "显示名称", "control": name_input, "full_width": True},
-                    {"type": "item", "label": "所属科目", "control": subject_input, "full_width": True},
-                    {"type": "item", "label": "内容", "control": content_input, "full_width": True},
-                    {"type": "title", "label": "插入格式"},
-                    {"type": "actions", "buttons": [
-                        {"label": "选择", "callback": lambda: show_format_editor(True)},
-                        {"label": "输入文本", "callback": lambda: show_format_editor(False)},
-                    ]},
-                    {"type": "actions", "footer": True, "buttons": [
-                        {"label": "取消", "callback": self.dashboard.close_popup_page},
-                        {"label": "保存" if button_index is not None else "添加", "color": ACCENT, "callback": save_dictionary_button},
-                    ]},
-                ],
+                "变更词典条目" if button_index is not None else "添加词典条目", entries=entries,
             )
 
         def delete_dictionary_button(button_index):
@@ -1130,7 +1104,6 @@ class DashboardAssignmentPage(DashboardPage):
         advanced_options = DashboardColorButton("拓展选项")
         advanced_options.apply_scale(self._scale)
         properties.addWidget(advanced_options, 0, Qt.AlignmentFlag.AlignRight)
-        form.addLayout(properties)
 
         def open_advanced_options():
             marker_control = SettingsSwitch("隐藏项目标记", show_state_text=False)
@@ -1152,12 +1125,11 @@ class DashboardAssignmentPage(DashboardPage):
 
             marker_control.toggled.connect(marker_changed)
             number_control.toggled.connect(number_changed)
+            entries = _load_dashboard_entries("popup/assignment/advanced.json", {
+                "marker": marker_control, "number": number_control,
+            })
             self.dashboard.show_top_level_popup(
-                ("更改作业" if editing else "添加作业") + " - 拓展选项",
-                entries=[
-                    {"type": "checkbox", "control": marker_control},
-                    {"type": "checkbox", "control": number_control},
-                ],
+                ("更改作业" if editing else "添加作业") + " - 拓展选项", entries=entries,
             )
 
         state = {
@@ -1171,15 +1143,7 @@ class DashboardAssignmentPage(DashboardPage):
         schedule_type.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        schedule_type.addItem("无计划", "none")
-        schedule_type.addItem("始终", "always")
-        schedule_type.addItem("每周", "weekly")
-        schedule_type.addItem("时间区间", "date_time")
         current_schedule = original.get("schedule")
-        if current_schedule:
-            schedule_type.setCurrentIndex(
-                schedule_type.findData(current_schedule.get("type"))
-            )
         weekday_host = QWidget()
         weekday_layout = QHBoxLayout(weekday_host)
         weekday_layout.setContentsMargins(0, 0, 0, 0)
@@ -1209,36 +1173,34 @@ class DashboardAssignmentPage(DashboardPage):
         )
         for field in (range_start, range_end):
             field.apply_scale(self._scale)
-        weekday_entry = {
-            "type": "item", "control": weekday_host,
-            "full_width": True,
-        }
-        start_entry = {
-            "type": "item", "label": "起始时间", "control": range_start,
-            "full_width": True, "note": "必要格式：YYYY-MM-DD HH:MM",
-        }
-        end_entry = {
-            "type": "item", "label": "结束时间", "control": range_end,
-            "full_width": True,
-        }
-        build_page_content(form, [
-            {"type": "title", "label": "计划", "children": [
-                {"type": "item", "control": schedule_type,
-                 "full_width": True},
-                weekday_entry,
-                start_entry,
-                end_entry,
-            ]},
-        ], self.dashboard)
+        schedule_entries = _load_dashboard_entries("popup/assignment/schedule.json", {
+            "type": schedule_type, "weekdays": weekday_host,
+            "start": range_start, "end": range_end,
+        })
+        schedule_spec = next(item for entry in schedule_entries for item in entry.get("children", ())
+                             if item.get("id") == "schedule_type")
+        for value, label in schedule_spec["choices"]:
+            schedule_type.addItem(label, value)
+        if current_schedule:
+            schedule_type.setCurrentIndex(schedule_type.findData(current_schedule.get("type")))
+        blocks = _load_dashboard_entries("popup/assignment/editor.json", {
+            "format": format_row, "text": text_editor, "dictionary": dictionary_row,
+            "properties": properties, "schedule": schedule_entries,
+        })
+        for block in blocks:
+            if block["type"] == "layout":
+                form.addLayout(block["value"])
+            elif block["type"] == "widget":
+                form.addWidget(block["value"])
+            elif block["type"] == "entries":
+                components = DashboardComponents()
+                build_page_content(form, block["value"], self.dashboard, components=components)
+                self._bind_entry_conditions(block["value"], components)
+            else:
+                raise ValueError(f"未知作业编辑器区块: {block['type']}")
 
         def update_schedule_controls():
-            kind = schedule_type.currentData()
-            is_weekly = kind == "weekly"
-            is_date_time = kind == "date_time"
-            weekday_entry["row"].setVisible(is_weekly)
-            start_entry["row"].setVisible(is_date_time)
-            end_entry["row"].setVisible(is_date_time)
-            hide.setEnabled(kind == "none")
+            hide.setEnabled(schedule_type.currentData() == "none")
 
         schedule_type.currentIndexChanged.connect(update_schedule_controls)
         update_schedule_controls()
@@ -1310,12 +1272,10 @@ class DashboardAssignmentPage(DashboardPage):
                 self._refresh_assignment_views({subject})
                 self.dashboard.close_popup_page()
 
-        content.popup_footer = build_standard_popup_footer(content, [{
-            "type": "actions", "buttons": [
-                {"label": "取消", "callback": self.dashboard.close_popup_page},
-                {"label": "确定", "color": ACCENT, "callback": commit},
-            ],
-        }], self.dashboard)
+        footer_entries = _load_dashboard_entries("popup/assignment/editor_footer.json", {
+            "close": self.dashboard.close_popup_page, "commit": commit, "accent": ACCENT,
+        })
+        content.popup_footer = build_standard_popup_footer(content, footer_entries, self.dashboard)
         self.dashboard.show_top_level_popup(
             "更改作业" if editing else "添加作业",
             custom_content=content,
@@ -1325,7 +1285,7 @@ class DashboardAssignmentPage(DashboardPage):
         return [
             {
                 "title": category["display_name"],
-                "description": category["content"],
+                "description": category.get("content", ""),
                 "glyph": category["glyph"],
                 "target": ("assignment", index, None),
             }
