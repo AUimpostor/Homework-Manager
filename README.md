@@ -53,7 +53,7 @@
 ### 支持范围
 
 - 程序目标操作系统：Windows 10/11。
-- 从源码运行需要 Python 3.10 或更新版本（并且所选依赖版本支持该 Python 版本）、包含 Tcl/Tk 的 Python，以及 `requirements.txt` 中的依赖。
+- 从源码运行主程序需要 Python 3.10 或更新版本，以及 `requirements.txt` 中与该 Python 版本兼容的依赖。仅运行独立卸载脚本或构建完整发布包时需要 Tcl/Tk。
 - 使用发布包无需另外安装 Python。
 
 ### 技术栈
@@ -61,7 +61,7 @@
 | 模块 | 技术 |
 | --- | --- |
 | 应用逻辑 | Python |
-| 界面 | 从托盘新开仪表盘时，Tkinter（Tcl/Tk）先显示等待窗，随后由 PySide6（Qt）接管启动画面并显示主窗口。作业浮窗、预览和全屏桌面也使用 Qt |
+| 界面 | 仪表盘、等待窗、作业浮窗、预览和全屏桌面均使用 PySide6（Qt）。仅独立卸载器使用 Tkinter |
 | UAF PDF 导入与导出 | pypdf |
 | 系统托盘和图像 | pystray、Pillow |
 | Windows 通知 | winotify 与 Windows 通知 API |
@@ -69,10 +69,12 @@
 
 ### 运行和构建
 
-1. 安装 Python 3.10 或更新版本，并确保支持 Tcl/Tk。
+1. 安装 Python 3.10 或更新版本。
 2. 使用 `python -m pip install -r requirements.txt` 安装 `requirements.txt` 中列出的依赖项。
 3. 用 `python main.py` 启动应用。
-4. 运行 `python build.py`，以在 `./release/` 中创建可执行程序。
+4. 如需构建发布包，请确保 Python 支持 Tcl/Tk，然后运行 `python build.py`。构建脚本会在 `./release/` 中生成主程序和独立卸载器。
+
+新开仪表盘时，已运行的全屏桌面或作业浮窗进程会先显示等待画面。两者均未就绪时，由仪表盘自行显示。等待画面从中心缩放淡入，主窗口完成首次绘制后，等待画面渐隐。
 
 ### Fork 与重新发布
 
@@ -141,7 +143,7 @@ You can enable a component without granting permissions. To allow external progr
 ### Supported Scope
 
 - Target operating systems: Windows 10/11.
-- Running from source requires Python 3.10 or newer (and the selected dependency versions must support that Python version), a Python installation that includes Tcl/Tk, and the dependencies in `requirements.txt`.
+- Running the main application from source requires Python 3.10 or newer and compatible versions of the dependencies in `requirements.txt`. Tcl/Tk is only required to run the standalone uninstall script or build the full release.
 - The packaged release does not require a separate Python installation.
 
 ### Technology Stack
@@ -149,7 +151,7 @@ You can enable a component without granting permissions. To allow external progr
 | Module | Technology |
 | --- | --- |
 | Application logic | Python |
-| UI | When opening a new dashboard from the tray, Tkinter (Tcl/Tk) shows a waiting window first. PySide6 (Qt) then takes over the splash screen and displays the main window. The floating homework window, preview and full-screen desktop also use Qt. |
+| UI | The dashboard, splash screen, floating homework window, preview and full-screen desktop use PySide6 (Qt). Only the standalone uninstaller uses Tkinter. |
 | UAF PDF import and export | pypdf |
 | System tray and images | pystray, Pillow |
 | Windows notifications | winotify and the Windows notification API |
@@ -157,10 +159,12 @@ You can enable a component without granting permissions. To allow external progr
 
 ### Run and Build
 
-1. Install Python 3.10 or newer, and ensure Tcl/Tk support.
+1. Install Python 3.10 or newer.
 2. Install the dependencies listed in `requirements.txt` with `python -m pip install -r requirements.txt`.
 3. Start the application with `python main.py`.
-4. Run `python build.py` to create an executable in `./release/`.
+4. To build a release, ensure your Python installation includes Tcl/Tk, then run `python build.py`. The build creates the main application and standalone uninstaller in `./release/`.
+
+When you open a new dashboard, the running full-screen desktop or floating homework window process displays the splash screen. If neither is ready, the dashboard displays it directly. The splash screen scales up from the center as it fades in, then fades out once the main window has rendered its first frame.
 
 ### Forking and Publishing
 
