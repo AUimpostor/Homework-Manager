@@ -1095,7 +1095,7 @@ def main():
     shutdown_event = create_shutdown_event("display")
     assignment_event = None
     reload_event = None
-    listener = None
+    listener = splash = None
     closing = threading.Event()
     try:
         reload_event = create_config_reload_event()
@@ -1103,6 +1103,8 @@ def main():
         config, sections, assignment_data = load_document()
         app = QApplication(sys.argv)
         app.setApplicationName(APP_NAME)
+        from dashboard.splash import SplashHost
+        splash = SplashHost(app, "display")
 
         window = AssignmentDisplay(config, sections, assignment_data)
         del config, sections, assignment_data
@@ -1116,12 +1118,15 @@ def main():
 
         def listen():
             while not closing.is_set():
-                event = wait_for_display_event(shutdown_event, reload_event, assignment_event)
+                event = wait_for_display_event(shutdown_event, reload_event, assignment_event, splash.request)
                 if closing.is_set() or event is None:
                     return
                 if event == shutdown_event:
                     window.shutdown_requested.emit()
                     return
+                if event == splash.request:
+                    splash.requested.emit()
+                    continue
                 if event == reload_event:
                     window.reload_requested.emit()
                     continue
@@ -1141,6 +1146,8 @@ def main():
         if listener is not None and listener.is_alive():
             wake_display_listener(shutdown_event or reload_event or assignment_event)
             listener.join()
+        if splash is not None:
+            splash.stop()
         close_config_reload_event(reload_event)
         close_config_reload_event(assignment_event)
         close_shutdown_event(shutdown_event)

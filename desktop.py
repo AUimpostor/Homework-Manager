@@ -4217,6 +4217,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(TITLE)
     app.setApplicationDisplayName(TITLE)
+    from dashboard.splash import SplashHost
+    splash = SplashHost(app, "desktop")
     cache_root = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
     if cache_root:
         TILE_ASSET_CACHE.cache_dir = Path(cache_root) / "tile-icons-v1"
@@ -4240,11 +4242,13 @@ def main():
 
         def listen():
             while True:
-                changed = wait_for_display_event(event, reload_event, assignment_event)
+                changed = wait_for_display_event(event, reload_event, assignment_event, splash.request)
                 if changed == event:
                     window.shutdown.emit()
                     return
-                if changed == assignment_event:
+                if changed == splash.request:
+                    splash.requested.emit()
+                elif changed == assignment_event:
                     window.assignments_changed.emit()
                 else:
                     window.config_changed.emit()
@@ -4258,6 +4262,7 @@ def main():
         if listener:
             request_shutdown("desktop")
             listener.join()
+        splash.stop()
         close_config_reload_event(reload_event)
         close_config_reload_event(assignment_event)
         close_shutdown_event(event)

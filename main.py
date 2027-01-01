@@ -26,7 +26,6 @@ import time
 import json
 import uuid
 import shutil
-from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
@@ -68,6 +67,9 @@ from runtime import (
     request_shutdown,
     stop_main_control_wait,
     SHUTDOWN_EVENTS,
+    SPLASH_TIMEOUT,
+    set_splash_event,
+    splash_mapping,
     wait_for_main_action,
     wait_for_splash_event,
     show_windows_notification,
@@ -99,15 +101,8 @@ STORAGE_WRITE_INTERVAL_SECONDS = 15 * 60
 COMPONENT_PROCESSES = []
 WORKER_SESSION = uuid.uuid4().hex
 
-# 启动画面与仪表盘保持一致：底色、标题、图片落盘位置与缩放基准。
-SPLASH_BACKGROUND = "#315E7D"
-SPLASH_FOREGROUND = "#ffffff"
-SPLASH_TITLE = APP_NAME
-SPLASH_IMAGE_FILE = Path(tempfile.gettempdir()) / "homework-manager-splash.png"
-REFERENCE_WIDTH = 1920
-REFERENCE_HEIGHT = 1080
-MIN_UI_SCALE = 0.9
-MAX_UI_SCALE = 1.8
+_dashboard_launch_lock = threading.Lock()
+_dashboard_process = None
 
 
 def create_assignment_backup(assignment_file, backup_dir):
@@ -243,201 +238,59 @@ def launch_component(component, extra_args=()):
     return process
 
 
-class _MonitorInfo(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-    ]
-
-
-def _cursor_monitor():
-    """返回鼠标所在显示器的物理矩形、工作区矩形与 DPI 缩放。"""
-    if sys.platform != "win32":
-        return None
-    user32 = ctypes.windll.user32
-    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-    user32.MonitorFromPoint.restype = wintypes.HANDLE
-    point = wintypes.POINT()
-    if not user32.GetCursorPos(ctypes.byref(point)):
-        return None
-    monitor = user32.MonitorFromPoint(point, 2)  # MONITOR_DEFAULTTONEAREST
-    info = _MonitorInfo()
-    info.cbSize = ctypes.sizeof(_MonitorInfo)
-    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        return None
-
-    dpr = 1.0
+def _watch_dashboard_start(process, token, event, mapping):
     try:
-        dpi_x = ctypes.c_uint()
-        dpi_y = ctypes.c_uint()
-        if ctypes.windll.shcore.GetDpiForMonitor(
-            monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
-        ) == 0 and dpi_x.value > 0:
-            dpr = dpi_x.value / 96.0
-    except (AttributeError, OSError):
-        dpr = 1.0
-    return info.rcMonitor, info.rcWork, dpr
-
-
-def dashboard_splash_spec():
-    """按仪表盘窗口同一套规则算出启动画面的物理像素矩形。"""
-    monitor = _cursor_monitor()
-    if monitor is None:
-        return None
-    monitor_rect, work_rect, dpr = monitor
-    dip_width = (monitor_rect.right - monitor_rect.left) / dpr
-    dip_height = (monitor_rect.bottom - monitor_rect.top) / dpr
-    if dip_width <= 0 or dip_height <= 0:
-        return None
-    scale = min(dip_width / REFERENCE_WIDTH, dip_height / REFERENCE_HEIGHT)
-    scale = max(MIN_UI_SCALE, min(MAX_UI_SCALE, scale))
-
-    left = round(work_rect.left / dpr)
-    top = round(work_rect.top / dpr)
-    right = round(work_rect.right / dpr)
-    bottom = round(work_rect.bottom / dpr)
-
-    edge = round(24 * scale)
-    minimum_width = max(1, min(round(520 * scale), right - left - edge))
-    minimum_height = max(1, min(round(400 * scale), bottom - top - edge))
-    max_width = max(minimum_width, right - left - edge)
-    max_height = max(minimum_height, bottom - top - edge)
-    saved = load_storage(STORAGE_FILE).get("dashboard_geometry")
-    if (
-        isinstance(saved, dict)
-        and all(type(saved.get(key)) is int for key in ("x", "y", "width", "height"))
-    ):
-        width = min(max_width, max(minimum_width, saved["width"]))
-        height = min(max_height, max(minimum_height, saved["height"]))
-        x, y = saved["x"], saved["y"]
-    else:
-        width = min(
-            max_width,
-            max(minimum_width, min(round(680 * scale), round((right - left) * 0.66))),
-        )
-        height = min(
-            max_height,
-            max(minimum_height, min(round(480 * scale), round((bottom - top) * 0.62))),
-        )
-        x = left + ((right - left) - width) // 2
-        y = top + ((bottom - top) - height) // 2
-    x = min(max(left, x), max(left, right - width + 1))
-    y = min(max(top, y), max(top, bottom - height + 1))
-
-    return {
-        "x": round(x * dpr),
-        "y": round(y * dpr),
-        "width": round(width * dpr),
-        "height": round(height * dpr),
-        "scale": scale,
-        "dpr": dpr,
-    }
-
-
-def _splash_light_font():
-    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    for name in ("segoeuil.ttf", "segoeui.ttf"):
-        path = fonts / name
-        if path.is_file():
-            return path
-    return None
-
-
-def render_splash_bitmap(spec, path):
-    """把启动画面渲染成位图，Tk 与 Qt 两侧都显示这一张。"""
-    from PIL import Image, ImageDraw, ImageFont
-
-    width, height = spec["width"], spec["height"]
-    scale, dpr = spec["scale"], spec["dpr"]
-    image = Image.new("RGB", (width, height), SPLASH_BACKGROUND)
-    draw = ImageDraw.Draw(image)
-
-    icon_size = max(32, round(72 * scale * dpr))
-    title_size = max(12, round(20 * scale * dpr))
-    gap = round(20 * scale * dpr)
-    font_path = _splash_light_font()
-    font = (
-        ImageFont.truetype(str(font_path), title_size)
-        if font_path is not None
-        else ImageFont.load_default()
-    )
-    text_box = draw.textbbox((0, 0), SPLASH_TITLE, font=font)
-    text_width = text_box[2] - text_box[0]
-    text_height = text_box[3] - text_box[1]
-    top = max(0, round((height - (icon_size + gap + text_height)) / 2))
-
-    icon = Image.open(TRAY_ICON_FILE).convert("RGBA").resize(
-        (icon_size, icon_size), Image.LANCZOS
-    )
-    image.paste(icon, (round((width - icon_size) / 2), top), icon)
-    draw.text(
-        (
-            round((width - text_width) / 2) - text_box[0],
-            top + icon_size + gap - text_box[1],
-        ),
-        SPLASH_TITLE,
-        font=font,
-        fill=SPLASH_FOREGROUND,
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(path, "PNG")
-
-
-def _run_splash_window(spec, image_path, splash_event, process):
-    """在独立线程里显示 Tk 启动画面，等仪表盘首帧就绪后销毁。"""
-    import tkinter as tk
-
-    root = None
-    try:
-        root = tk.Tk()
-        root.withdraw()
-        root.overrideredirect(True)
-        root.attributes("-topmost", True)
-        # 启动画面只负责显示，避免显示或销毁时改变前台焦点
-        root.attributes("-disabled", True)
-        photo = tk.PhotoImage(file=str(image_path))
-        label = tk.Label(root, image=photo, borderwidth=0, highlightthickness=0)
-        label.image = photo
-        label.pack()
-        root.geometry(
-            "{}x{}+{}+{}".format(
-                spec["width"], spec["height"], spec["x"], spec["y"]
-            )
-        )
-        root.update_idletasks()
-        deadline = time.monotonic() + 8.0
-
-        def check_dashboard_ready():
-            if (
-                wait_for_splash_event(splash_event, 0)
-                or process.poll() is not None
-                or time.monotonic() >= deadline
-            ):
-                root.quit()
+        deadline = time.monotonic() + SPLASH_TIMEOUT
+        while process.poll() is None and time.monotonic() < deadline:
+            if wait_for_splash_event(event, 0.05):
                 return
-            root.after(16, check_dashboard_ready)
-
-        if not wait_for_splash_event(splash_event, 0) and process.poll() is None:
-            root.deiconify()
-            root.after(0, check_dashboard_ready)
-            root.mainloop()
-    except (tk.TclError, OSError, RuntimeError):
-        pass
+        set_splash_event(token)
     finally:
-        if root is not None:
+        mapping.close()
+        close_splash_event(event)
+
+
+def _launch_dashboard(page_args):
+    # 先唤醒常驻 Qt 进程，仪表盘并行启动，无需等候显示确认
+    token = uuid.uuid4().hex
+    event = create_splash_event(token, ready=True)
+    if not event:
+        return launch_component("dashboard", page_args)
+    mapping = None
+    try:
+        for host in ("desktop", "display"):
             try:
-                root.destroy()
-            except tk.TclError:
-                pass
-            # 释放轮询回调对 Tk 的引用，让解释器在创建它的线程中回收
-            root = None
-        close_splash_event(splash_event)
+                mapping = splash_mapping(host)
+                mapping[:32] = token.encode("ascii")
+            except OSError:
+                break
+            if set_splash_event(host):
+                process = launch_component("dashboard", ["--splash-token", token, *page_args])
+                threading.Thread(
+                    target=_watch_dashboard_start, args=(process, token, event, mapping),
+                    daemon=True, name="dashboard-start",
+                ).start()
+                mapping = None  # 监听线程接管资源
+                event = None
+                return process
+            mapping.close()
+            mapping = None
+        return launch_component("dashboard", page_args)
+    finally:
+        if event:
+            set_splash_event(token)
+            close_splash_event(event)
+        if mapping is not None:
+            mapping.close()
 
 
 def open_dashboard_window(page=None):
-    """先行显示托盘侧启动画面，再把同一张位图交给仪表盘接管。"""
+    with _dashboard_launch_lock:
+        _open_dashboard_window(page)
+
+
+def _open_dashboard_window(page):
+    global _dashboard_process
     if page in ("assignment", "hwm:data/backup") or (isinstance(page, str) and page.startswith("hwm:assignment/subject:")):
         from dashboard.components.packages import active_builtin_enabled as builtin_enabled
 
@@ -452,33 +305,8 @@ def open_dashboard_window(page=None):
             request_dashboard_page("route")
         return
     page_args = ["--open-page", page] if page else []
-    spec = dashboard_splash_spec()
-    if spec is None:
-        launch_component("dashboard", page_args)
-        return
-    try:
-        render_splash_bitmap(spec, SPLASH_IMAGE_FILE)
-    except (OSError, ValueError):
-        launch_component("dashboard", page_args)
-        return
-
-    splash_event = create_splash_event("dashboard")
-    if splash_event is None:
-        launch_component("dashboard", page_args)
-        return
-    try:
-        process = launch_component(
-            "dashboard",
-            ["--splash-image", str(SPLASH_IMAGE_FILE)] + page_args,
-        )
-    except OSError:
-        close_splash_event(splash_event)
-        raise
-    threading.Thread(
-        target=_run_splash_window,
-        args=(spec, SPLASH_IMAGE_FILE, splash_event, process),
-        daemon=True,
-    ).start()
+    if _dashboard_process is None or _dashboard_process.poll() is not None:
+        _dashboard_process = _launch_dashboard(page_args)
 
 
 def open_assignment_edit_page():
@@ -1159,7 +987,7 @@ def main():
             remove_app_registration()
             if DATA_DIR.exists():
                 shutil.rmtree(DATA_DIR)
-            for path in (RESOURCE_DIR / "push.log", RESOURCE_DIR / "crash.log", SPLASH_IMAGE_FILE):
+            for path in (RESOURCE_DIR / "push.log", RESOURCE_DIR / "crash.log"):
                 path.unlink(missing_ok=True)
         except (OSError, ValueError) as error:
             from dashboard.startup_prompt import run_error_prompt

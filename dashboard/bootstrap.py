@@ -18,28 +18,16 @@
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import (
-    QEasingCurve,
-    QPropertyAnimation,
-    QRect,
-    QRectF,
-    QSize,
-    QTimer,
-    Qt,
-    Signal,
-)
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QEventLoop, QMetaObject, QTimer, Qt
+from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtWidgets import QApplication
 
-from config import load_storage
-from dashboard.constants import MIN_DASHBOARD_WIDTH, WINDOW_TITLE
 from appInfo import resource_dir
-from dashboard.resources import CONFIG_FILE
-from dashboard.scaling import _target_screen, compute_ui_scale
+from dashboard.components.packages import builtin_packages
+from dashboard.constants import WINDOW_TITLE
+from dashboard.splash import StartupSplash, dashboard_geometry, hosted_geometry
 from dashboard.startup_prompt import run_startup_prompt
 from dashboard.theme import ACCENT, DARK_MODE
-from dashboard.widgets.painting import _paint_pixel_border
 from dashboard.window import Dashboard
 from runtime import (
     acquire_single_instance,
@@ -55,188 +43,21 @@ from runtime import (
 )
 
 
-class StartupSplash(QWidget):
-    FADE_DURATION = 150
-    BACKGROUND = ACCENT
-    FOREGROUND = "#ffffff"
-    # 淡出并隐藏后发出，通知主窗口接管前台
-    faded = Signal()
+def _preload_builtin_packages():
+    """自绘等待窗时并行读取内置定义，Qt 控件仍在主线程创建"""
+    from concurrent.futures import ThreadPoolExecutor
 
-    def __init__(self, geometry, asset_dir, background=None):
-        super().__init__(None)
-        # SplashScreen 只是无边框弹出窗口，并非置顶窗口：主窗口 show() 激活后会
-        # 压到它上面，直到淡出前重新 raise 才回去，观感就是主界面闪一下再被盖住
-        # 这里显式置顶，保证接管与淡出期间启动画面始终在主窗口之上
-        self.setWindowFlags(
-            Qt.WindowType.SplashScreen
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-            | Qt.WindowType.WindowStaysOnTopHint
+    loop = QEventLoop()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        loading = executor.submit(builtin_packages)
+        loading.add_done_callback(
+            lambda _: QMetaObject.invokeMethod(loop, "quit", Qt.ConnectionType.QueuedConnection)
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._scale = geometry["scale"]
-        self._dpr = geometry["dpr"]
-        self.setGeometry(
-            geometry["x"], geometry["y"], geometry["width"], geometry["height"]
-        )
-        # 托盘侧已经把启动画面画成位图时直接复用，接管过程不会出现像素差异
-        self._background = background
-        if background is not None and not background.isNull():
-            self._icon = QPixmap()
-        else:
-            self._icon = self._load_icon(asset_dir)
-
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setStartValue(1.0)
-        self._fade.setEndValue(0.0)
-        self._fade.setDuration(self.FADE_DURATION)
-        self._fade.setEasingCurve(QEasingCurve.Type.Linear)
-        self._fade.finished.connect(self._finish_fade)
-
-    def _load_icon(self, asset_dir):
-        size = max(32, round(72 * self._scale))
-        pixel = max(1, round(size * self._dpr))
-        svg_path = asset_dir / "icon.svg"
-        renderer = QSvgRenderer(str(svg_path))
-        if renderer.isValid():
-            pixmap = QPixmap(pixel, pixel)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            renderer.render(painter, QRectF(0, 0, pixel, pixel))
-            painter.end()
-        else:
-            icon_path = asset_dir / "icon.ico"
-            if not icon_path.is_file():
-                return QPixmap()
-            pixmap = QIcon(str(icon_path)).pixmap(QSize(pixel, pixel))
-        pixmap.setDevicePixelRatio(self._dpr)
-        return pixmap
-
-    def finish(self):
-        """淡出启动画面，淡出结束后销毁自身"""
-        # 主窗口显示后会盖在同尺寸的启动画面上，淡出前必须重新提到最上层，
-        # 否则渐变发生在被遮挡的窗口上，观感等同于瞬间消失
-        if self.isVisible():
-            self.raise_()
-        self._fade.start()
-
-    def _finish_fade(self):
-        self.hide()
-        self.faded.emit()
-        self.deleteLater()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        if self._background is not None and not self._background.isNull():
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            painter.drawPixmap(
-                QRectF(self.rect()),
-                self._background,
-                QRectF(self._background.rect()),
-            )
-            painter.end()
-            return
-        painter.fillRect(self.rect(), QColor(self.BACKGROUND))
-        _paint_pixel_border(
-            self, painter, QColor(ACCENT), 1, force_single_pixel=True
-        )
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-
-        scale = self._scale
-        icon_size = max(32, round(72 * scale))
-        title_size = max(12, round(20 * scale))
-        icon_gap = max(10, round(20 * scale))
-
-        title_font = QFont()
-        title_font.setFamilies(["Segoe UI Light", "Microsoft YaHei UI Light"])
-        title_font.setWeight(QFont.Weight.Light)
-        title_font.setPixelSize(title_size)
-        title_height = QFontMetrics(title_font).height()
-
-        total = icon_size + icon_gap + title_height
-        top = max(0.0, (self.height() - total) / 2)
-        center_x = self.width() / 2
-
-        if not self._icon.isNull():
-            painter.drawPixmap(
-                QRectF(center_x - icon_size / 2, top, icon_size, icon_size),
-                self._icon,
-                QRectF(self._icon.rect()),
-            )
-
-        title_top = top + icon_size + icon_gap
-        painter.setFont(title_font)
-        painter.setPen(QColor(self.FOREGROUND))
-        painter.drawText(
-            QRectF(0, title_top, self.width(), title_height),
-            Qt.AlignmentFlag.AlignCenter,
-            "Homework Manager",
-        )
-        painter.end()
+        loop.exec()
+        loading.result()
 
 
-def _dashboard_geometry(screen=None):
-    """计算仪表盘窗口的最终位置与尺寸，供主窗口和启动画面共用"""
-    screen = _target_screen() if screen is None else screen
-    if screen is None:
-        return None
-    bounds = screen.availableGeometry()
-    scale = compute_ui_scale(screen)
-
-    edge = round(24 * scale)
-    minimum_width = max(1, min(round(MIN_DASHBOARD_WIDTH * scale), bounds.width() - edge))
-    minimum_height = max(1, min(round(400 * scale), bounds.height() - edge))
-    max_width = max(minimum_width, bounds.width() - edge)
-    max_height = max(minimum_height, bounds.height() - edge)
-    saved_geometry = load_storage(CONFIG_FILE.parent / "storage.json").get(
-        "dashboard_geometry"
-    )
-    if (
-        isinstance(saved_geometry, dict)
-        and all(
-            type(saved_geometry.get(key)) is int
-            for key in ("x", "y", "width", "height")
-        )
-    ):
-        width = min(max_width, max(minimum_width, saved_geometry["width"]))
-        height = min(max_height, max(minimum_height, saved_geometry["height"]))
-        x, y = saved_geometry["x"], saved_geometry["y"]
-    else:
-        width = min(
-            max_width,
-            max(minimum_width, min(round(900 * scale), round(bounds.width() * 0.8))),
-        )
-        height = min(
-            max_height,
-            max(minimum_height, min(round(680 * scale), round(bounds.height() * 0.8))),
-        )
-        x = y = None
-
-    if x is None:
-        frame = QRect(0, 0, width, height)
-        frame.moveCenter(bounds.center())
-        x, y = frame.x(), frame.y()
-    x = min(max(bounds.left(), x), max(bounds.left(), bounds.right() - width + 1))
-    y = min(max(bounds.top(), y), max(bounds.top(), bounds.bottom() - height + 1))
-
-    return {
-        "scale": scale,
-        "dpr": screen.devicePixelRatio(),
-        "minimum_width": minimum_width,
-        "minimum_height": minimum_height,
-        "width": width,
-        "height": height,
-        "x": x,
-        "y": y,
-    }
-
-
-def _size_and_center_window(window):
-    geometry = _dashboard_geometry()
+def _size_and_center_window(window, geometry):
     if geometry is None:
         return None
     if abs(geometry["scale"] - window._scale) >= 0.01:
@@ -258,18 +79,14 @@ def _focus_dashboard_window(window):
         window.activateWindow()
 
 
-def _splash_image_from_args():
-    """读取托盘传入的启动画面位图，直接使用时与托盘窗口像素一致"""
-    if "--splash-image" not in sys.argv:
-        return None
-    index = sys.argv.index("--splash-image") + 1
-    if index >= len(sys.argv):
-        return None
-    path = Path(sys.argv[index])
-    if not path.is_file():
-        return None
-    pixmap = QPixmap(str(path))
-    return None if pixmap.isNull() else pixmap
+def _splash_token_from_args():
+    if "--splash-token" in sys.argv:
+        index = sys.argv.index("--splash-token") + 1
+        if index < len(sys.argv):
+            token = sys.argv[index]
+            if len(token) == 32 and all(c in "0123456789abcdef" for c in token):
+                return token
+    return None
 
 
 def _open_page_from_args():
@@ -329,64 +146,97 @@ def main():
         if icon_path.is_file():
             app.setWindowIcon(QIcon(str(icon_path)))
         return run_startup_prompt(startup_prompt)
-    splash_background = _splash_image_from_args()
-
-    # 主窗口构建期间先显示启动画面，避免这段时间屏幕没有任何反馈
+    token = _splash_token_from_args()
+    geometry = hosted_geometry(token)
     splash = None
-    geometry = _dashboard_geometry()
-    if geometry is not None:
-        splash = StartupSplash(geometry, asset_dir, splash_background)
-        splash.show()
+    if geometry is None:
+        if token:
+            set_splash_event(token)
+            token = None
+        geometry = dashboard_geometry()
+        if geometry is not None:
+            splash = StartupSplash(geometry)
+            splash.present()
+
+    def build_and_show():
+        """构造仪表盘窗口并完成显示交接，返回非 None 时表示进程应结束"""
+        try:
+            if splash is not None:
+                _preload_builtin_packages()
+            window = Dashboard(initial_page=_open_page_from_args())
+        except (OSError, TypeError, ValueError) as error:
+            if token:
+                set_splash_event(token)
+            if splash is not None:
+                splash.close()
+            message = "加载仪表盘失败：{}".format(error)
+            print(message, file=sys.stderr)
+            show_windows_notification(message, "加载仪表盘失败")
+            close_shutdown_event(shutdown_event)
+            close_shutdown_event(page_event)
+            close_shutdown_event(route_event)
+            return 1
+        if icon_path.is_file():
+            window.setWindowIcon(QIcon(str(icon_path)))
+            app.setWindowIcon(QIcon(str(icon_path)))
+
+        _size_and_center_window(window, geometry)
+        if shutdown_requested(shutdown_event):
+            # 窗口尚未进入事件循环，直接释放退出事件并结束进程
+            if token:
+                set_splash_event(token)
+            if splash is not None:
+                splash.close()
+            close_shutdown_event(shutdown_event)
+            close_shutdown_event(page_event)
+            close_shutdown_event(route_event)
+            return 0
+
+        def run_startup_checks():
+            window.show_component_startup_error()
+            QTimer.singleShot(0, window, window.check_credentials)
+
+        def complete_local_handoff():
+            _focus_dashboard_window(window)
+            run_startup_checks()
+
+        if splash is not None:
+            # 同进程交接时由窗口系统维持前后关系，避免激活主窗口遮住等待窗
+            window.winId()
+            splash.windowHandle().setTransientParent(window.windowHandle())
+            splash.faded.connect(complete_local_handoff, Qt.ConnectionType.QueuedConnection)
+        window.show()
+        if splash is not None:
+            splash.raise_()
         app.processEvents()
-
-    try:
-        window = Dashboard(initial_page=_open_page_from_args())
-    except (OSError, TypeError, ValueError) as error:
+        _focus_dashboard_window(window)
+        window.set_shutdown_event(shutdown_event)
+        window.set_page_event(page_event)
+        window.set_route_event(route_event)
+        QTimer.singleShot(0, window.start_shutdown_watcher)
+        QTimer.singleShot(0, window.start_page_watcher)
         if splash is not None:
-            splash.close()
-        message = "加载仪表盘失败：{}".format(error)
-        print(message, file=sys.stderr)
-        show_windows_notification(message, "加载仪表盘失败")
-        close_shutdown_event(shutdown_event)
-        close_shutdown_event(page_event)
-        close_shutdown_event(route_event)
-        return 1
-    if icon_path.is_file():
-        window.setWindowIcon(QIcon(str(icon_path)))
-        app.setWindowIcon(QIcon(str(icon_path)))
+            # 等主事件循环接管再启动渐隐，避免冷启动检查占用动画的 GUI 线程
+            QTimer.singleShot(0, splash, splash.finish)
+        else:
+            if token:
+                set_splash_event(token)
+            delay = StartupSplash.FADE_DURATION if token else 0
+            QTimer.singleShot(delay, window, lambda: _focus_dashboard_window(window))
+            run_startup_checks()
+        return None
 
-    _size_and_center_window(window)
-    if shutdown_requested(shutdown_event):
-        # 窗口尚未进入事件循环，直接释放退出事件并结束进程
-        if splash is not None:
-            splash.close()
-        close_shutdown_event(shutdown_event)
-        close_shutdown_event(page_event)
-        close_shutdown_event(route_event)
-        return 0
-    window.show()
     if splash is not None:
-        # 主窗口的首次布局与重绘发生在 processEvents 内，先确认启动画面仍在上层，
-        # 避免重绘期间露出主界面
-        splash.raise_()
-        # 先让 Qt 处理启动画面的隐藏，再检查主窗口是否接管了前台
-        splash.faded.connect(
-            lambda: _focus_dashboard_window(window), Qt.ConnectionType.QueuedConnection
-        )
-    app.processEvents()
-    _focus_dashboard_window(window)
-    if splash is not None:
-        # 主窗口首轮布局和重绘完成后，Qt 启动画面已经可以稳定接管，
-        # 此时再通知托盘撤下等待窗，避免主体构建期间出现短暂空档
-        set_splash_event("dashboard")
-        splash.finish()
-    else:
-        QTimer.singleShot(0, window, lambda: _focus_dashboard_window(window))
-    window.show_component_startup_error()
-    QTimer.singleShot(0, window, window.check_credentials)
-    window.set_shutdown_event(shutdown_event)
-    window.set_page_event(page_event)
-    window.set_route_event(route_event)
-    QTimer.singleShot(0, window.start_shutdown_watcher)
-    QTimer.singleShot(0, window.start_page_watcher)
+        # 冷启动时先让等待画面在事件循环里播完入场动画再构造主窗口，
+        # 避免同步构造阻塞 GUI 线程导致动画直接跳到终点
+        def start_dashboard():
+            code = build_and_show()
+            if code is not None:
+                app.exit(code)
+
+        splash.entered.connect(start_dashboard, Qt.ConnectionType.QueuedConnection)
+        return app.exec()
+    code = build_and_show()
+    if code is not None:
+        return code
     return app.exec()
