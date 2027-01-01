@@ -208,11 +208,11 @@ def _dashboard_geometry(screen=None):
     else:
         width = min(
             max_width,
-            max(minimum_width, min(round(680 * scale), round(bounds.width() * 0.66))),
+            max(minimum_width, min(round(900 * scale), round(bounds.width() * 0.8))),
         )
         height = min(
             max_height,
-            max(minimum_height, min(round(480 * scale), round(bounds.height() * 0.62))),
+            max(minimum_height, min(round(680 * scale), round(bounds.height() * 0.8))),
         )
         x = y = None
 

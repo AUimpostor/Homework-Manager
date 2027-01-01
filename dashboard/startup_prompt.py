@@ -222,7 +222,7 @@ class StartupPrompt:
         })
         title = f"欢迎使用 {APP_NAME}"
         width = round(720 * self.window._scale)
-        height = round(760 * self.window._scale)
+        height = round(540 * self.window._scale)
         layer = self.window._popup_layer
         if layer is not None and layer.isVisible():
             layer.replace_current_page(
@@ -274,7 +274,7 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "设置程序", entries, width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _show_guide_display(self):
@@ -300,7 +300,7 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "设置作业浮窗", entries, width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _select_guide_range(self):
@@ -330,7 +330,7 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "准备开始", entries, width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _show_guide_school(self):
@@ -349,7 +349,7 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "填写学校和班级", entries, width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _show_guide_vault(self):
@@ -366,7 +366,7 @@ class StartupPrompt:
         ]
         self.window._popup_layer.push_page(
             "设置密码", entries, width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _complete_guide(self):
@@ -422,7 +422,7 @@ class StartupPrompt:
             "设置凭据库密码", entries,
             description=VAULT_SETUP_DESCRIPTION,
             width=round(720 * self.window._scale),
-            height=round(760 * self.window._scale),
+            height=round(540 * self.window._scale),
         )
 
     def _finish(self, result):

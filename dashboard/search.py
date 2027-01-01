@@ -54,7 +54,7 @@ def matches_query(query, *texts):
 
 class SearchLineEdit(MarkdownLineEdit):
     BORDER_WIDTH = 2
-    MAX_WIDTH = 520
+    MAX_WIDTH = 360
 
     def configure_responsive(self, scale=1.0):
         self.setMinimumWidth(0)

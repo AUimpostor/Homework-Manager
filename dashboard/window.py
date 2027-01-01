@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from appInfo import APP_NAME
 from config import data_directory, load_config, save_config, update_storage
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.components.packages import builtin_packages, active_builtin_enabled
@@ -407,7 +408,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         page.setSpacing(0)
         self._page = page
 
-        heading = MarkdownLabel(WINDOW_TITLE)
+        heading = MarkdownLabel(f"{APP_NAME} 仪表盘")
         heading.setObjectName("pageTitle")
         heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_font = QFont()
