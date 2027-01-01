@@ -37,6 +37,25 @@ from PySide6.QtWidgets import QApplication, QGraphicsEffect, QWidget
 from dashboard.theme import ACCENT, theme_color
 
 
+def restart_animation(animation, current, target, *, duration=None, full_duration=None):
+    """从当前值重新播放，指定全程时长时按剩余进度折算"""
+    animation.stop()
+    if full_duration is not None:
+        remaining = abs(target - current)
+        if not remaining:
+            return
+        duration = max(1, round(full_duration * remaining))
+    if duration is not None:
+        animation.setDuration(duration)
+    animation.setStartValue(current)
+    animation.setEndValue(target)
+    animation.start()
+
+
+def animate_press_color(animation, progress, pressed):
+    restart_animation(animation, progress, 1.0 if pressed else 0.0, duration=20 if pressed else 80)
+
+
 class PressScaleEffect(QGraphicsEffect):
     painted = Signal()
 
@@ -432,6 +451,9 @@ class ResizeSnapshot(QWidget):
         self.animation.setEndValue(1.0)
         self.animation.setEasingCurve(QEasingCurve.Type.Linear)
         self.animation.valueChanged.connect(lambda _: self.update())
+
+    def stop(self):
+        self.animation.stop()
 
     @staticmethod
     def _shell_rect(window):

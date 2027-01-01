@@ -93,6 +93,7 @@ from dashboard.window_effects import (
     CloseSnapshot,
     InputGuard,
     PageRevealOverlay,
+    restart_animation,
 )
 from dashboard.components.runtime import ComponentRuntimeManager
 from runtime import (
@@ -328,6 +329,11 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         page_shell_layout.setContentsMargins(0, 0, 0, 0)
         page_shell_layout.setSpacing(0)
         self._shared_sidebar = build_shared_dashboard_sidebar(self)
+        self._acrylic_fallback_animation = QPropertyAnimation(
+            self._shared_sidebar, b"dragFallbackProgress", self
+        )
+        self._acrylic_fallback_animation.setDuration(180)
+        self._acrylic_fallback_animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
         page_shell_layout.addWidget(self._shared_sidebar)
         self._page_stack = QStackedWidget()
         self._page_stack.setObjectName("dashboardContentStack")
@@ -763,7 +769,7 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
             return
         self._acrylic_drag_timer.stop()
         if not self._acrylic_drag_fallback:
-            self._stop_acrylic_fallback_animation()
+            self._acrylic_fallback_animation.stop()
             self._acrylic_drag_fallback = True
             self._shared_sidebar.dragFallbackProgress = 1.0
             # 先铺好纯色底，避免系统移除模糊时透出桌面
@@ -782,28 +788,9 @@ class Dashboard(DashboardComponentHost, DashboardNavigation, PopupHost, QMainWin
         )
         self._apply_native_acrylic(should_enable)
         if should_enable and self._native_backdrop_enabled:
-            self._animate_acrylic_fallback(0.0)
-
-    def _stop_acrylic_fallback_animation(self):
-        animation = getattr(self, "_acrylic_fallback_animation", None)
-        if animation is not None:
-            animation.stop()
-            self._acrylic_fallback_animation = None
-
-    def _animate_acrylic_fallback(self, target):
-        self._stop_acrylic_fallback_animation()
-        animation = QPropertyAnimation(
-            self._shared_sidebar, b"dragFallbackProgress", self
-        )
-        animation.setDuration(180)
-        animation.setStartValue(self._shared_sidebar.dragFallbackProgress)
-        animation.setEndValue(float(target))
-        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        animation.finished.connect(
-            lambda: setattr(self, "_acrylic_fallback_animation", None)
-        )
-        self._acrylic_fallback_animation = animation
-        animation.start()
+            restart_animation(
+                self._acrylic_fallback_animation, self._shared_sidebar.dragFallbackProgress, 0.0
+            )
 
     def nativeEvent(self, event_type, message):
         if sys.platform == "win32" and hasattr(self, "_title_bar"):

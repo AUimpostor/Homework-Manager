@@ -48,6 +48,7 @@ from dashboard.search import SearchLineEdit
 from dashboard.theme import ACCENT, DARK_MODE
 from dashboard.widgets.scrolling import parent_scroll_area
 from dashboard.widgets.painting import make_icon
+from dashboard.window_effects import restart_animation
 from dashboard.window_effects import PressScaleController
 from inline_markdown import draw_inline_text, inline_html
 
@@ -141,10 +142,7 @@ class SidebarButton(QToolButton):
             self._selection_animation.stop()
             self._apply_selection_progress(target)
             return
-        self._selection_animation.stop()
-        self._selection_animation.setStartValue(self._selection_progress)
-        self._selection_animation.setEndValue(target)
-        self._selection_animation.start()
+        restart_animation(self._selection_animation, self._selection_progress, target)
 
     def _apply_selection_progress(self, value):
         self._selection_progress = float(value)

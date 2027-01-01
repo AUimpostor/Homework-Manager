@@ -29,6 +29,7 @@ from dashboard.widgets.inputs import (
     SettingsBrowseEdit, SettingsComboBox, SettingsLineEdit, SensitiveLineEdit, SettingsSwitch,
 )
 from dashboard.widgets.painting import _interpolate_color
+from dashboard.window_effects import animate_press_color
 
 
 class SettingsLink(QLabel):
@@ -54,11 +55,7 @@ class SettingsLink(QLabel):
         self._update_color()
 
     def _set_pressed_feedback(self, pressed):
-        self._press_animation.stop()
-        self._press_animation.setDuration(20 if pressed else 80)
-        self._press_animation.setStartValue(self._press_progress)
-        self._press_animation.setEndValue(1.0 if pressed else 0.0)
-        self._press_animation.start()
+        animate_press_color(self._press_animation, self._press_progress, pressed)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():

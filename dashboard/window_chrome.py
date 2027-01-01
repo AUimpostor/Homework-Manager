@@ -32,7 +32,7 @@ from dashboard.constants import (
 )
 from dashboard.theme import DARK_MODE, theme_color
 from dashboard.widgets.painting import _paint_pixel_border, paint_radial_reveal, pixel_fill_rect
-from dashboard.window_effects import CloseSnapshot, ResizeSnapshot, minimize_slide
+from dashboard.window_effects import CloseSnapshot, ResizeSnapshot, minimize_slide, restart_animation
 
 
 class CaptionButton(QPushButton):
@@ -85,22 +85,11 @@ class CaptionButton(QPushButton):
             self._sync_state(self.HOVER_DURATION)
         super().leaveEvent(event)
 
-    @staticmethod
-    def _run_animation(animation, current, target, duration):
-        animation.stop()
-        remaining = abs(target - current)
-        if remaining <= 0.0:
-            return
-        animation.setDuration(max(1, round(duration * remaining)))
-        animation.setStartValue(current)
-        animation.setEndValue(target)
-        animation.start()
-
     def _sync_state(self, duration):
         active = self._hovered or self.isDown()
-        self._run_animation(
+        restart_animation(
             self._reveal_animation, self._reveal_progress,
-            1.0 if active else 0.0, duration,
+            1.0 if active else 0.0, full_duration=duration,
         )
 
     def paintEvent(self, event):
@@ -165,10 +154,6 @@ class TitleBar(QWidget):
         self._maximize = CaptionButton("\uE922", "captionButton")
         self._close = CaptionButton("\uE8BB", "captionClose")
         self._switching = False
-        self._opacity_animation = QPropertyAnimation(self._window, b"windowOpacity", self)
-        self._opacity_animation.setDuration(120)
-        self._opacity_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._opacity_animation.finished.connect(self._finish_transition)
         self._snapshot = None
         self._minimize.clicked.connect(self._minimize_window)
         self._maximize.clicked.connect(self._toggle_maximize)
@@ -190,7 +175,6 @@ class TitleBar(QWidget):
         window = self._window
         if self._snapshot is not None or window._closing:
             return
-        self._opacity_animation.stop()
         window.setWindowOpacity(1.0)
         window._begin_acrylic_fallback()
         snapshot = ResizeSnapshot(window)
@@ -225,20 +209,19 @@ class TitleBar(QWidget):
         self._window.setWindowOpacity(1.0)
         QTimer.singleShot(16, self._snapshot, self.cancel_state_animation)
 
-    def cancel_state_animation(self):
-        if self._switching:
-            return
-        self._opacity_animation.stop()
+    def _discard_snapshot(self):
         snapshot = self._snapshot
         self._snapshot = None
         if snapshot is not None:
-            if isinstance(snapshot, ResizeSnapshot):
-                snapshot.animation.stop()
-            else:
-                # 停止动画，避免已取消的快照稍后触发 finished 回调
-                snapshot.stop()
+            # 停止动画，避免已取消的快照稍后触发 finished 回调
+            snapshot.stop()
             snapshot.hide()
             snapshot.deleteLater()
+
+    def cancel_state_animation(self):
+        if self._switching:
+            return
+        self._discard_snapshot()
         if not self._window.isMinimized():
             self._window.setWindowOpacity(1.0)
         self._finish_transition()
@@ -251,7 +234,6 @@ class TitleBar(QWidget):
         window = self._window
         if self._snapshot is not None or window._closing:
             return
-        self._opacity_animation.stop()
         window._begin_acrylic_fallback()
         snapshot = CloseSnapshot(
             window.grab(), window.geometry(),
@@ -270,16 +252,7 @@ class TitleBar(QWidget):
         window = self._window
         if window._closing:
             return
-        previous = self._snapshot
-        if previous is not None:
-            # 丢弃残留快照，防止旧动画的回调改动本次恢复状态
-            self._snapshot = None
-            if isinstance(previous, ResizeSnapshot):
-                previous.animation.stop()
-            else:
-                previous.stop()
-            previous.hide()
-            previous.deleteLater()
+        self._discard_snapshot()
         window._begin_acrylic_fallback()
         snapshot = CloseSnapshot(
             window.grab(), window.geometry(),

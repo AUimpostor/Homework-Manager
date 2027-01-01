@@ -50,6 +50,7 @@ from dashboard.page_layout import (
     standard_dashboard_footer_style,
 )
 from dashboard.widgets.inputs import LongTextEdit
+from dashboard.window_effects import restart_animation
 from dashboard.widgets.painting import paint_radial_reveal, pixel_fill_rect
 from dashboard.widgets.scrolling import (
     enable_auto_hide_scrollbars,
@@ -160,19 +161,14 @@ class PopupBackButton(QPushButton):
 
     def _sync_accent(self, duration):
         target = 1.0 if self._hovered or self._closing else 0.0
-        self._accent_animation.stop()
         if target > 0.0 and self._accent_progress <= 0.0:
             self._accent_origin = self._click_origin
             self._click_origin = None
         elif target <= 0.0 and self._accent_progress <= 0.0:
             self._accent_origin = None
-        remaining = abs(target - self._accent_progress)
-        if remaining <= 0.0:
-            return
-        self._accent_animation.setDuration(max(1, round(duration * remaining)))
-        self._accent_animation.setStartValue(self._accent_progress)
-        self._accent_animation.setEndValue(target)
-        self._accent_animation.start()
+        restart_animation(
+            self._accent_animation, self._accent_progress, target, full_duration=duration
+        )
 
     def _draw_arrow(self, painter, color, opacity):
         if opacity <= 0.0:

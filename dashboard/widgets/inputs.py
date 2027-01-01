@@ -62,7 +62,7 @@ from dashboard.action_menu import PopupExpansion
 from dashboard.constants import ACCENT
 from dashboard.theme import theme_color, theme_stylesheet
 from dashboard.search import SearchLineEdit
-from dashboard.window_effects import InputGuard, PressScaleController
+from dashboard.window_effects import InputGuard, PressScaleController, animate_press_color, restart_animation
 from dashboard.widgets.painting import _interpolate_color, _paint_pixel_border, make_icon
 
 
@@ -345,10 +345,7 @@ class _HoverAnimation:
     def _animate_hover(self, hovered):
         if hovered and not self._hover_when_disabled and not self.isEnabled():
             return
-        self._hover_animation.stop()
-        self._hover_animation.setStartValue(self._hover_progress)
-        self._hover_animation.setEndValue(1.0 if hovered else 0.0)
-        self._hover_animation.start()
+        restart_animation(self._hover_animation, self._hover_progress, 1.0 if hovered else 0.0)
 
 
 class _HoverEvents(_HoverAnimation):
@@ -966,7 +963,6 @@ class DashboardColorButton(_HoverEvents, QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_scale(1.0)
         self._press_animation = QPropertyAnimation(self, b"pressProgress", self)
-        self._press_animation.setDuration(20)
         self._press_scale = PressScaleController(
             self, pressed_scale=0.95, pressed_callback=self._set_pressed_feedback, hold_ms=65
         )
@@ -1004,11 +1000,7 @@ class DashboardColorButton(_HoverEvents, QPushButton):
             self._press_scale.ensure_press_visible(self._press_animation)
 
     def _set_pressed_feedback(self, pressed):
-        self._press_animation.stop()
-        self._press_animation.setDuration(20 if pressed else 80)
-        self._press_animation.setStartValue(self._press_progress)
-        self._press_animation.setEndValue(1.0 if pressed else 0.0)
-        self._press_animation.start()
+        animate_press_color(self._press_animation, self._press_progress, pressed)
 
     def contextMenuEvent(self, event):
         event.ignore()

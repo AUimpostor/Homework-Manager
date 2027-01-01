@@ -995,10 +995,8 @@ class Tile(QWidget):
         self.icon_size = None
         self.subject = None
         self.subject_header = None
-        self.wipe_from = self.wipe_to = None
-        self.wipe_progress = 1.
-        self.fade_from = self.fade_to = None
-        self.fade_progress = 1.
+        self._wipe_colors = self._fade_opacities = None
+        self._style_progress = 1.
         self.assets_ready.connect(self._set_assets)
         self.slot = self.path = None
         self.hover = self.press = 0.
@@ -1245,8 +1243,7 @@ class Tile(QWidget):
         cache = getattr(self.desktop, "_scroll_tiles", None)
         if (cache is not None and not self.glyph and not active and not self.press
                 and not self.hover
-                and self.wipe_from is None and self.wipe_to is None
-                and self.fade_from is None and self.fade_to is None):
+                and self._wipe_colors is None and self._fade_opacities is None):
             # 只复用本次滑动中的静态内容，动态反馈仍按原路径绘制
             ratio = self.devicePixelRatioF()
             key = (self._content_revision, self.size(), ratio, self.label,
@@ -1268,41 +1265,28 @@ class Tile(QWidget):
                 return
         self._paint_tile(painter, self.press, self.hover, active)
 
-    def start_color_wipe(self, old_color, new_color):
-        if old_color == new_color:
+    def animate_style(self, old_color, old_opacity):
+        # 颜色过渡优先，播放期间沿用当前透明度
+        if old_color != self.custom_color:
+            self._wipe_colors = tuple(
+                QColor(color) if color is not None else None
+                for color in (old_color, self.custom_color)
+            )
+            self._fade_opacities = None
+        elif old_opacity != self.opacity and self._wipe_colors is None:
+            self._fade_opacities = old_opacity, self.opacity
+        else:
             return
-        self.fade_from = self.fade_to = None
-        self.wipe_from = QColor(old_color) if old_color is not None else None
-        self.wipe_to = QColor(new_color) if new_color is not None else None
 
         def set_progress(value):
-            self.wipe_progress = value
+            self._style_progress = value
             self.update()
 
         def finish():
-            self.wipe_from = self.wipe_to = None
-            self.wipe_progress = 1.
-            self.update()
+            self._wipe_colors = self._fade_opacities = None
+            set_progress(1.)
 
-        tween(self, "_color_wipe", 0, 1, TILE_WIPE_DURATION, set_progress, finish,
-              easing=TILE_WIPE_EASING)
-
-    def start_opacity_fade(self, old_opacity, new_opacity):
-        if old_opacity == new_opacity:
-            return
-        self.wipe_from = self.wipe_to = None
-        self.fade_from, self.fade_to = old_opacity, new_opacity
-
-        def set_progress(value):
-            self.fade_progress = value
-            self.update()
-
-        def finish():
-            self.fade_from = self.fade_to = None
-            self.fade_progress = 1.
-            self.update()
-
-        tween(self, "_opacity_fade", 0, 1, TILE_WIPE_DURATION, set_progress, finish,
+        tween(self, "_style_animation", 0, 1, TILE_WIPE_DURATION, set_progress, finish,
               easing=TILE_WIPE_EASING)
 
     def _tile_background_colors(self, custom_color, press, hover, opacity=None, translucent=None):
@@ -1384,19 +1368,17 @@ class Tile(QWidget):
         desk = self.desktop
         painter.setPen(desk.ink)
         self.apply_press(painter, press)
-        wiping = self.wipe_from is not None or self.wipe_to is not None
-        fading = self.fade_from is not None or self.fade_to is not None
         background = self.custom_color or self.tile_background
-        if wiping or fading:
+        wiping = self._wipe_colors is not None
+        if wiping or self._fade_opacities is not None:
+            progress = self._style_progress
             if wiping:
-                old_color, new_color = self.wipe_from, self.wipe_to
+                old_color, new_color = self._wipe_colors
                 old_opacity = new_opacity = self.opacity
-                progress = self.wipe_progress
                 gradient = self._wipe_gradient
             else:
                 old_color = new_color = self.custom_color
-                old_opacity, new_opacity = self.fade_from, self.fade_to
-                progress = self.fade_progress
+                old_opacity, new_opacity = self._fade_opacities
                 gradient = self._fade_gradient
             old_translucent, new_translucent = old_opacity != "opaque", new_opacity != "opaque"
             old_bg, old_fill = self._tile_background_colors(old_color, press, hover, old_opacity, old_translucent)
@@ -2606,36 +2588,23 @@ class Desktop(PopupHost, QWidget):
 
     def _tile_styles(self):
         canvas = self.scroll.widget()
-        colors, opacities = {}, {}
+        styles = {}
         if canvas is None:
-            return colors, opacities
+            return styles
         for tile in canvas.findChildren(Tile):
             key = tile.slot if self.apps else tile.subject
             if key is not None:
-                colors[key] = tile.custom_color
-                opacities[key] = tile.opacity
-        return colors, opacities
+                styles[key] = tile.custom_color, tile.opacity
+        return styles
 
-    def _animate_tile_colors(self, before):
+    def _animate_tile_styles(self, before):
         if not before:
             return
         canvas = self.scroll.widget()
         for tile in canvas.findChildren(Tile):
             key = tile.slot if self.apps else tile.subject
-            if key in before and before[key] != tile.custom_color:
-                tile.start_color_wipe(before[key], tile.custom_color)
-
-    def _animate_tile_opacities(self, before):
-        if not before:
-            return
-        canvas = self.scroll.widget()
-        for tile in canvas.findChildren(Tile):
-            key = tile.slot if self.apps else tile.subject
-            if key not in before or before[key] == tile.opacity:
-                continue
-            if tile.wipe_from is not None or tile.wipe_to is not None:
-                continue
-            tile.start_opacity_fade(before[key], tile.opacity)
+            if key in before:
+                tile.animate_style(*before[key])
 
     def _canvas_geometries(self):
         canvas = self.scroll.widget()
@@ -2676,7 +2645,7 @@ class Desktop(PopupHost, QWidget):
             show_windows_notification(f"无法保存磁贴布局：{error}", "桌面")
             return
         self._finish_touch_edit()
-        before_colors, before_opacities = self._tile_styles()
+        before_styles = self._tile_styles() if not moves else {}
         before_geometries = self._canvas_geometries() if resized else {}
         origins = {}
         snapshot = None
@@ -2705,9 +2674,7 @@ class Desktop(PopupHost, QWidget):
         self.board = board
         self.arrange()
         # 移动后同一槽位可能属于另一块磁贴，不能沿用该槽位的旧样式
-        if not moves:
-            self._animate_tile_colors(before_colors)
-            self._animate_tile_opacities(before_opacities)
+        self._animate_tile_styles(before_styles)
         if resized:
             self._animate_geometries(before_geometries)
         canvas = self.scroll.widget()
@@ -3236,10 +3203,9 @@ class Desktop(PopupHost, QWidget):
             show_windows_notification(f"无法保存磁贴样式：{error}", "桌面")
             return
         self.subject_styles = styles
-        before_colors, before_opacities = self._tile_styles() if not self.apps else ({}, {})
+        before_styles = self._tile_styles() if not self.apps else {}
         self.arrange()
-        self._animate_tile_colors(before_colors)
-        self._animate_tile_opacities(before_opacities)
+        self._animate_tile_styles(before_styles)
 
     def _add_archive_menu(self, menu):
         submenu = AnimatedActionMenu.for_dashboard(menu)

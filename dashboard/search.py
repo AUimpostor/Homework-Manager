@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from dashboard.constants import ACCENT
 from dashboard.theme import DARK_MODE, theme_color, theme_stylesheet
 from dashboard.widgets.painting import _paint_pixel_border, make_icon
+from dashboard.window_effects import restart_animation
 from dashboard.widgets.text import MarkdownItemDelegate, MarkdownLineEdit
 from pypinyin import Style, lazy_pinyin
 
@@ -87,10 +88,7 @@ class SearchLineEdit(MarkdownLineEdit):
         self._animate_indicators(self.text())
 
     def _animate_indicators(self, text):
-        self._indicator_animation.stop()
-        self._indicator_animation.setStartValue(self._search_icon_opacity)
-        self._indicator_animation.setEndValue(0.0 if text else 1.0)
-        self._indicator_animation.start()
+        restart_animation(self._indicator_animation, self._search_icon_opacity, 0.0 if text else 1.0)
 
     def _set_indicator_progress(self, value):
         self._search_icon_opacity = float(value)
