@@ -1,26 +1,85 @@
 {
-  "category": {"display_name": "关于", "content": "版本信息、许可与项目链接", "glyph": "E946", "index": 0},
+  "category": {
+    "display_name": "关于",
+    "glyph": "E946",
+    "index": 0
+  },
   "entries": [
     {
       "type": "title",
-      "label": {"$binding": "name"},
+      "label": {
+        "$binding": "name"
+      },
       "children": [
-        {"type": "text", "text": "适用于信息化教学的简单作业显示工具"},
-        {"type": "text", "text": {"$binding": "version"}},
-        {"type": "text", "$if": "upstream_base_version", "text": {"$binding": "upstream_base_version"}},
-        {"type": "text", "$if": "upstream_compatible_version", "text": {"$binding": "upstream_compatible_version"}},
-        {"type": "link", "label": "在 GitHub 上查看项目", "action": {"$binding": "open_project"}},
-        {"type": "link", "label": "检查更新", "action": {"$binding": "show_updates"}}
+        {
+          "type": "text",
+          "text": "适用于信息化教学的简单作业显示工具"
+        },
+        {
+          "type": "text",
+          "text": {
+            "$binding": "version"
+          }
+        },
+        {
+          "type": "text",
+          "$if": "upstream_base_version",
+          "text": {
+            "$binding": "upstream_base_version"
+          }
+        },
+        {
+          "type": "text",
+          "$if": "upstream_compatible_version",
+          "text": {
+            "$binding": "upstream_compatible_version"
+          }
+        },
+        {
+          "type": "link",
+          "label": "在 GitHub 上查看项目",
+          "action": {
+            "$binding": "open_project"
+          }
+        },
+        {
+          "type": "link",
+          "label": "检查更新",
+          "action": {
+            "$binding": "show_updates"
+          }
+        }
       ]
     },
     {
       "type": "title",
       "label": "许可与声明",
       "children": [
-        {"type": "text", "text": "Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>"},
-        {"type": "link", "label": "GPL 许可证", "action": {"$binding": "open_license"}},
-        {"type": "link", "label": "第三方许可声明", "action": {"$binding": "open_notices"}},
-        {"type": "link", "label": "所有许可文件", "action": {"$binding": "open_license_folder"}}
+        {
+          "type": "text",
+          "text": "Copyright (C) 2026 AUimpostor <auimpostor@outlook.com>"
+        },
+        {
+          "type": "link",
+          "label": "GPL 许可证",
+          "action": {
+            "$binding": "open_license"
+          }
+        },
+        {
+          "type": "link",
+          "label": "第三方许可声明",
+          "action": {
+            "$binding": "open_notices"
+          }
+        },
+        {
+          "type": "link",
+          "label": "所有许可文件",
+          "action": {
+            "$binding": "open_license_folder"
+          }
+        }
       ]
     }
   ]

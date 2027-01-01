@@ -1,17 +1,41 @@
 {
-  "category": {"display_name": "更新", "content": "检查版本更新", "glyph": "E896", "index": 1},
+  "category": {
+    "display_name": "更新",
+    "glyph": "E896",
+    "index": 1
+  },
   "entries": [
     {
       "type": "title",
       "id": "status",
       "label": "当前状态",
       "children": [
-        {"type": "text", "id": "status_text", "text": "正在检查更新…"},
-        {"type": "link", "label": "重新检查更新", "action": {"$binding": "check_updates"}}
+        {
+          "type": "text",
+          "id": "status_text",
+          "text": "正在检查更新…"
+        },
+        {
+          "type": "link",
+          "label": "重新检查更新",
+          "action": {
+            "$binding": "check_updates"
+          }
+        }
       ]
     },
-    {"type": "title", "$if": "is_branch", "id": "branch_stable", "label": "此分支的最新正式版本"},
-    {"type": "title", "$if": "is_branch", "id": "branch_prerelease", "label": "此分支的最新预发布版本"},
+    {
+      "type": "title",
+      "$if": "is_branch",
+      "id": "branch_stable",
+      "label": "此分支的最新正式版本"
+    },
+    {
+      "type": "title",
+      "$if": "is_branch",
+      "id": "branch_prerelease",
+      "label": "此分支的最新预发布版本"
+    },
     {
       "type": "title",
       "id": "stable",
@@ -28,7 +52,9 @@
       "type": "link",
       "id": "releases",
       "label": "在 GitHub 上查看主分支的所有版本",
-      "action": {"$binding": "open_releases"}
+      "action": {
+        "$binding": "open_releases"
+      }
     }
   ]
 }
