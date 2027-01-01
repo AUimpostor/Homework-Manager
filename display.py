@@ -1103,7 +1103,7 @@ def main():
     shutdown_event = create_shutdown_event("display")
     assignment_event = None
     reload_event = None
-    listener = splash = None
+    listener = splash = tray = None
     closing = threading.Event()
     try:
         reload_event = create_config_reload_event()
@@ -1115,6 +1115,8 @@ def main():
         splash = SplashHost(app, "display")
 
         window = AssignmentDisplay(config, sections, assignment_data)
+        from dashboard.tray_menu import TrayMenuHost
+        tray = TrayMenuHost(window, "display")
         del config, sections, assignment_data
         # 浮窗是 Qt.Tool 窗口，默认不触发“最后一个窗口关闭即退出”，
         # 关闭后进程会留在后台，因此此处显式声明随窗口退出。
@@ -1126,12 +1128,16 @@ def main():
 
         def listen():
             while not closing.is_set():
-                event = wait_for_display_event(shutdown_event, reload_event, assignment_event, splash.request)
+                event = wait_for_display_event(shutdown_event, reload_event, assignment_event,
+                                               splash.request, tray.request)
                 if closing.is_set() or event is None:
                     return
                 if event == shutdown_event:
                     window.shutdown_requested.emit()
                     return
+                if event == tray.request:
+                    tray.requested.emit()
+                    continue
                 if event == splash.request:
                     splash.requested.emit()
                     continue
@@ -1154,6 +1160,8 @@ def main():
         if listener is not None and listener.is_alive():
             wake_display_listener(shutdown_event or reload_event or assignment_event)
             listener.join()
+        if tray is not None:
+            tray.stop()
         if splash is not None:
             splash.stop()
         close_config_reload_event(reload_event)

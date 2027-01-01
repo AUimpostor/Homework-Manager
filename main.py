@@ -641,6 +641,50 @@ def stop_scheduled_push_service():
         thread.join()
 
 
+def install_tray_menu(icon, tray_click_action):
+    try:
+        from pystray._util import win32
+        from runtime import TRAY_RESULT_MESSAGE, request_tray_menu
+
+        original_notify = icon._message_handlers[win32.WM_NOTIFY]
+        active_request = None
+
+        def notify_showing_menu(wparam, lparam):
+            nonlocal active_request
+            if lparam == win32.WM_LBUTTONUP and tray_click_action == "menu":
+                lparam = win32.WM_RBUTTONUP
+            if lparam == win32.WM_RBUTTONUP:
+                active_request = None
+                current = icon.menu
+                items = tuple(current)
+                keys = {label: key for key, label in TRAY_MENU_ACTIONS}
+                labels = [(item.text, keys.get(item.text), getattr(item, "tray_icon", None))
+                          for item in items]
+                token = uuid.uuid4().int & 0x7fffffff
+                try:
+                    win32.SetForegroundWindow(icon._hwnd)
+                    if items and request_tray_menu(icon._hwnd, token, labels):
+                        active_request = token, current, items
+                        return
+                except (OSError, ValueError):
+                    pass
+            return original_notify(wparam, lparam)
+
+        def on_tray_result(token, index):
+            nonlocal active_request
+            if active_request is None or token != active_request[0]:
+                return
+            _, current, items = active_request
+            active_request = None
+            if current is icon.menu and 1 <= index <= len(items):
+                items[index - 1](icon)
+
+        icon._message_handlers[TRAY_RESULT_MESSAGE] = on_tray_result
+        icon._message_handlers[win32.WM_NOTIFY] = notify_showing_menu
+    except (AttributeError, ImportError, KeyError):
+        pass
+
+
 def main():
     enable_high_dpi()
     main_mutex = acquire_mutex(MAIN_MUTEX_NAME)
@@ -840,6 +884,7 @@ def main():
         defaults = default_menu_actions.copy()
         labels = dict(TRAY_MENU_ACTIONS)
         handlers = dict(menu_action_handlers)
+        icons = {}
         def component_handler(package_id, item_id):
             def handle(_icon, _item):
                 invoke_component_tray(package_id, item_id)
@@ -847,13 +892,15 @@ def main():
         for key, package, item in components:
             labels[key] = f"{package.name}：{item['name']}"
             handlers[key] = component_handler(package.id, item["id"])
-        signature = tuple((key, labels[key], key in visible) for key in order)
-        menu = pystray.Menu(*[
-            pystray.MenuItem(labels[key], handlers[key],
-                             default=defaults.get(key, False),
-                             visible=key in visible)
-            for key in order
-        ])
+            icons[key] = item.get("icon")
+        signature = tuple((key, labels[key], key in visible, icons.get(key)) for key in order)
+        entries = []
+        for key, label, shown, icon_spec in signature:
+            entry = pystray.MenuItem(label, handlers[key], default=defaults.get(key, False),
+                                     visible=shown)
+            entry.tray_icon = icon_spec
+            entries.append(entry)
+        menu = pystray.Menu(*entries)
         return menu, signature
 
     package_watch = ComponentDirectoryWatch(APPLICATION_DIR / "components")
@@ -917,19 +964,7 @@ def main():
             package_watch.close()
             parent_watch.close()
 
-    if tray_click_action == "menu":
-        try:
-            from pystray._util import win32 as _pystray_win32
-            original_notify = icon._message_handlers[_pystray_win32.WM_NOTIFY]
-
-            def notify_showing_menu(wparam, lparam):
-                if lparam == _pystray_win32.WM_LBUTTONUP:
-                    lparam = _pystray_win32.WM_RBUTTONUP
-                return original_notify(wparam, lparam)
-
-            icon._message_handlers[_pystray_win32.WM_NOTIFY] = notify_showing_menu
-        except (AttributeError, ImportError, KeyError):
-            pass
+    install_tray_menu(icon, tray_click_action)
 
     control_thread = threading.Thread(target=wait_for_control_action, daemon=True)
     control_thread.start()

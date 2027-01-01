@@ -32,7 +32,7 @@ assets/icon/example_icon.svg 组件图标
 
 `pack.json` 必须包含 `id` 和 `name`，还可包含 `description`、`details`、`icon`、`version`、`author`、`permissions`、`website`、`tray_items`、`startup_items` 和 `shutdown_items`。`details` 会显示在组件详细信息中。
 
-组件清单的 `icon`、卡片列表的 `schema.icon` 和 `schema.add_icon` 使用以下三种字符串：
+组件清单的 `icon`、托盘选项的 `tray_items[].icon`、卡片列表的 `schema.icon` 和 `schema.add_icon` 使用以下三种字符串：
 
 | 写法 | 含义 |
 | --- | --- |
@@ -172,6 +172,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
     {
       "id": "open_site",
       "name": "打开网站",
+      "icon": "E774",
       "run": {"type": "open_web", "target": "https://example.com"},
       "default_enabled": true
     }
@@ -180,6 +181,8 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 ```
 
 每项必须包含组件内唯一的 `id`、最长 80 个字符的显示名 `name`、动作 `run` 和布尔值 `default_enabled`。ID 使用小写字母开头，只能包含小写字母、数字和下划线，最长 32 个字符。`default_enabled` 决定用户首次看到该选项时是否显示，用户可以在设置中的托盘菜单编辑器更改显示状态和顺序。
+
+可选的 `icon` 仅用于该项在 Qt 托盘菜单中的显示，支持 MDL2 编码、本组件图标文件名和跨组件图标引用，例如 `"E774"`、`"example_icon.svg"` 或 `"hwm:icon-line.svg"`。省略时显示通用组件图标。回退到 Windows 原生菜单时仅显示文字。
 
 首次启用此类组件时，用户可分别授权每个托盘选项；拒绝不影响组件启用和其他权限。之后可在组件详细信息的“管理权限”中更改选择。托盘选项授权独立于其他权限，执行托盘动作时只检查该选项的授权；`run` 仍须在清单中声明对应权限。停用、删除组件或撤销对应授权后，托盘选项会移除。点击选项会打开或唤醒仪表盘，由仪表盘执行动作；仪表盘关闭时，组件运行的进程也会按正常流程结束。
 

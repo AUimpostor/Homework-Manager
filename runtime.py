@@ -16,6 +16,7 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 import ctypes
+from contextlib import ExitStack
 import json
 import math
 import mmap
@@ -645,9 +646,11 @@ def wait_for_config_reload(event):
     return _wait_for_event(event)
 
 
-def wait_for_display_event(shutdown_event, reload_event, assignment_event=None, splash_event=None):
+def wait_for_display_event(shutdown_event, reload_event, assignment_event=None, splash_event=None,
+                           tray_event=None):
     """Wait for shutdown or document changes with shutdown taking precedence."""
-    handles = [handle for handle in (shutdown_event, reload_event, assignment_event, splash_event) if handle]
+    handles = [handle for handle in (shutdown_event, reload_event, assignment_event,
+                                     splash_event, tray_event) if handle]
     if not handles:
         return None
     return handles[_wait_for_any(handles)]
@@ -719,6 +722,89 @@ def request_dashboard_page(page="assignment", timeout=2.0):
             return False
         time.sleep(0.05)
     return True
+
+
+TRAY_RESULT_MESSAGE = 0x8000 + 42  # WM_APP
+_TRAY_PREFIX = "Local\\HomeworkManagerTray-"
+
+
+def tray_mapping(host):
+    return mmap.mmap(-1, 65536, tagname=_TRAY_PREFIX + "mapping-" + host)
+
+
+def create_tray_event(key):
+    return _create_event(_TRAY_PREFIX + key)
+
+
+def signal_tray_event(key):
+    return _signal_event(_TRAY_PREFIX + key)
+
+
+def close_tray_event(event):
+    _close_event(event)
+
+
+def confirm_tray_menu(host, token, mapping):
+    key = f"{host}-{token}"
+    show = create_tray_event(key + "-show")
+    try:
+        mapping[:4] = os.getpid().to_bytes(4, "little")
+        return bool(show and signal_tray_event(key) and _wait_for_event(show, 200))
+    finally:
+        _close_event(show)
+
+
+def _tray_icon_mapping(token, index, size):
+    return mmap.mmap(-1, size, tagname=f"{_TRAY_PREFIX}icon-{token}-{index}")
+
+
+def read_tray_icon(token, index, spec):
+    if spec is None or isinstance(spec, str) and len(spec) == 1:
+        return spec
+    kind, size = spec
+    if kind not in ("svg", "ico") or not isinstance(size, int) or not 0 < size <= 1024 * 1024:
+        raise ValueError("无效的托盘图标")
+    with _tray_icon_mapping(token, index, size) as mapping:
+        data = mapping[:]
+    return {kind: data.decode("utf-8") if kind == "svg" else data}
+
+
+def request_tray_menu(hwnd, token, labels):
+    # 图标可能超过消息区容量，单独共享已校验的内容，宿主无需重新扫描组件
+    with ExitStack() as stack:
+        rows = []
+        for index, (label, key, spec) in enumerate(labels, 1):
+            if isinstance(spec, dict):
+                kind, data = next(iter(spec.items()))
+                if kind == "svg":
+                    data = data.encode("utf-8")
+                mapping = stack.enter_context(_tray_icon_mapping(token, index, len(data)))
+                mapping[:] = data
+                spec = (kind, len(data))
+            rows.append((label, key, spec))
+        return _send_tray_menu(hwnd, token, rows)
+
+
+def _send_tray_menu(hwnd, token, labels):
+    """宿主备好选单后才授权显示，超时请求不能与原生选单同时弹出"""
+    payload = json.dumps([hwnd, token, labels], ensure_ascii=False).encode("utf-8")
+    for host in ("desktop", "display"):
+        key = f"{host}-{token}"
+        ready = create_tray_event(key)
+        try:
+            with tray_mapping(host) as mapping:
+                if not ready or len(payload) + 5 > len(mapping):
+                    return False
+                mapping[4:5 + len(payload)] = payload + b"\0"
+                if not signal_tray_event(host) or not _wait_for_event(ready, 400):
+                    continue
+                pid = int.from_bytes(mapping[:4], "little")
+                ctypes.windll.user32.AllowSetForegroundWindow(pid)
+                if signal_tray_event(key + "-show"):
+                    return True
+        finally:
+            _close_event(ready)
+    return False
 
 
 def splash_mapping(key):

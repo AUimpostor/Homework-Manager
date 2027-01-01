@@ -442,6 +442,9 @@ def _resolve_icons(package, assets):
     for card in package.home_cards:
         if "glyph" in card:
             card["glyph"] = resolve(card["glyph"])
+    for item in package.tray_items:
+        if "icon" in item:
+            item["icon"] = resolve(item["icon"])
     return replace(package, icon=resolve(package.icon) if package.icon else "")
 
 
@@ -1083,7 +1086,7 @@ def _read_definition(path, *, builtin=False):
             ids = set()
             fields = {"id", "name", "run"}
             if group == "tray_items":
-                fields.add("default_enabled")
+                fields.update(("default_enabled", "icon"))
             for item in items:
                 _fields(item, fields)
                 item_id = _identifier(item.get("id"), f"{label} ID")
@@ -1091,6 +1094,8 @@ def _read_definition(path, *, builtin=False):
                     raise ValueError(f"{label} ID 重复")
                 ids.add(item_id)
                 _string(item.get("name"), f"{label}名称", 80)
+                if group == "tray_items" and "icon" in item:
+                    _validate_icon(item["icon"], "托盘选项图标")
                 if group == "tray_items" and type(item.get("default_enabled")) is not bool:
                     raise ValueError("托盘选项默认状态必须是布尔值")
                 _validate_run_action(item.get("run"), data_defaults, permissions,

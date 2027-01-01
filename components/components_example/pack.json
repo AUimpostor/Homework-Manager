@@ -11,6 +11,7 @@
     {
       "id": "open_project",
       "name": "打开项目网站",
+      "icon": "E774",
       "run": {
         "type": "open_web",
         "target": "https://github.com/AUimpostor/Homework-Manager"

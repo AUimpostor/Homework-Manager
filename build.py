@@ -272,6 +272,8 @@ def build_project(options: argparse.Namespace) -> None:
         "--exclude-module", "tkinter",
         "--exclude-module", "_tkinter",
         "--hidden-import", "dashboard.splash",
+        "--hidden-import", "dashboard.action_menu",
+        "--hidden-import", "dashboard.tray_menu",
         "--add-data", f"{license_dir}{separator}distribution-licenses",
         "--hidden-import", "display",
         "--hidden-import", "dashboard_app",

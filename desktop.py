@@ -4226,9 +4226,11 @@ def main():
     event = create_shutdown_event("desktop")
     reload_event = create_config_reload_event("desktop")
     assignment_event = create_assignment_event("desktop")
-    listener = None
+    listener = tray = None
     try:
         window = Desktop(config)
+        from dashboard.tray_menu import TrayMenuHost
+        tray = TrayMenuHost(window, "desktop")
         app.aboutToQuit.connect(window.wallpaper.stop)
         if not reload_event or not event:
             window.file_watcher.directoryChanged.connect(window.reload_config)
@@ -4243,11 +4245,14 @@ def main():
 
         def listen():
             while True:
-                changed = wait_for_display_event(event, reload_event, assignment_event, splash.request)
+                changed = wait_for_display_event(event, reload_event, assignment_event,
+                                                 splash.request, tray.request)
                 if changed == event:
                     window.shutdown.emit()
                     return
-                if changed == splash.request:
+                if changed == tray.request:
+                    tray.requested.emit()
+                elif changed == splash.request:
                     splash.requested.emit()
                 elif changed == assignment_event:
                     window.assignments_changed.emit()
@@ -4263,6 +4268,8 @@ def main():
         if listener:
             request_shutdown("desktop")
             listener.join()
+        if tray is not None:
+            tray.stop()
         splash.stop()
         close_config_reload_event(reload_event)
         close_config_reload_event(assignment_event)
