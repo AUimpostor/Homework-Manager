@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
-"""Email, DingTalk and Qmsg delivery, subscription persistence and scheduling."""
+"""Email, DingTalk and QQ bot delivery, subscription persistence and scheduling."""
 
 import base64
 import copy
@@ -38,7 +38,6 @@ from assignment_schedule import visible_assignment_sections
 from config import (
     ASSIGNMENT_SUBJECT_NAMES, assignment_marker, numbered_assignments, data_directory,
     load_config, load_assignment_data, subject_names, read_json_file, _save_json,
-    _file_lock, _storage_lock, _load_storage_unlocked, _save_storage_unlocked,
 )
 from appInfo import APP_ID, application_dir
 
@@ -61,7 +60,7 @@ DEFAULTS = {
 }
 
 _schedule_lock = threading.Lock()
-_qmsg_lock = threading.Lock()
+QQ_API = "https://api.sgroup.qq.com"
 
 
 def normalize_schedule_weekdays(value):
@@ -112,7 +111,9 @@ def _fields(settings):
     for subscriber in qmsg:
         if not isinstance(subscriber, dict):
             raise VaultError("QQ 接收账户格式错误")
-        yield subscriber, "api_key"
+        if "api_key" in subscriber:
+            yield subscriber, "api_key"
+        yield subscriber, "app_secret"
 
 
 def _values(settings):
@@ -200,7 +201,7 @@ def manage_vault(directory=APP_DIR, *, password=None, new=None, delete=False,
             vault.save()
         if password is not None:
             # Only non-secret metadata crosses the management UI boundary.
-            counts = {"password": 0, "webhook": 0, "secret": 0, "api_key": 0}
+            counts = {"password": 0, "webhook": 0, "secret": 0, "api_key": 0, "app_secret": 0}
             for component, purpose, _ in vault.records.values():
                 if component == "hwm_push" and purpose in counts:
                     counts[purpose] += 1
@@ -318,7 +319,7 @@ def save_settings(settings, directory=APP_DIR, *, edited_snapshot=None):
             if any(_values(value)) or value["dingtalk_subscribers"] != [
                 dict(group, webhook="", secret="") for group in raw.get("dingtalk_subscribers", [])
             ] or value.get("qmsg_subscribers", []) != [
-                dict(subscriber, api_key="") for subscriber in raw.get("qmsg_subscribers", [])
+                dict(subscriber, app_secret="", **({"api_key": ""} if "api_key" in subscriber else {})) for subscriber in raw.get("qmsg_subscribers", [])
             ]:
                 raise VaultError("请先在仪表盘的 数据 - 安全 中解锁凭据库")
             value["source"] = dict(value["source"], password=raw.get("source", {}).get("password", ""))
@@ -627,94 +628,101 @@ def render_qmsg_content(settings, directory=APP_DIR, now=None):
     return text.strip()
 
 
-def validate_qmsg_subscriber(subscriber):
-    key = subscriber.get("api_key", "")
-    group = subscriber.get("group", "")
-    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
-        raise ValueError("请填写有效的 Qmsg 酱 Key")
-    if not isinstance(group, str) or (group and not re.fullmatch(r"[0-9]+", group)):
-        raise ValueError("QQ群号必须为空或仅包含数字")
+def validate_qq_bot(subscriber):
+    if not isinstance(subscriber.get("app_id"), str) or not re.fullmatch(r"[0-9]+", subscriber["app_id"]):
+        raise ValueError("请填写数字 AppID 并绑定 QQ 群")
+    if not isinstance(subscriber.get("app_secret"), str) or not subscriber["app_secret"].strip():
+        raise ValueError("请填写 AppSecret")
 
 
-def _post_qmsg_message(subscriber, text, timeout=15, *, directory=APP_DIR, progress=None):
-    from http.client import HTTPException
-    from urllib.error import HTTPError, URLError
+def _qq_request(url, payload=None, token=None):
+    from urllib.error import HTTPError
     from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-    validate_qmsg_subscriber(subscriber)
-    if not text or len(text) > 1800:
-        raise ValueError("QQ 消息内容不能为空且不能超过 1800 个字符")
-    key = subscriber["api_key"]
-    payload = {"msg": text}
-    if subscriber.get("group"):
-        payload["group"] = subscriber["group"]
-
     class NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def redirect_request(self, *args):
             return None
 
-    request = Request(
-        "https://qmsg.zendee.cn/v3/jsend/" + key,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
-    storage = data_directory(directory) / "storage.json"
-    key_id = hashlib.sha256(key.encode("ascii")).hexdigest()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "QQBot " + token
+    body = json.dumps(payload).encode() if payload is not None else None
+    request = Request(url, data=body, headers=headers)
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=15) as response:
+            result = json.loads(response.read())
+    except HTTPError as error:
+        with error:
+            try:
+                result = json.loads(error.read(16384))
+            except (ValueError, OSError):
+                result = {}
+        if not isinstance(result, dict):
+            result = {}
+        stage = "获取令牌" if not token else ("连接网关" if payload is None else "发送群消息")
+        code = str(result.get("code", ""))
+        detail = f"HTTP {error.code}"
+        if re.fullmatch(r"[0-9]{1,12}", code):
+            detail += f"，错误码 {code}"
+        message = result.get("message") or result.get("msg")
+        if isinstance(message, str):
+            for private in (token, (payload or {}).get("clientSecret"), (payload or {}).get("content")):
+                if private:
+                    message = message.replace(private, "***")
+            message = " ".join(message.split()).replace("。", " ").replace("·", " ").strip()[:160]
+        else:
+            message = ""
+        if not message:
+            message = "平台未返回错误说明"
+        raise ValueError(f"QQ {stage}失败（{detail}），{message}") from None
+    except (OSError, ValueError):
+        raise ValueError("QQ 接口连接失败或响应异常") from None
+    if not isinstance(result, dict):
+        raise ValueError("QQ 接口响应格式异常")
+    if result.get("code", 0) != 0:
+        code = str(result["code"])
+        detail = f"（错误码 {code}）" if re.fullmatch(r"[0-9]{1,12}", code) else ""
+        raise ValueError(f"QQ 接口拒绝请求{detail}")
+    return result
+
+
+def _qq_token(subscriber):
+    validate_qq_bot(subscriber)
+    result = _qq_request("https://bots.qq.com/app/getAppAccessToken", {
+        "appId": str(subscriber["app_id"]), "clientSecret": subscriber["app_secret"],
+    })
+    token = result.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ValueError("无法获取 QQ 访问令牌，请检查 AppID 和 AppSecret")
+    return token
+
+
+def qq_gateway(subscriber):
+    token = _qq_token(subscriber)
+    url = _qq_request(QQ_API + "/gateway", token=token).get("url")
+    if not isinstance(url, str) or not re.fullmatch(r"wss://[a-zA-Z0-9.-]+\.qq\.com(?::443)?(?:/[^ ]*)?", url):
+        raise ValueError("QQ 网关地址无效")
+    return token, url
+
+
+def _post_qmsg_message(subscriber, text, *, progress=None, tokens=None):
+    group = subscriber.get("group_openid")
+    if not isinstance(group, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", group):
+        raise ValueError("请编辑接收目标并重新绑定 QQ 群")
+    if not text or len(text) > 1800:
+        raise ValueError("QQ 消息内容不能为空且不能超过 1800 个字符")
     if progress:
-        progress("QQ 消息正在排队…")
-    # Keep the lock until the request completes so a later process cannot
-    # overtake a request that has reserved its slot but not yet started.
-    with _file_lock(_qmsg_lock, storage, "Qmsg"):
-        with _storage_lock(storage):
-            saved = _load_storage_unlocked(storage)
-            timestamps = saved.get("qmsg_last_requests", {})
-            if not isinstance(timestamps, dict):
-                timestamps = {}
-            last = timestamps.get(key_id, 0)
-            if not isinstance(last, (int, float)) or isinstance(last, bool):
-                last = 0
-        delay = max(0, min(3, 3 - (time.time() - last)))
-        if delay:
-            time.sleep(delay)
-        with _storage_lock(storage):
-            saved = _load_storage_unlocked(storage)
-            timestamps = saved.get("qmsg_last_requests", {})
-            if not isinstance(timestamps, dict):
-                timestamps = {}
-            now = time.time()
-            timestamps = {
-                k: v for k, v in timestamps.items()
-                if isinstance(k, str) and isinstance(v, (int, float))
-                and now - 86400 <= v <= now + 3
-            }
-            timestamps[key_id] = now
-            saved["qmsg_last_requests"] = timestamps
-            _save_storage_unlocked(storage, saved)
-        if progress:
-            progress("正在提交 QQ 消息…")
-        try:
-            with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-                result = json.loads(response.read().decode("utf-8"))
-        except HTTPError as error:
-            raise ValueError("Qmsg 酱请求失败（HTTP {}），请检查 API Key 和服务状态".format(error.code)) from None
-        except URLError:
-            raise ValueError("无法连接 Qmsg 酱，请检查网络、代理和系统证书") from None
-        except (OSError, HTTPException):
-            raise ValueError("连接 Qmsg 酱时发生网络错误，请稍后重试") from None
-        except ValueError:
-            raise ValueError("Qmsg 酱返回了无法识别的响应") from None
-        finally:
-            with _storage_lock(storage):
-                saved = _load_storage_unlocked(storage)
-                timestamps = saved.get("qmsg_last_requests", {})
-                if not isinstance(timestamps, dict):
-                    timestamps = {}
-                timestamps[key_id] = time.time()
-                saved["qmsg_last_requests"] = timestamps
-                _save_storage_unlocked(storage, saved)
-    if not isinstance(result, dict) or result.get("success") is not True:
-        raise ValueError("Qmsg 酱未接受消息，请检查机器人绑定、消息内容和推送额度")
+        progress("正在提交 QQ 消息…")
+    tokens = {} if tokens is None else tokens
+    validate_qq_bot(subscriber)
+    key = (subscriber["app_id"], subscriber["app_secret"])
+    if key not in tokens:
+        tokens[key] = _qq_token(subscriber)
+    result = _qq_request(f"{QQ_API}/v2/groups/{group}/messages", {
+        "msg_type": 0, "content": text,
+    }, tokens[key])
+    if not result.get("id"):
+        raise ValueError("QQ 未返回消息 ID，请检查群主动消息权限")
 
 
 def send_qmsg(settings, directory=APP_DIR, recipients=None, *, now=None, progress=None):
@@ -725,9 +733,10 @@ def send_qmsg(settings, directory=APP_DIR, recipients=None, *, now=None, progres
     text = render_qmsg_content(settings, directory, now=now)
     sent = 0
     errors = []
+    tokens = {}
     for subscriber in targets:
         try:
-            _post_qmsg_message(subscriber, text, directory=directory, progress=progress)
+            _post_qmsg_message(subscriber, text, tokens=tokens, progress=progress)
             sent += 1
         except ValueError as error:
             errors.append("{}：{}".format(subscriber.get("name", "QQ 接收账户"), error))
@@ -735,7 +744,7 @@ def send_qmsg(settings, directory=APP_DIR, recipients=None, *, now=None, progres
 
 
 def send_qmsg_message(subscriber, text, directory=APP_DIR, *, progress=None):
-    _post_qmsg_message(subscriber, str(text).strip(), directory=directory, progress=progress)
+    _post_qmsg_message(subscriber, str(text).strip(), progress=progress)
 
 
 @contextmanager
@@ -849,10 +858,10 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
                     log.write("{} scheduled push failed: {}\n".format(
                         now.isoformat(timespec="seconds"), error
                     ))
+        if settings.get("schedule_notification_enabled", True) and (any(results.values()) or "qmsg" in errors):
+            _show_scheduled_push_notification(directory, results, now, qq_failed="qmsg" in errors)
         if not any(results.values()):
             return 0
-        if settings.get("schedule_notification_enabled", True):
-            _show_scheduled_push_notification(directory, results, now)
         with (Path(directory) / "push.log").open("a", encoding="utf-8") as log:
             log.write(
                 "{} scheduled push sent to {} email addresses, {} dingtalk groups and {} qmsg recipients\n".format(
@@ -865,14 +874,14 @@ def maybe_send_scheduled(directory=APP_DIR, now=None):
         _schedule_lock.release()
 
 
-def _show_scheduled_push_notification(directory, results, sent_at):
+def _show_scheduled_push_notification(directory, results, sent_at, *, qq_failed=False):
     """Display a distinct, persistent Toast for each scheduled delivery day."""
     try:
         from winotify import Notification
 
         notification = Notification(
             app_id=APP_ID,
-            title="推送完成",
+            title="QQ 群推送有失败，请检查绑定和主动消息权限" if qq_failed else "推送完成",
             msg="邮件 {} 封，钉钉 {} 个群，QQ 已提交 {} 条".format(
                 results["email"], results["dingtalk"], results.get("qmsg", 0)
             ),

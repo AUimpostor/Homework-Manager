@@ -55,7 +55,7 @@ class DashboardPushSignals(QObject):
 
 
 class DashboardPushPage(DashboardPage):
-    """Native dashboard UI for email, DingTalk and Qmsg push channels."""
+    """Native dashboard UI for email, DingTalk and QQ bot push channels."""
 
     SIDEBAR_GROUP_LABEL = builtin_group_title("push")
     SEARCH_DIRECTORY = "push"
@@ -282,9 +282,9 @@ class DashboardPushPage(DashboardPage):
         elif channel == "dingtalk" and not errors:
             self.status.setText("钉钉消息已发送至 {} 个接收群组".format(count))
         elif channel == "qmsg_manual" and succeeded:
-            self.status.setText("QQ 消息已提交至 Qmsg 酱")
+            self.status.setText("QQ 群消息已提交")
         elif channel == "qmsg" and not errors:
-            self.status.setText("已向 Qmsg 酱提交 {} 条消息".format(count))
+            self.status.setText("已向 QQ 群提交 {} 条消息".format(count))
         elif channel == "qmsg" and count and errors:
             self.status.setText(
                 "QQ 已提交 {} 条，{} 条失败：{}".format(
@@ -336,7 +336,7 @@ class DashboardPushPage(DashboardPage):
                 if key == "dingtalk_subscribers" and (record.get("webhook") or record.get("secret")):
                     show_vault(self.dashboard, action="credential", resume=remove_record)
                     return
-                if key == "qmsg_subscribers" and record.get("api_key"):
+                if key == "qmsg_subscribers" and (record.get("app_secret") or record.get("api_key")):
                     show_vault(self.dashboard, action="credential", resume=remove_record)
                     return
                 remove_record()
@@ -655,42 +655,69 @@ class DashboardPushPage(DashboardPage):
         editing = subscriber_index is not None
         original = dict(self.push_settings["qmsg_subscribers"][subscriber_index]) if editing else {}
         name = self._configure_component(SettingsLineEdit(str(original.get("name", ""))), track=False)
-        api_key = self._configure_component(SensitiveLineEdit(str(original.get("api_key", ""))), track=False)
-        group = self._configure_component(SettingsLineEdit(str(original.get("group", ""))), track=False)
+        from dashboard.qq_binding import QQBinding
+        from subscriptionService import validate_qq_bot
+
+        app_id = self._configure_component(SettingsLineEdit(str(original.get("app_id", ""))), track=False)
+        secret = self._configure_component(SensitiveLineEdit(original.get("app_secret", "")), track=False)
+        status = MarkdownLabel("已绑定" if original.get("group_openid") else "尚未绑定")
+        snapshot = self.push_settings.snapshot
+
+        def cancel():
+            for binding in status.findChildren(QQBinding):
+                binding.stop()
+
+        for control in (name, app_id, secret):
+            control.textChanged.connect(cancel)
 
         def commit():
-            from subscriptionService import validate_qmsg_subscriber
+            cancel()
             subscriber = {
                 **original,
                 "name": name.text().strip(),
-                "api_key": api_key.text().strip(),
-                "group": group.text().strip(),
+                "app_id": app_id.text().strip(),
+                "app_secret": secret.text().strip(),
                 "enabled": original.get("enabled", True),
             }
+            subscriber.pop("api_key", None)
+            subscriber.pop("group", None)
             if not subscriber["name"]:
-                self.dashboard.show_message_popup("信息不完整", "请填写接收目标名称")
+                status.setText("请填写接收目标名称")
                 return
             try:
-                validate_qmsg_subscriber(subscriber)
+                validate_qq_bot(subscriber)
             except ValueError as error:
-                self.dashboard.show_message_popup("接收目标无效", str(error))
+                status.setText(str(error))
                 return
-            for index, existing in enumerate(self.push_settings.get("qmsg_subscribers", [])):
-                if (index != subscriber_index
-                        and existing.get("api_key") == subscriber["api_key"]
-                        and existing.get("group", "") == subscriber["group"]):
-                    self.dashboard.show_message_popup("接收目标已存在", "该 API Key 和群号组合已添加")
+
+            def complete(group):
+                if snapshot != self.push_settings.snapshot:
+                    status.setText("推送配置已变化，请重新打开")
                     return
-            if self._save_subscriber("qmsg_subscribers", subscriber_index, subscriber):
-                self.status.setText("已{}接收目标：{}".format("编辑" if editing else "添加", subscriber["name"]))
-                self.dashboard.close_popup_page()
+                for index, existing in enumerate(self.push_settings["qmsg_subscribers"]):
+                    if (index != subscriber_index and existing.get("app_id") == subscriber["app_id"]
+                            and existing.get("group_openid") == group):
+                        status.setText("该机器人已绑定此群")
+                        return
+                subscriber["group_openid"] = group
+                if self._save_subscriber("qmsg_subscribers", subscriber_index, subscriber):
+                    self.status.setText("已绑定 QQ 群：{}".format(subscriber["name"]))
+                    self.dashboard.close_popup_page()
+                else:
+                    status.setText(self.status.text())
+
+            QQBinding(status, complete).start(subscriber)
+
+        def close():
+            cancel()
+            self.dashboard.close_popup_page()
 
         self.dashboard.show_top_level_popup(
             "编辑接收目标" if editing else "添加接收目标",
-            description="注意：若填写群号，**此处的群号应该在 Qmsg 酱的控制台中已经绑定**",
+            description="请先将机器人加入目标群，点击绑定后按提示发送验证码，验证成功后自动保存",
             entries=_load_dashboard_entries("popup/push/qmsg_subscriber.json", {
-                "name": name, "api_key": api_key, "group": group,
-                "close_popup_page": self.dashboard.close_popup_page, "commit": commit, "accent": ACCENT,
+                "name": name, "app_id": app_id, "app_secret": secret, "status": status,
+                "close_popup_page": close, "commit": commit, "accent": ACCENT,
             }),
         )
 
