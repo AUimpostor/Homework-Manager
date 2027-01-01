@@ -1204,7 +1204,7 @@ class DashboardPushPage(DashboardPage):
         if person is None:
             person = next(
                 iter(enabled_subscribers(self.push_settings.get("subscribers", []))),
-                {"nickname": "预览", "salutation": "您好", "email": ""},
+                {"nickname": "预览", "salutation": "你好", "email": ""},
             )
         preview_person = dict(person)
         preview_person["nickname"] = "（昵称）"

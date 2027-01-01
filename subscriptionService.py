@@ -422,7 +422,7 @@ def _render_push_content(settings, person, sections, app_config, now):
     title = str(settings.get("title_template", DEFAULTS["title_template"]))
     body_template = str(settings.get("body_template", DEFAULTS["body_template"]))
     if not person.get("salutation"):
-        body_template = body_template.replace("%n% %t%，您好", "%n%，您好")
+        body_template = body_template.replace("%n% %t%，你好", "%n%，你好")
     body = body_template
     safe_body = body_template
     for token, value in replacements.items():
