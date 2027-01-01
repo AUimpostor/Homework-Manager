@@ -381,7 +381,7 @@ class DashboardPackagePageMixin:
     def global_search_entries(self):
         return [{
             "title": self.CATEGORY_DEFINITIONS[0]["display_name"],
-            "description": self.CATEGORY_DEFINITIONS[0]["content"],
+            "description": self.CATEGORY_DEFINITIONS[0].get("content", ""),
             "glyph": self.CATEGORY_DEFINITIONS[0]["glyph"],
             "target": ("component_page", 0, None),
         }]

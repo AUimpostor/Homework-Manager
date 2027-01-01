@@ -78,6 +78,7 @@ class ComponentPackage:
     required: bool = False
     icon_assets: dict = field(default_factory=dict, repr=False)
     templates: dict = field(default_factory=dict)
+    categories: dict = field(default_factory=dict)
 
     def route(self, page_id):
         return page_id if ":" in page_id else f"{self.id}:{page_id}"
@@ -86,36 +87,11 @@ class ComponentPackage:
 _BUILTIN_ROOT = Path(__file__).resolve().parents[2] / "built-in_component"
 
 
-def _registry_document():
-    if getattr(sys, "frozen", False):
-        from _hwm_builtin_components import DOCUMENTS
-        return _decode(DOCUMENTS["registry.json"].encode("utf-8"))
-    return _decode((_BUILTIN_ROOT / "registry.json").read_bytes())
-
-
-@lru_cache(maxsize=1)
-def builtin_registry():
-    registry = _registry_document()
-    for key, policy in registry.items():
-        _identifier(key, "内置组件 ID")
-        if any(type(policy.get(k)) is not bool for k in ("required", "default_enabled")):
-            raise ValueError(f"内置组件策略无效：{key}")
-    return registry
-
-
-def builtin_enabled(config, key):
-    policy = builtin_registry()[key]
-    states = config.get("builtin_components")
-    value = states.get(key) if isinstance(states, dict) else None
-    return policy["required"] or (value if isinstance(value, bool) else policy["default_enabled"])
-
-
-def active_builtin_enabled(config, key):
-    snapshot = os.environ.get("HWM_ACTIVE_BUILTINS")
-    if snapshot is not None:
-        return key in json.loads(snapshot)
-    return builtin_enabled(config, key)
-
+# Keep legacy IDs reserved so external packages cannot inherit old identities.
+_RESERVED_IDS = {
+    "hwm", "hwm_settings", "hwm_app", "hwm_assignment", "hwm_push",
+    "hwm_preview", "hwm_desktop", "hwm_data",
+}
 
 def active_external_components(path):
     snapshot = os.environ.get("HWM_ACTIVE_COMPONENTS")
@@ -128,9 +104,8 @@ def builtin_packages():
 
 
 def _read_builtin_packages():
-    packages = {key: _read_definition(_BUILTIN_ROOT / key, builtin=True) for key in builtin_registry()}
-    assets = {key: package.icon_assets for key, package in packages.items()}
-    return {key: _resolve_icons(package, assets) for key, package in packages.items()}
+    package = _read_definition(_BUILTIN_ROOT / "hwm", builtin=True)
+    return {"hwm": _resolve_icons(package, {"hwm": package.icon_assets})}
 
 
 def component_fingerprint(directory, package):
@@ -475,7 +450,7 @@ def parse_component_manifest(manifest, *, allow_builtin=False):
     _fields(manifest, {"id", "name", "description", "details", "version", "author", "website",
                        "icon", "permissions", *ITEM_GROUPS})
     package_id = _identifier(manifest.get("id"), "组件 ID")
-    if not allow_builtin and package_id in builtin_registry():
+    if not allow_builtin and package_id in _RESERVED_IDS:
         raise ValueError(f"组件 ID {package_id} 已保留")
     permissions = manifest.get("permissions", [])
     allowed_permissions = {"open_web", "open_location", "open_file", "cmd", "powershell", "admin", "worker"}
@@ -959,6 +934,72 @@ def _entries(
             raise ValueError(f"不支持的组件页面条目：{kind!r}")
 
 
+def _builtin_category(file, category):
+    path = PurePosixPath(file)
+    if len(path.parts) != 4 or path.parts[:2] != ("components", "pages"):
+        raise ValueError(f"{file}：分类须位于页面分组目录下")
+    _fields(category, {"id", "display_name", "glyph", "index", "content"})
+    title = _string(category.get("display_name"), "分类名称")
+    glyph = _string(category.get("glyph"), "分类图标")
+    if not _ICON_CODE.fullmatch(glyph):
+        raise ValueError(f"{file}：分类图标须为 MDL2 编码")
+    index = category.get("index")
+    if type(index) is not int or index < 0:
+        raise ValueError(f"{file}：分类位置须为非负整数")
+    return {
+        "id": _identifier(category.get("id", path.stem), "分类 ID"),
+        "display_name": title, "glyph": chr(int(glyph, 16)),
+        "content": _string(category["content"], "分类说明") if "content" in category else "",
+        "index": index, "template": path.relative_to("components/pages").as_posix(),
+    }
+
+
+def _validate_builtin_home(entries):
+    fields = {
+        "heading": ("label",), "search": ("placeholder",),
+        "cards": ("title", "description", "glyph"),
+        "unlock": ("title", "description", "glyph"),
+        "menu": ("label", "icon"),
+    }
+    for entry in entries:
+        kind = _string(entry.get("type"), "首页条目类型")
+        if kind not in fields:
+            raise ValueError(f"未知或重复的首页条目：{kind}")
+        for key in fields.pop(kind):
+            _string(entry.get(key), f"首页 {kind}.{key}")
+        if kind in ("heading", "search"):
+            if type(entry.get("gap")) is not int or not 0 <= entry["gap"] <= 20:
+                raise ValueError(f"首页间距无效：{kind}")
+        if kind == "menu":
+            choices = entry.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError("首页菜单不能为空")
+            for choice in choices:
+                _fields(choice, {"label", "icon", "callback"})
+                _string(choice.get("label"), "首页菜单标题")
+                if choice.get("callback") not in ({"$binding": action} for action in ("close", "exit", "restart")):
+                    raise ValueError("无效的首页菜单动作")
+    if fields:
+        raise ValueError(f"缺少首页条目：{', '.join(fields)}")
+
+
+def _validate_entry_conditions(entries):
+    rows = [item for entry in entries for item in (entry, *entry.get("children", ()))]
+    sources = {
+        (field, row[field]) for row in rows if row.get("control_type") in ("switch", "combo")
+        for field in ("key", "id") if field in row
+    }
+    for row in rows:
+        for field in ("visible_when", "enabled_when"):
+            if field in row:
+                rule = row[field]
+                _fields(rule, {"key", "id", "equals"})
+                source = "key" if "key" in rule else "id"
+                if ("key" in rule and "id" in rule
+                        or (source, _string(rule.get(source), "条件控件")) not in sources):
+                    raise ValueError(f"{field} 须引用同页开关或下拉框")
+
+
 def _read_definition(path, *, builtin=False):
     path = Path(path)
     embedded = builtin and getattr(sys, "frozen", False)
@@ -1025,11 +1066,11 @@ def _read_definition(path, *, builtin=False):
                 "包含当前版本无法识别的定义文件（定义文件须使用 .json）："
                 + ", ".join(ignored_definitions)
             )
-        if len(pages) > 16:
+        if not builtin and len(pages) > 16:
             raise ValueError("组件包最多包含 16 个页面")
         page_ids = {f"{package_id}:{PurePosixPath(file).relative_to('components/pages').with_suffix('').as_posix()}" for file in pages}
         popup_ids = {f"{package_id}:{PurePosixPath(file).relative_to('components/popups').with_suffix('').as_posix()}" for file in popup_files}
-        if len(popup_files) > 16:
+        if not builtin and len(popup_files) > 16:
             raise ValueError("组件包最多包含 16 个浮窗")
         for route in page_ids | popup_ids:
             if not _ROUTE.fullmatch(route):
@@ -1055,37 +1096,72 @@ def _read_definition(path, *, builtin=False):
                 _validate_run_action(item.get("run"), data_defaults, permissions,
                                      archive_files, runtime_enabled=bool(runtime))
         if builtin:
-            # Only the host registry may bind templates to native Python callbacks.
-            if package_id != path.name:
+            if package_id != "hwm" or package_id != path.name:
                 raise ValueError(f"内置组件 ID 不匹配：{path.name}")
             templates = {}
+            categories = {}
+            positions = set()
+            category_ids = set()
             for file in pages + popup_files:
                 document = _read_member(archive, file)
+                if "category" in document:
+                    category = _builtin_category(file, document["category"])
+                    route = category["template"].removesuffix(".json")
+                    position = (route.split("/")[0], category["index"])
+                    if position in positions:
+                        raise ValueError(f"{file}：分类位置重复")
+                    positions.add(position)
+                    key = (position[0], category["id"])
+                    if key in category_ids:
+                        raise ValueError(f"{file}：分类 ID 重复")
+                    category_ids.add(key)
+                    categories[route] = category
                 entries = document.get("entries")
                 if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
                     raise ValueError(f"{file}：entries 必须是对象列表")
+                if "category" in document:
+                    _validate_entry_conditions(entries)
                 templates[file] = document
+            _validate_builtin_home(templates.get("components/pages/home.json", {}).get("entries", []))
+            groups = {group for group, _ in positions}
+            for group in groups:
+                indices = sorted(index for owner, index in positions if owner == group)
+                if indices != list(range(len(indices))):
+                    raise ValueError(f"分类位置须从 0 开始连续排列：{group}")
             cards = []
             for file in sorted(names):
                 if not file.startswith("components/home_cards/") or not file.endswith(".json"):
                     continue
                 card = _read_member(archive, file)
-                _fields(card, {"page", "component", "title", "description", "glyph"})
+                _fields(card, {"page", "component", "title", "description", "glyph", "controller", "search_title"})
                 _string(card.get("title"), "卡片标题")
                 _string(card.get("description"), "卡片说明")
                 _validate_icon(card.get("glyph"), "卡片图标")
-                target = {"hwm_preview": "assignment_preview", "hwm_desktop": "desktop"}.get(package_id)
-                if target:
-                    if card.get("component") != target or "page" in card:
+                if "component" in card:
+                    if (card["component"] not in ("assignment_preview", "desktop")
+                            or {"page", "controller", "search_title"} & card.keys()):
                         raise ValueError(f"内置组件卡片目标无效：{file}")
-                elif "component" in card or not str(card.get("page")).startswith(
-                    f"hwm:{package_id.removeprefix('hwm_')}/"
-                ):
-                    raise ValueError(f"内置组件卡片目标无效：{file}")
+                else:
+                    route = card.get("page")
+                    if (not isinstance(route, str) or not route.startswith("hwm:")
+                            or route[4:] not in categories):
+                        raise ValueError(f"内置组件卡片目标无效：{file}")
+                    group = route[4:].split("/")[0]
+                    if group not in groups:
+                        raise ValueError(f"重复的内置页面组：{group}")
+                    groups.remove(group)
+                    if not re.fullmatch(r"[a-z][a-z0-9_]*\.Dashboard[A-Za-z]+Page",
+                                        _string(card.get("controller"), "内置页面控制器")):
+                        raise ValueError(f"无效的内置页面控制器：{file}")
+                    if "search_title" in card:
+                        _string(card["search_title"], "页面搜索标题")
                 cards.append(card)
+            if groups:
+                raise ValueError(f"页面组缺少首页入口：{', '.join(sorted(groups))}")
             return ComponentPackage(
-                filename=path.name, builtin=True, required=builtin_registry()[package_id]["required"],
-                icon_assets=icon_assets, templates=templates, home_cards=tuple(cards), data_defaults=data_defaults,
+                filename=path.name, builtin=True, required=True,
+                icon_assets=icon_assets, templates=templates, categories=categories,
+                home_cards=tuple(cards), data_defaults=data_defaults,
                 runtime=runtime, **metadata,
             )
         definitions = []

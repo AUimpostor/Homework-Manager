@@ -26,6 +26,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
 from config import component_custom_directory, read_shared_bytes, replace_with_retry
+from dashboard.builtin_pages import _load_dashboard_entries
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.navigation import DashboardPageRegistration
 from dashboard.resources import APPLICATION_DIR
@@ -263,15 +264,11 @@ class DashboardComponentHost:
                     self.close_popup_page()
                     execute_once()
 
-                confirmation = [
-                    {"type": "text", "text": f"{package.name}（{package.id}）已获准执行此操作，现请求本次以管理员身份运行"},
-                    {"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS["admin"][1]},
-                    {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
-                    {"type": "actions", "footer": True, "buttons": [
-                        {"label": "允许管理员运行", "callback": confirm_admin},
-                        {"label": "以普通权限运行", "callback": execute_without_admin, "color": ACCENT},
-                    ]},
-                ]
+                confirmation = _load_dashboard_entries("popup/app/once_admin.json", {
+                    "request": f"{package.name}（{package.id}）已获准执行此操作，现请求本次以管理员身份运行",
+                    "explanation": SENSITIVE_COMPONENT_PERMISSIONS["admin"][1],
+                    "confirm": confirm_admin, "normal": execute_without_admin, "accent": ACCENT,
+                })
                 self.show_top_level_popup("授权一次敏感权限", entries=confirmation)
 
             def allow_once():
@@ -286,15 +283,11 @@ class DashboardComponentHost:
                     ask_admin_once()
 
                 labels = "、".join(SENSITIVE_COMPONENT_PERMISSIONS[key][0] for key in sensitive)
-                confirmation = [
-                    {"type": "text", "text": f"{package.name}（{package.id}）会被授权一次操作权限：{labels}"},
-                    *[{"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS[key][1]} for key in sensitive],
-                    {"type": "text", "text": "这是一项敏感权限，请在确认信任此组件后再授权！"},
-                    {"type": "actions", "footer": True, "buttons": [
-                        {"label": "允许此操作", "callback": confirm_operation},
-                        {"label": "取消", "callback": self.close_popup_page, "color": ACCENT},
-                    ]},
-                ]
+                confirmation = _load_dashboard_entries("popup/app/once_operation.json", {
+                    "request": f"{package.name}（{package.id}）会被授权一次操作权限：{labels}",
+                    "confirm": confirm_operation, "close": self.close_popup_page, "accent": ACCENT,
+                })
+                confirmation[1:1] = [{"type": "text", "text": SENSITIVE_COMPONENT_PERMISSIONS[key][1]} for key in sensitive]
                 self.show_top_level_popup("授权一次敏感权限", entries=confirmation)
 
             buttons = []
@@ -305,18 +298,13 @@ class DashboardComponentHost:
             buttons.append({
                 "label": "确定", "callback": self.close_popup_page, "color": ACCENT,
             })
-            entries = [
-                {"type": "text", "text": blocked_line},
-                {"type": "text", "text": "缺少权限：" + ("、".join(permission_names[permission] for permission in missing) if missing else "未知动作")},
-                {"type": "text", "text": "请在组件详细信息的“管理权限”中授权"},
-                {
-                    "type": "link",
-                    "label": f"转到{package.name}（{package.id}）的详细信息",
-                    "mode": "goto",
-                    "action": lambda: self._open_component_details_from_permission(package),
-                },
-                {"type": "actions", "footer": True, "buttons": buttons},
-            ]
+            entries = _load_dashboard_entries("popup/app/action_blocked.json", {
+                "blocked": blocked_line,
+                "missing": "缺少权限：" + ("、".join(permission_names[permission] for permission in missing) if missing else "未知动作"),
+                "details_label": f"转到{package.name}（{package.id}）的详细信息",
+                "details": lambda: self._open_component_details_from_permission(package),
+                "buttons": buttons,
+            })
             self.show_top_level_popup("组件操作未授权", entries=entries)
             return
         try:
@@ -388,7 +376,7 @@ class DashboardComponentHost:
 
     def set_component_enabled(self, package_id, enabled):
         if package_id in self._builtin_packages:
-            return self._set_builtin_enabled(package_id, enabled)
+            raise ValueError("必要组件不可停用")
         packages, selected, error = self.scan_component_packages()
         if error:
             raise ValueError(error)
