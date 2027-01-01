@@ -15,7 +15,7 @@
 ```text
 pack.json                    组件清单
 components/
-  data.json                  私有数据默认值
+  data.json                  私有数据默认值与打包目录说明
   runtime.json               worker 启动配置
   pages/home.json            页面
   popups/example.json        仪表盘顶层浮窗
@@ -81,7 +81,30 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 ## 数据和输入控件
 
-[data.json](components/components_example/components/data.json) 最多声明 256 个键，默认值可以是字符串、有限数值、布尔值或列表。字符串默认值最多 8000 个 UTF-8 字节。保存结果位于 `data/custom/<组件ID>/state.json`，文件上限 256 KiB。已保存的值优先于默认值，新增键自动使用默认值
+`components/data.json` 只接受两个可选对象 `data` 和 `description`，旧版平铺的数据键须移入 `data`
+
+```json
+{
+  "data": {"study_time": "18:30", "enabled": true},
+  "description": {
+    ".": "组件设置",
+    "profiles/users": "用户档案",
+    "templates": ""
+  }
+}
+```
+
+[data.json](components/components_example/components/data.json)  的 `data` 最多声明 256 个键，默认值可以是字符串、有限数值、布尔值或列表。字符串默认值最多 8000 个 UTF-8 字节。保存结果位于 `data/custom/<组件ID>/state.json`，文件上限 256 KiB。已保存的值优先于默认值，新增键自动使用默认值
+
+`description` 同时声明自动和手动备份的目录范围及说明
+
+- 省略 `description` 时完整打包组件数据，空对象 `{}` 表示不打包该组件的数据
+- 键为相对于 `data/custom/<组件ID>/` 的目录路径，使用 `/` 分隔，递归包含子目录，禁止绝对路径、目录穿越、符号链接和重复目录
+- 特殊键 `.` 只包含根目录直属文件，包括 `state.json`，声明其他目录时不会自动包含该文件
+- 值为说明文本，无说明时填写空字符串
+- TAR 根目录的 `directories.json` 按组件 ID 保存实际打包的目录及说明，导入和导出时可在外层全选或取消全选该组件，也可在“数据信息”中单独选择目录，未声明的组件仍按整体选择
+- 同时声明父子目录时，文件归入最接近它的声明目录，取消子目录后选择父目录不会带上该子目录的文件
+- 仅复制所选目录的数据及说明，恢复时不解压档案根目录的 `directories.json`，无此文件的旧档案仍可使用
 
 每个输入控件都要绑定已声明的键，同一页面或浮窗中的输入控件不能重复绑定。同一个键可在不同页面和浮窗共用。用 `action: "save_data"` 保存当前表单，普通 `run` 动作读取已保存的数据
 
@@ -93,7 +116,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 | `time` | 字符串 | 时间选择器，`output` 默认 `hh:mm`，`ranges` 限定各部分的可选范围 |
 | `browse` | 字符串 | 文件浏览控件，左侧路径输入框，右侧“浏览”按钮，`file_types` 声明可选文件类型 |
 
-例如在 `data.json` 中声明 `"study_time": "18:30"`，再把以下条目放进[数据设置页](components/components_example/components/pages/details.json)的 `entries`
+例如在 `data.json` 的 `data` 中声明 `"study_time": "18:30"`，再把以下条目放进[数据设置页](components/components_example/components/pages/details.json)的 `entries`
 
 ```json
 {
@@ -119,7 +142,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 每项范围可单独设置整数 `minimum` 或 `maximum`，包含端点。一起使用月和日时，须保证每个可选年月都有可选日期
 
-`browse` 控件左侧为可手动输入的路径文本框，右侧“浏览”按钮打开文件选择对话框，省略 `file_types` 时显示所有文件。例如在 `data.json` 中声明 `"report_path": ""`，再把以下条目放进页面或浮窗的 `entries`
+`browse` 控件左侧为可手动输入的路径文本框，右侧“浏览”按钮打开文件选择对话框，省略 `file_types` 时显示所有文件。例如在 `data.json` 的 `data` 中声明 `"report_path": ""`，再把以下条目放进页面或浮窗的 `entries`
 
 ```json
 {
@@ -189,7 +212,7 @@ SVG 和 ICO 共用上述规则。只写文件名，不允许路径、子目录�
 
 ## 卡片列表
 
-卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 和 `schema.add_icon` 也可按条件选择图标，例如 `{"field":"enabled","enabled":"example_icon.svg","disabled":"E711"}`，字段值为 `false` 时使用 `disabled`，两个分支均使用上述字符串语法。
+卡片列表可用 `data` 提供静态记录，或用 `data_key` 引用 `components/data.json` 的 `data` 中声明的列表默认值。两者不能同时指定，列表最多 64 条记录，每条记录是简单字段组成的对象。`schema.item` 指定 `title` 和可选的 `subtitle` 字段，`schema.key` 指定稳定标识字段。`schema.icon` 和 `schema.add_icon` 也可按条件选择图标，例如 `{"field":"enabled","enabled":"example_icon.svg","disabled":"E711"}`，字段值为 `false` 时使用 `disabled`，两个分支均使用上述字符串语法。
 
 绑定数据键后，可用 `schema.reorder: true` 启用拖动排序并自动保存。`schema.expandable.actions` 提供卡片展开后的按钮，支持普通按钮的 `open_page`、`open_popup`、`run`、`save_data` 和 `close_popup`，也支持 `{"label":"切换状态","action":"toggle_field","field":"enabled"}` 和 `{"label":"删除","action":"delete_record"}`，这两个数据动作会立即保存。`toggle_field` 操作的字段必须是布尔值。`schema.add_entry: true` 显示添加入口，`add_title` 设置标题，`add_action` 指定普通按钮动作，例如打开组件浮窗。外部运行动作仍需声明对应权限。完整示例见 `components/components_example/components/pages/cards.json`。
 
@@ -316,7 +339,7 @@ ZIP 和文件夹组件都只从包内 `scripts/` 目录提取对应的 `.cmd` �
 {"type":"page","id":"components_example:details"}
 ```
 
-`save_data` 只能更新 `components/data.json` 中声明的键，值类型须与默认值相符，未提交的键保持原值。`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。标准输出每行必须是 UTF-8 JSON，单行上限 64 KiB。每条消息后及时刷新输出，调试日志写到标准错误
+`save_data` 只能更新 `components/data.json` 的 `data` 中声明的键，值类型须与默认值相符，未提交的键保持原值。`open_web` 需要 `open_web` 权限，`page` 只能切换到当前组件自己的页面。标准输出每行必须是 UTF-8 JSON，单行上限 64 KiB。每条消息后及时刷新输出，调试日志写到标准错误
 
 自动运行的 `invoke` 消息额外包含 `request_id`。完成数据写入后，worker 应逐次返回同一标识的 `completed`，失败时将 `success` 设为 `false`。退出动作没有回执时会等待至超时。后台没有连接仪表盘时，worker 可以保存组件数据，交互消息不会唤起界面。
 

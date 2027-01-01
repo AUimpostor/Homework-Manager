@@ -1,3 +1,4 @@
-{"entries": [{"type": "checkbox", "control": {"$binding": "control"}, "link": {
-  "label": "查看数据所属组件的详细信息", "action": {"$binding": "details"}
-}}]}
+{"entries": [{"type": "checkbox", "control": {"$binding": "control"}, "links": [
+  {"$if": "has_info", "label": "数据信息", "action": {"$binding": "info"}},
+  {"label": "查看组件信息", "action": {"$binding": "details"}}
+]}]}

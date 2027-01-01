@@ -17,6 +17,7 @@
 
 import copy
 import hashlib
+import io
 import ctypes
 import json
 import mmap
@@ -1156,20 +1157,123 @@ def create_config_backup(application_dir):
     return backup
 
 
-def custom_directory_hash(application_dir):
+_DIRECTORY_INFO = "directories.json"
+_DIRECTORY_INFO_LIMIT = 4 * 1024 * 1024
+
+
+def _invalid_custom_part(part):
+    return (
+        part in ("", ".", "..") or part.endswith((".", " "))
+        or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in part)
+        or (ntpath.isreserved(part) if hasattr(ntpath, "isreserved")
+            else PureWindowsPath(part).is_reserved())
+    )
+
+
+def validate_directory_descriptions(value):
+    if not isinstance(value, dict):
+        raise ValueError("自定义数据目录说明必须是对象")
+    seen = set()
+    for path, description in value.items():
+        if (not isinstance(path, str) or not isinstance(description, str)
+                or path.casefold() in seen
+                or (path != "." and any(_invalid_custom_part(p) for p in path.split("/")))):
+            raise ValueError(f"无效的自定义数据目录说明：{path}")
+        seen.add(path.casefold())
+    return value
+
+
+def _declared_directory(parts, lookup):
+    """Assign a file to the closest declared ancestor, keeping root files separate."""
+    if not parts:
+        return lookup.get(".")
+    for length in range(len(parts), 0, -1):
+        key = lookup.get("/".join(parts[:length]).casefold())
+        if key is not None:
+            return key
+    return None
+
+
+def _custom_backup_contents(application_dir):
+    from dashboard.components.packages import builtin_packages, discover_components
+
     custom_dir = custom_data_directory(application_dir)
+    files, descriptions = [], {}
     if not custom_dir.is_dir():
-        return None
-    files = sorted(path for path in custom_dir.rglob("*") if path.is_file())
+        return custom_dir, files, descriptions
+    packages = (*builtin_packages().values(), *discover_components(Path(application_dir) / "components"))
+    rules = {p.id: p.data_descriptions for p in packages if p.id and p.data_descriptions is not None}
+    lookups = {name: {key.casefold(): key for key in paths} for name, paths in rules.items()}
+
+    def collect(directory):
+        if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+            return
+        relative = directory.relative_to(custom_dir)
+        component = relative.parts[0] if relative.parts else None
+        allowed = rules.get(component.casefold()) if component else None
+        if allowed is not None:
+            root = custom_dir / component
+            key = _declared_directory(relative.parts[1:], lookups[component.casefold()])
+            if key is None and not any((root / path).is_relative_to(directory) for path in allowed):
+                return
+        for path in directory.iterdir():
+            if path.is_symlink():
+                continue
+            if path.is_dir():
+                collect(path)
+            elif path.is_file():
+                if component is None and path.name.casefold() == _DIRECTORY_INFO:
+                    raise ValueError("自定义数据根目录中的 directories.json 为档案保留文件名")
+                if allowed is not None:
+                    if key is None:
+                        continue
+                    descriptions.setdefault(component, {})[key] = allowed[key]
+                files.append(path)
+
+    collect(custom_dir)
+    return custom_dir, sorted(files), descriptions
+
+
+def _directory_info_bytes(descriptions):
+    raw = json.dumps(descriptions, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+    if len(raw) > _DIRECTORY_INFO_LIMIT:
+        raise ValueError("自定义数据目录说明过大")
+    return raw
+
+
+def _write_directory_info(archive, descriptions):
+    if descriptions:
+        import tarfile
+        raw = _directory_info_bytes(descriptions)
+        info = tarfile.TarInfo(_DIRECTORY_INFO)
+        info.size = len(raw)
+        archive.addfile(info, io.BytesIO(raw))
+
+
+def _write_custom_backup(backup, custom_dir, files, descriptions):
+    with _archive_target(backup, validate_custom_archive) as target:
+        with _open_custom_archive(fileobj=target, mode="w") as archive:
+            _write_directory_info(archive, descriptions)
+            for path in files:
+                archive.add(path, arcname=path.relative_to(custom_dir).as_posix(), recursive=False)
+
+
+def custom_directory_hash(application_dir):
+    return _custom_contents_hash(*_custom_backup_contents(application_dir))
+
+
+def _custom_contents_hash(custom_dir, files, descriptions):
     if not files:
         return None
     hasher = hashlib.sha256()
+    if descriptions:
+        hasher.update(_directory_info_bytes(descriptions))
     for path in files:
         hasher.update(
             str(path.relative_to(custom_dir)).encode("utf-8", "replace")
         )
         hasher.update(b"\0")
-        hasher.update(path.read_bytes())
+        hasher.update(read_shared_bytes(path))
     return hasher.hexdigest()
 
 
@@ -1183,7 +1287,8 @@ def _open_custom_archive(*args, **kwargs):
 def create_custom_backup(application_dir, force=False):
     """仅在自定义数据内容变化时打包一份 tar 档案"""
     ensure_backup_layout(application_dir)
-    current_hash = custom_directory_hash(application_dir)
+    contents = _custom_backup_contents(application_dir)
+    current_hash = _custom_contents_hash(*contents)
     if current_hash is None:
         return None
     directory = backup_directory(application_dir, "custom")
@@ -1198,12 +1303,7 @@ def create_custom_backup(application_dir, force=False):
     if current_hash == last_hash and not force:
         return None
     backup = next_backup_path(directory, ".tar", automatic=True)
-    custom_dir = custom_data_directory(application_dir)
-    with _open_custom_archive(backup, "w") as tar:
-        for path in sorted(
-            item for item in custom_dir.rglob("*") if item.is_file()
-        ):
-            tar.add(path, arcname=str(path.relative_to(custom_dir)))
+    _write_custom_backup(backup, *contents)
     state_file.write_text(
         json.dumps({"hash": current_hash}, ensure_ascii=False, indent=4),
         encoding="utf-8",
@@ -1231,13 +1331,7 @@ def create_manual_backup(application_dir, backup_type, name):
             raise FileNotFoundError(str(source))
         shutil.copy2(source, backup)
     else:
-        custom_dir = custom_data_directory(application_dir)
-        with _open_custom_archive(backup, "w") as tar:
-            if custom_dir.is_dir():
-                for path in sorted(
-                    item for item in custom_dir.rglob("*") if item.is_file()
-                ):
-                    tar.add(path, arcname=str(path.relative_to(custom_dir)))
+        _write_custom_backup(backup, *_custom_backup_contents(application_dir))
     return backup
 
 
@@ -1273,15 +1367,7 @@ def _custom_archive_members(archive):
             or ".." in path.parts
             or not (member.isfile() or member.isdir())
             or (not path.parts and not member.isdir())
-            or any(
-                part.endswith((".", " "))
-                or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in part)
-                or (
-                    ntpath.isreserved(part) if hasattr(ntpath, "isreserved")
-                    else PureWindowsPath(part).is_reserved()
-                )
-                for part in path.parts
-            )
+            or any(_invalid_custom_part(part) for part in path.parts)
         ):
             raise ValueError(f"TAR 包含不支持的路径或文件类型：{member.name}")
         key = tuple(part.casefold() for part in path.parts)
@@ -1298,25 +1384,48 @@ def _custom_archive_members(archive):
 
 def _custom_archive_groups(archive):
     groups = {}
+    descriptions = {}
     for member in _custom_archive_members(archive):
         parts = PurePosixPath(member.name).parts
         if not parts:
+            continue
+        if len(parts) == 1 and parts[0].casefold() == _DIRECTORY_INFO and member.isfile():
+            from dashboard.components import unique_json_keys
+            if member.size > _DIRECTORY_INFO_LIMIT:
+                raise ValueError("自定义数据目录说明过大")
+            with archive.extractfile(member) as stream:
+                try:
+                    descriptions = json.load(stream, object_pairs_hook=unique_json_keys)
+                except RecursionError as error:
+                    raise ValueError("自定义数据目录说明嵌套过深") from error
+            if not isinstance(descriptions, dict):
+                raise ValueError("自定义数据目录说明无效")
             continue
         directory = parts[0] if len(parts) > 1 or member.isdir() else "."
         groups.setdefault(directory, []).append(member)
     archive.fileobj.seek(archive.offset)
     if archive.fileobj.read(1024) != bytes(1024):
         raise ValueError("TAR 不完整或结束标记无效")
-    return groups
+    for component, entries in descriptions.items():
+        if component not in groups or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", component.casefold()):
+            raise ValueError("自定义数据目录说明中的组件无效")
+        validate_directory_descriptions(entries)
+    return groups, descriptions
+
+
+def custom_archive_details(path):
+    with _open_custom_archive(path, "r:") as archive:
+        groups, descriptions = _custom_archive_groups(archive)
+        return sorted(groups, key=str.casefold), descriptions
 
 
 def validate_custom_archive(path):
     """Return top-level directories, using '.' for loose files at the root."""
-    with _open_custom_archive(path, "r:") as archive:
-        return sorted(_custom_archive_groups(archive), key=str.casefold)
+    return custom_archive_details(path)[0]
 
 
 def copy_custom_archive(source, destination, directories):
+    """Accept component names or a mapping to selected paths (None for whole groups)."""
     selected = set(directories)
     if not selected:
         raise ValueError("请至少选择一个数据目录")
@@ -1324,10 +1433,36 @@ def copy_custom_archive(source, destination, directories):
         raise ValueError("请选择与原档案不同的保存位置")
     with _archive_target(destination, validate_custom_archive) as target:
         with _open_custom_archive(source, "r:") as archive:
-            groups = _custom_archive_groups(archive)
+            groups, descriptions = _custom_archive_groups(archive)
             if selected - groups.keys():
                 raise ValueError("档案中的数据目录已变化，请重新选择")
+            metadata = {}
+            for name in selected:
+                requested = directories[name] if isinstance(directories, dict) else None
+                declared = descriptions.get(name)
+                if requested is None:
+                    if declared:
+                        metadata[name] = declared
+                    continue
+                if not requested or not declared or not set(requested) <= declared.keys():
+                    raise ValueError("档案中的数据目录已变化，请重新选择")
+                lookup = {key.casefold(): key for key in declared}
+                included = {}
+                members = []
+                for member in groups[name]:
+                    if not member.isfile():
+                        continue
+                    parts = PurePosixPath(member.name).parts[1:-1]
+                    key = _declared_directory(parts, lookup)
+                    if key in requested:
+                        members.append(member)
+                        included[key] = declared[key]
+                if not members:
+                    raise ValueError("所选目录中没有数据，请重新选择")
+                groups[name] = members
+                metadata[name] = included
             with _open_custom_archive(fileobj=target, mode="w") as output:
+                _write_directory_info(output, metadata)
                 for directory, members in groups.items():
                     if directory not in selected:
                         continue
@@ -1344,7 +1479,8 @@ def restore_custom_backup(application_dir, path):
     custom_dir.mkdir(parents=True, exist_ok=True)
     root_resolved = custom_dir.resolve()
     with _open_custom_archive(path, "r:") as tar:
-        members = _custom_archive_members(tar)
+        groups, _ = _custom_archive_groups(tar)
+        members = [member for group in groups.values() for member in group]
         for member in members:
             target = (custom_dir / member.name).resolve()
             if target != root_resolved and root_resolved not in target.parents:

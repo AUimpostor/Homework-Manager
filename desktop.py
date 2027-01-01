@@ -51,7 +51,7 @@ from desktop_window_rules import WindowRules
 from config import (
     DESKTOP_DATE_TOKENS, DESKTOP_TIME_TOKENS, DESKTOP_INFO_SIZES, desktop_info_order,
     DESKTOP_EXIT_ACTIONS, desktop_exit_preferences, desktop_exit_needs_confirmation,
-    backup_display_name, backup_modified_time, list_backups,
+    backup_display_name, backup_modified_time, custom_directory, list_backups,
     DESKTOP_RESTART_KEYS, load_assignment_data, load_config,
     numbered_assignments,
 )
@@ -101,6 +101,8 @@ from runtime import (
 
 TITLE = f"{APP_NAME} 桌面"
 ASSIGNMENTS = CONFIG_FILE.with_name("assignment.json")
+WORKSPACE = custom_directory(APPLICATION_DIR) / "desktop_workspace"
+_WORKSPACE_LOCK = threading.Lock()
 INFO_TILE = "\0desktop_info"
 ALIGN = Qt.AlignmentFlag
 INFO_ALIGNMENT = {"left": ALIGN.AlignLeft, "center": ALIGN.AlignHCenter, "right": ALIGN.AlignRight}
@@ -197,10 +199,26 @@ class _ShellFileOperation(ct.Structure):
     ]
 
 
-def _transfer_to_folder(owner, paths, destination, move):
+def _workspace_targets(paths, destination):
+    # Reserve names within the batch too, so each tile points to its own file.
+    targets = []
+    reserved = set()
+    for path in paths:
+        target = destination / path.name
+        index = 2
+        while target in reserved or os.path.lexists(target):
+            target = destination / f"{path.stem} ({index}){path.suffix}"
+            index += 1
+        reserved.add(target)
+        targets.append(target)
+    return targets
+
+
+def _transfer_to_folder(owner, paths, destination, move, *, workspace=False):
+    targets = []
     try:
-        target = destination.resolve(strict=True)
-        if not target.is_dir():
+        target = destination.resolve(strict=not workspace)
+        if not workspace and not target.is_dir():
             raise NotADirectoryError(str(destination))
         for path in paths:
             source = path.resolve(strict=True)
@@ -211,18 +229,27 @@ def _transfer_to_folder(owner, paths, destination, move):
 
         # SHFileOperationW expects double-NUL terminated lists, including the destination
         sources = ct.create_unicode_buffer("\0".join(map(str, paths)) + "\0")
-        folder = ct.create_unicode_buffer(str(target) + "\0")
+        flags = 0x0040  # FOF_ALLOWUNDO
+        if workspace:
+            target.mkdir(parents=True, exist_ok=True)
+            targets = _workspace_targets(paths, target)
+            flags |= 0x0001  # FOF_MULTIDESTFILES
+            folder = ct.create_unicode_buffer("\0".join(map(str, targets)) + "\0")
+        else:
+            folder = ct.create_unicode_buffer(str(target) + "\0")
         request = _ShellFileOperation(
             owner, 1 if move else 2, ct.cast(sources, wt.LPCWSTR),
-            ct.cast(folder, wt.LPCWSTR), 0x0040,  # FOF_ALLOWUNDO
+            ct.cast(folder, wt.LPCWSTR), flags,
         )
         result = ct.windll.shell32.SHFileOperationW(ct.byref(request))
         if result and not request.aborted:
             raise OSError(f"Windows 文件操作错误 0x{result:X}")
-        return not request.aborted
+        if not workspace and not request.aborted:
+            return paths
     except (OSError, ValueError, RuntimeError) as error:
         show_windows_notification(f"无法将项目放入 {destination}：{error}", "桌面")
-        return False
+    # A cancelled batch can still contain completed moves.
+    return [path for path in targets if path.exists()]
 
 
 def _open_with_tile(target, paths, name):
@@ -3632,13 +3659,13 @@ class Desktop(PopupHost, QWidget):
             return None
         return tile, item["name"], target
 
-    def _choose_transfer(self, point, paths, destination, can_move):
+    def _choose_transfer(self, point, paths, destination, can_move, placement=None):
         menu = AnimatedActionMenu.for_dashboard(self)
-        folder_name = destination.name or str(destination)
-        copy = _menu_icon(menu.addAction(f"复制到“{folder_name}”"), "\uE8C8")
-        move = _menu_icon(menu.addAction(f"移动到“{folder_name}”"), "\uE8DE")
+        label = "桌面工作区" if placement is not None else f"“{destination.name or destination}”"
+        copy = _menu_icon(menu.addAction(f"复制到{label}"), "\uE8C8")
+        move = _menu_icon(menu.addAction(f"移动到{label}"), "\uE8DE")
         move.setEnabled(can_move)
-        shortcut = _menu_icon(menu.addAction(f"在“{folder_name}”创建快捷方式"), "\uE71B")
+        shortcut = _menu_icon(menu.addAction(f"在{label}创建快捷方式"), "\uE71B")
         menu.addSeparator()
         _menu_icon(menu.addAction("取消"), "\uE711")
         selected = menu.exec_at(point)
@@ -3646,29 +3673,42 @@ class Desktop(PopupHost, QWidget):
         if selected in (copy, move):
             move_selected = selected == move
             def check():
-                self.transfer_checked.emit((paths, destination, move_selected, _transfer_size_check(paths)))
+                check_result = _transfer_size_check(paths)
+                if isValid(self):
+                    self.transfer_checked.emit((paths, destination, move_selected, placement, check_result))
             threading.Thread(target=check, daemon=True).start()
+        elif selected == shortcut and placement is not None:
+            self._pin_drop(paths, placement)
         elif selected == shortcut:
             self._start_transfer(paths, destination, None)
         else:
             self._clear_drop_highlight()
 
-    def _start_transfer(self, paths, destination, move):
-        if move is None:
-            def run():
-                self._report_transfer(destination, _create_folder_shortcuts(paths, destination))
-        else:
-            owner = int(self.winId())
+    def _pin_drop(self, paths, placement):
+        group, position = placement
+        if not self.board or self.closing:
+            return
+        if group >= len(self.board["groups"]):
+            group, position = 0, None
+        self.pin(group, paths, position)
 
-            def run():
-                self._report_transfer(destination, _transfer_to_folder(owner, paths, destination, move))
+    def _start_transfer(self, paths, destination, move, placement=None):
+        owner = int(self.winId())
+
+        def run():
+            if move is None:
+                result = paths if _create_folder_shortcuts(paths, destination) else []
+            elif placement is not None:
+                with _WORKSPACE_LOCK:
+                    result = _transfer_to_folder(owner, paths, destination, move, workspace=True)
+            else:
+                result = _transfer_to_folder(owner, paths, destination, move)
+            try:
+                self.transfer_done.emit((destination, result, placement))
+            except RuntimeError:
+                pass
+
         threading.Thread(target=run).start()
-
-    def _report_transfer(self, destination, ok):
-        try:
-            self.transfer_done.emit((destination, ok))
-        except RuntimeError:
-            pass
 
     def _clear_drop_highlight(self):
         self._drop_highlight = None
@@ -3700,12 +3740,16 @@ class Desktop(PopupHost, QWidget):
         tile.animate_tile((_TileEffect.ZOOM, 1., 1.), finish=settle)
 
     def _finish_transfer(self, result):
-        destination, ok = result
+        destination, transferred, placement = result
         if self.closing:
+            return
+        if placement is not None:
+            if transferred:
+                self._pin_drop(transferred, placement)
             return
         if self._drop_highlight == destination:
             self._clear_drop_highlight()
-        if ok:
+        if transferred:
             tile = self._folder_tile(destination)
             if tile is not None:
                 self._pulse_tile(tile)
@@ -3723,9 +3767,11 @@ class Desktop(PopupHost, QWidget):
             _open_with_tile(target, paths, tile_name)
 
     def _finish_transfer_check(self, result):
-        paths, destination, move, (confirm, incomplete) = result
+        if self.closing:
+            return
+        paths, destination, move, placement, (confirm, incomplete) = result
         def start():
-            self._start_transfer(paths, destination, move)
+            self._start_transfer(paths, destination, move, placement)
         if not confirm:
             start()
             return
@@ -3807,26 +3853,28 @@ class Desktop(PopupHost, QWidget):
                 return
             folder = self._folder_at(point)
             app = None if folder else self._app_tile_at(point)
-            if folder or app:
-                position = self.mapToGlobal(point)
-                # Finish the source drag first. Only the shell operation may remove originals.
+            position = self.mapToGlobal(point)
+            # Finish the source drag first. Only the shell operation may remove originals.
+            if app:
+                self._clear_drop_highlight()
+                _, tile_name, target = app
+                QTimer.singleShot(0, self, lambda: self._choose_open_with(
+                    position, paths, tile_name, target))
+            else:
+                can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
                 if folder:
                     destination = folder[1]
-                    can_move = bool(event.possibleActions() & Qt.DropAction.MoveAction)
+                    placement = None
                     # 菜单打开期间保留磁贴高亮，直到取消或传输完成
                     self._drop_highlight = destination
                     self.grid_preview.display(folder[0].geometry())
-                    QTimer.singleShot(0, self, lambda: self._choose_transfer(
-                        position, paths, destination, can_move))
                 else:
                     self._clear_drop_highlight()
-                    _, tile_name, target = app
-                    QTimer.singleShot(0, self, lambda: self._choose_open_with(
-                        position, paths, tile_name, target))
-            else:
-                self._clear_drop_highlight()
-                group, _ = self.slot_at(point)
-                self.pin(group, paths, self.drop_position(point, group, QPoint()))
+                    destination = WORKSPACE
+                    group, _ = self.slot_at(point)
+                    placement = group, self.drop_position(point, group, QPoint())
+                QTimer.singleShot(0, self, lambda: self._choose_transfer(
+                    position, paths, destination, can_move, placement))
             event.setDropAction(Qt.DropAction.CopyAction)
         else:
             self._clear_drop_highlight()

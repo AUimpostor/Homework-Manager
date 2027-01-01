@@ -39,7 +39,7 @@ def package_files():
         "pack.json": json.dumps(manifest),
         "assets/icon/icon.svg": SVG,
         "assets/icon/icon.ico": ICO,
-        "components/data.json": json.dumps({"cards": [{"id": "a", "name": "A"}]}),
+        "components/data.json": json.dumps({"data": {"cards": [{"id": "a", "name": "A"}]}}),
         "components/pages/main.json": json.dumps({
             "title": "Main",
             "entries": [{

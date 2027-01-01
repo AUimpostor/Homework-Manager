@@ -1,1 +1,8 @@
-{}
+{
+  "description": {
+    "desktop": "HWM 桌面的磁贴分组、布局和科目磁贴样式",
+    "desktop_workspace": "复制或移动到 HWM 桌面工作区的文件和文件夹",
+    "display_animation": "作业浮窗的转换动画参数",
+    "title_theme": "作业浮窗的科目标题主题参数"
+  }
+}

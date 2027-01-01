@@ -279,13 +279,14 @@ def build_page_content(
         apply_scale = getattr(checkbox, "apply_scale", None)
         if callable(apply_scale):
             apply_scale(scale)
-        if spec.get("link"):
+        links = spec.get("links") or ([spec["link"]] if spec.get("link") else [])
+        if links:
             row = QHBoxLayout()
             row.setSpacing(round(12 * scale))
             row.addWidget(checkbox)
-            link = add_link(row, spec["link"])
-            link.setWordWrap(True)
-            row.setStretch(1, 1)
+            for link_spec in links:
+                add_link(row, link_spec).setWordWrap(True)
+            row.setStretch(row.count() - 1, 1)
             layout.addLayout(row)
         else:
             layout.addWidget(checkbox)

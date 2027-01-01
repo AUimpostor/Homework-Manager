@@ -38,7 +38,7 @@ from config import (
     next_backup_path,
     restore_backup,
     save_assignment_data,
-    validate_custom_archive,
+    custom_archive_details,
 )
 from dashboard.archives import (
     _read_archive_json,
@@ -370,9 +370,48 @@ class DashboardDataPage(DashboardPage):
             return
         dashboard._ensure_page("app", "components")._show_component_details(package)
 
+    def _show_data_info(self, directory, descriptions, selected, refresh):
+        controls = {}
+        entries = []
+        for path, text in descriptions.items():
+            label = "根目录直属文件 (.)" if path == "." else path
+            control = SettingsSwitch(label, show_state_text=False)
+            control.setChecked(path in selected)
+            controls[path] = control
+            entries.append({"type": "checkbox", "control": control})
+            if text:
+                entries.append({"type": "text", "text": text})
+
+        def confirm():
+            selected.clear()
+            selected.update(path for path, control in controls.items() if control.isChecked())
+            refresh()
+            self.dashboard.close_popup_page()
+
+        header, footer = _load_dashboard_entries("popup/data/custom_directories.json", {
+            "text": f"选择“{directory}”的数据目录", "close": self.dashboard.close_popup_page,
+            "operation": "确定", "confirm": confirm, "accent": ACCENT,
+        })
+        self.dashboard.show_top_level_popup("数据信息", entries=[header, *entries, footer])
+
+    def _bind_directory_selection(self, directory, control, descriptions, selected):
+        def refresh():
+            control.setChecked(len(selected) == len(descriptions))
+            control.setText(f"{directory} 全选 ({len(selected)}/{len(descriptions)})")
+
+        def select_all(checked):
+            selected.clear()
+            if checked:
+                selected.update(descriptions)
+            refresh()
+
+        control.clicked.connect(select_all)
+        refresh()
+        return lambda: self._show_data_info(directory, descriptions, selected, refresh)
+
     def _choose_custom_directories(self, source, operation, callback):
         try:
-            directories = validate_custom_archive(source)
+            directories, descriptions = custom_archive_details(source)
         except (OSError, ValueError, tarfile.TarError, NotImplementedError) as error:
             self.dashboard.show_message_popup(f"{operation}档案失败", str(error))
             return
@@ -382,19 +421,34 @@ class DashboardDataPage(DashboardPage):
 
         entries = []
         controls = {}
+        selections = {}
         for directory in directories:
             label = "根目录下的文件" if directory == "." else directory
             control = SettingsSwitch(label, show_state_text=False)
             control.setChecked(True)
             controls[directory] = control
+            info = None
+            if descriptions.get(directory):
+                selections[directory] = set(descriptions[directory])
+                info = self._bind_directory_selection(
+                    directory, control, descriptions[directory], selections[directory],
+                )
             filename = "custom_directory_root.json" if directory == "." else "custom_directory_component.json"
             entries.extend(_load_dashboard_entries(f"popup/data/{filename}", {
                 "control": control,
+                "has_info": info is not None,
+                "info": info,
                 "details": lambda name=directory: self._show_data_component(name),
             }))
 
         def confirm():
-            selected = [name for name, control in controls.items() if control.isChecked()]
+            selected = {}
+            for name, control in controls.items():
+                if name in selections:
+                    if selections[name]:
+                        selected[name] = selections[name].copy()
+                elif control.isChecked():
+                    selected[name] = None
             if not selected:
                 self.dashboard.show_message_popup("未选择数据", "请至少选择一个数据目录")
                 return

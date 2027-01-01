@@ -36,7 +36,7 @@ from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
 from appInfo import APP_NAME
-from config import read_shared_bytes, replace_with_retry
+from config import read_shared_bytes, replace_with_retry, validate_directory_descriptions
 from dashboard.components import unique_json_keys
 
 
@@ -67,6 +67,7 @@ class ComponentPackage:
     popups: tuple = ()
     home_cards: tuple = ()
     data_defaults: dict = field(default_factory=dict)
+    data_descriptions: dict | None = None
     permissions: tuple = ()
     tray_items: tuple = ()
     startup_items: tuple = ()
@@ -477,8 +478,6 @@ def parse_component_manifest(manifest, *, allow_builtin=False):
 
 
 def _data_defaults(value):
-    if value is None:
-        return {}
     if not isinstance(value, dict) or len(value) > 256:
         raise ValueError("组件默认数据必须是有效的对象")
     defaults = {}
@@ -1032,7 +1031,12 @@ def _read_definition(path, *, builtin=False):
         name = metadata["name"]
         description = metadata["description"]
         details = metadata["details"]
-        data_defaults = _data_defaults(_read_member(archive, "components/data.json") if "components/data.json" in names else {})
+        document = _read_member(archive, "components/data.json") if "components/data.json" in names else {}
+        _fields(document, {"data", "description"})
+        data_defaults = _data_defaults(document.get("data", {}))
+        data_descriptions = None
+        if "description" in document:
+            data_descriptions = validate_directory_descriptions(document["description"])
         permissions = metadata["permissions"]
         runtime = _read_member(archive, "components/runtime.json") if "components/runtime.json" in names else {}
         if not isinstance(runtime, dict):
@@ -1167,6 +1171,7 @@ def _read_definition(path, *, builtin=False):
                 filename=path.name, builtin=True, required=True,
                 icon_assets=icon_assets, templates=templates, categories=categories,
                 home_cards=tuple(cards), data_defaults=data_defaults,
+                data_descriptions=data_descriptions,
                 runtime=runtime, **metadata,
             )
         definitions = []
@@ -1241,6 +1246,7 @@ def _read_definition(path, *, builtin=False):
         version=version, author=author, website=website, icon=metadata["icon"], icon_assets=icon_assets,
         pages=tuple(definitions), popups=tuple(popups), home_cards=tuple(home_cards),
         data_defaults=data_defaults,
+        data_descriptions=data_descriptions,
         permissions=tuple(permissions),
         **{group: tuple(metadata[group]) for group in ITEM_GROUPS},
         runtime=runtime,
