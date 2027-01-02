@@ -225,6 +225,7 @@ def verify_output(output_dir: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Homework Manager with PyInstaller.")
+    parser.add_argument("--update-key", type=Path, help="发布用 Ed25519 PEM 私钥路径，仅嵌入公钥")
     parser.add_argument("--output-directory", "-o", default="release", help="输出目录（相对项目根目录，默认 release）")
     options = parser.parse_args()
 
@@ -236,6 +237,17 @@ def main() -> None:
 
 
 def build_project(options: argparse.Namespace) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from updater.engine import load_rules
+    from updater.packages import publish
+
+    rules = load_rules()
+    signing_key = None
+    if options.update_key:
+        signing_key = serialization.load_pem_private_key(options.update_key.read_bytes(), password=None)
+        if not isinstance(signing_key, Ed25519PrivateKey):
+            fail("更新签名需要 Ed25519 私钥")
     from appInfo import APP_NAME, APP_VERSION
     from app_icon import generate_ico
 
@@ -261,6 +273,7 @@ def build_project(options: argparse.Namespace) -> None:
     shutil.rmtree(output_dir, ignore_errors=True)
 
     separator = os.pathsep
+    migrations = f"{PROJECT_DIR / 'updater/migrations'}{separator}updater/migrations"
     pyinstaller_arguments = [
         "--noconfirm",
         "--clean",
@@ -278,6 +291,8 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "display",
         "--hidden-import", "dashboard_app",
         "--collect-submodules", "dashboard",
+        "--collect-submodules", "updater",
+        "--add-data", migrations,
         "--hidden-import", "dashboard.components.elevated",
         "--hidden-import", "dashboard.components.lifecycle",
         "--hidden-import", "dashboard.components.runtime",
@@ -322,6 +337,12 @@ def build_project(options: argparse.Namespace) -> None:
     print("Building Homework Manager.exe...")
     with tempfile.TemporaryDirectory(prefix="hwm-builtin-", dir=build_dir) as generated:
         embed_builtin_components(Path(generated))
+        if signing_key:
+            public = Path(generated) / "update.pub"
+            public.write_bytes(signing_key.public_key().public_bytes_raw())
+            pyinstaller_arguments[0:0] = ["--add-data", f"{public}{separator}."]
+        else:
+            print("Unsigned build: automatic installation disabled")
         run_pyinstaller(
             ["--paths", generated, *pyinstaller_arguments], build_log, append=False
         )
@@ -365,6 +386,18 @@ def build_project(options: argparse.Namespace) -> None:
     if not uninstaller.is_file():
         fail(f"Uninstaller build completed but Uninstall.exe was not found: {uninstaller}")
 
+    run_pyinstaller([
+        "--noconfirm", "--clean", "--onefile", "--console",
+        "--icon", str(ico_icon), "--name", "Updater",
+        "--paths", str(PROJECT_DIR),
+        "--add-data", migrations, "--hidden-import", "winotify",
+        "--exclude-module", "tkinter", "--exclude-module", "PySide6",
+        "--distpath", str(main_app_dir), "--specpath", str(build_dir),
+        "--workpath", str(build_dir / "updater-onefile"),
+        str(PROJECT_DIR / "updater/install.py"),
+    ], build_log, append=True)
+    if signing_key:
+        publish(main_app_dir, signing_key, len(rules))
     normalize_output(output_dir)
     verify_output(output_dir)
 

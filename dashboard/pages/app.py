@@ -16,28 +16,25 @@
 # along with Homework Manager. If not, see <https://www.gnu.org/licenses/>.
 
 from datetime import datetime
-import json
+import sys
 import shutil
 import threading
-import urllib.error
-import urllib.request
-from urllib.parse import urlsplit
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from appInfo import (
-    APP_NAME, APP_VERSION, IS_BRANCH, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION, UPSTREAM_URL,
+    APP_VERSION, IS_BRANCH, UPSTREAM_BASE_VERSION, UPSTREAM_COMPATIBLE_VERSION, UPSTREAM_URL,
+    application_dir, resource_dir,
 )
 from dashboard.widgets.text import MarkdownLabel
 from dashboard.builtin_pages import _load_dashboard_entries, builtin_categories, builtin_group_title
 from dashboard.constants import ACCENT, SENSITIVE_COMPONENT_PERMISSIONS
 from dashboard.page_base import DashboardPage
 from dashboard.page_layout import build_page_content, build_standard_dashboard_footer
-from dashboard.releases import (
-    PROJECT_URL,
-)
+from dashboard.releases import PROJECT_URL, fetch_releases, impact_summary, update_details_link
+from updater import packages as updates
 from dashboard.resources import LICENSE_BUNDLE_DIR
 from dashboard.widgets.inputs import SettingsSwitch
 from dashboard.page_renderer import DashboardComponents
@@ -47,6 +44,8 @@ from dashboard.widgets.lists import DashboardSchemaList
 
 
 class DashboardAppSignals(QObject):
+    upgrade_status = Signal(str)
+    upgrade_ready = Signal(object)
     releases_ready = Signal(object)
     releases_failed = Signal(str)
 
@@ -60,6 +59,7 @@ class DashboardAppPage(DashboardPage):
 
     def __init__(self, dashboard, *, initial_category=None):
         self._updating = False
+        self._downloading = False
         self._releases_loaded = False
         self._releases = []
         self._branch_releases = []
@@ -71,6 +71,8 @@ class DashboardAppPage(DashboardPage):
         self._components_page = None
         super().__init__(dashboard, initial_category=initial_category)
         self._signals = DashboardAppSignals(self)
+        self._signals.upgrade_status.connect(self._set_status)
+        self._signals.upgrade_ready.connect(self._upgrade_result)
         self.group_label.setText(self.SIDEBAR_GROUP_LABEL)
         footer, components = build_standard_dashboard_footer(self, _load_dashboard_entries(
             "app/footer.json", {"restart": lambda: request_main_action("restart")}))
@@ -649,22 +651,9 @@ class DashboardAppPage(DashboardPage):
             if not url:
                 results[key] = {"error": "未填写此分支的仓库地址"}
                 continue
-            api_url = "https://api.github.com/repos/{}/releases".format(
-                urlsplit(url).path.strip("/")
-            )
             try:
-                request = urllib.request.Request(api_url, headers={
-                    "User-Agent": "{}/{}".format(APP_NAME.replace(" ", "-"), APP_VERSION),
-                    "Accept": "application/vnd.github+json",
-                })
-                with urllib.request.urlopen(request, timeout=self.REQUEST_TIMEOUT) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
-                if not isinstance(payload, list):
-                    raise ValueError("GitHub 返回了无法解析的版本数据")
-                results[key] = {"releases": [
-                    item for item in payload if isinstance(item, dict) and not item.get("draft")
-                ]}
-            except (urllib.error.URLError, OSError, ValueError) as error:
+                results[key] = {"releases": fetch_releases(url, self.REQUEST_TIMEOUT)}
+            except (OSError, ValueError) as error:
                 results[key] = {"error": str(error)}
         self._emit_releases(self._signals.releases_ready, results)
 
@@ -723,7 +712,8 @@ class DashboardAppPage(DashboardPage):
                     self._render_placeholder(host, "无法从 GitHub 获取版本信息")
                 else:
                     pre = kind == "prerelease"
-                    self._render_release(host, self._latest_release(pre, releases), pre)
+                    self._render_release(host, self._latest_release(pre, releases), pre,
+                                         own_source=key == ("branch" if IS_BRANCH else "main"))
 
     def _release_state(self, release):
         if not release:
@@ -768,7 +758,7 @@ class DashboardAppPage(DashboardPage):
                 "popup/app/release_notes.json", {"body": body or "该版本没有提供更新日志"}),
         )
 
-    def _render_release(self, host, release, prerelease):
+    def _render_release(self, host, release, prerelease, *, own_source):
         if host is None:
             return
         if not release:
@@ -786,6 +776,23 @@ class DashboardAppPage(DashboardPage):
         display_name = f"{name}（{published}）" if published else name
         body = str(release.get("body") or "").strip()
         buttons = []
+        if own_source and updates.newer(tag):
+            files = {item.get("name"): item for item in release.get("assets", []) if isinstance(item, dict)}
+            assets = {key: item.get("browser_download_url") for key, item in files.items()}
+            if not getattr(sys, "frozen", False):
+                display_name += "\n源码运行时仅检查更新"
+            elif not (resource_dir() / "update.pub").is_file():
+                display_name += "\n当前构建未配置更新公钥，仅支持查看版本"
+            elif not assets.get(updates.MANIFEST) or not assets.get(updates.ARCHIVE):
+                display_name += "\n此版本未提供完整的升级资源"
+            else:
+                size = files[updates.ARCHIVE].get("size")
+                if isinstance(size, int):
+                    display_name += f"\n下载大小 {size / 1024**2:.1f} MiB"
+                buttons.append({
+                    "type": "primary", "label": "下载并检查升级",
+                    "callback": lambda: self._download_upgrade(tag, assets),
+                })
         url = str(release.get("html_url") or "")
         if url:
             buttons.append({
@@ -799,6 +806,87 @@ class DashboardAppPage(DashboardPage):
         build_page_content(layout, _load_dashboard_entries("app/release.json", {
             "name": display_name, "buttons": buttons,
         }), self)
+
+    def _download_upgrade(self, tag, assets):
+        if self._downloading:
+            return
+        self._downloading = True
+        self._set_status("正在验证更新清单")
+
+        def download():
+            try:
+                result = updates.prepare(application_dir(), tag, assets, self._signals.upgrade_status.emit)
+            except Exception as error:
+                result = str(error) or "更新包无效"
+            self._emit_releases(self._signals.upgrade_ready, (tag, result))
+
+        threading.Thread(target=download, name="upgrade-download", daemon=True).start()
+
+    def _upgrade_result(self, output):
+        self._downloading = False
+        tag, result = output
+        if isinstance(result, str):
+            self._set_status("升级检查失败")
+            self.dashboard.show_message_popup("升级检查失败", result)
+            return
+        job, report, checksum, helper_digest = result
+        self._set_status(f"{tag} 升级检查完成")
+        impacts = report["impacts"]
+        levels = {item["level"] for item in impacts}
+        message = impact_summary(impacts)
+        if "blocking" in levels:
+            shutil.rmtree(job, ignore_errors=True)
+            self.dashboard.show_message_popup("无法安全升级", message)
+            return
+
+        submitted = False
+
+        def cleanup():
+            if not submitted:
+                shutil.rmtree(job, ignore_errors=True)
+
+        def install():
+            nonlocal submitted
+            if submitted:
+                return
+            try:
+                helper = job / "Updater.exe"
+                if updates.digest(helper) != helper_digest:
+                    raise ValueError("升级程序已变化，请重新下载")
+                (job / "approved.json").write_text(updates.encode(report), encoding="utf-8")
+                updates.launch([helper, "--install", checksum], cwd=job)
+                submitted = True
+            except (ValueError, OSError) as error:
+                self.dashboard.show_message_popup("无法启动升级程序", str(error))
+                return
+            popup.close_popup()
+            self._set_status("正在准备安装，若未能重启请重新检查更新")
+
+        def confirm():
+            destructive = "destructive" in levels
+            self._upgrade_popup(
+                "升级会导致数据丢失或功能移除" if destructive else "确认升级",
+                f"将关闭程序，备份数据并升级至 {tag}\n请先保存所有编辑\n\n" + message,
+                "我已了解，继续升级" if destructive else "立即升级",
+                install, self.dashboard.close_popup_page,
+            )
+
+        popup = self._upgrade_popup(
+            "升级前检查", f"{APP_VERSION} → {tag}\n预计执行 {report['changes']} 项变更\n\n"
+            + (message or "未发现需要提醒的数据变更"), "继续升级", confirm, self.dashboard.close_popup_page,
+            report=report,
+        )
+        popup.closed.connect(cleanup)
+
+    def _upgrade_popup(self, title, message, label, action, cancel, *, report=None):
+        return self.dashboard.show_top_level_popup(title, entries=[
+            {"type": "text", "text": message},
+            *([update_details_link(self.dashboard, report)] if report is not None else []),
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "取消", "callback": cancel},
+                {"label": label, "callback": action, "color": ACCENT},
+            ]},
+        ])
 
     @staticmethod
     def _format_release_date(value):

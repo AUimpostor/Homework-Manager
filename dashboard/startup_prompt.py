@@ -451,6 +451,42 @@ class StartupPrompt:
                 pass
 
 
+def confirm_data_upgrade(report):
+    from dashboard.releases import impact_summary, update_details_link
+
+    app = QApplication.instance() or QApplication([])
+    host = PromptHost()
+    message = impact_summary(report["impacts"])
+    destructive = any(item["level"] == "destructive" for item in report["impacts"])
+    approved = False
+
+    def approve():
+        nonlocal approved
+        approved = True
+        popup.close_popup()
+
+    def page(title, text, action, label):
+        return host.show_top_level_popup(title, fullscreen=True, entries=[
+            {"type": "text", "text": text},
+            *([update_details_link(host, report)] if action is confirm else []),
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "取消", "callback": host.close_popup_page},
+                {"label": label, "callback": action, "color": ACCENT},
+            ]},
+        ])
+
+    def confirm():
+        page("升级会导致数据丢失或功能移除" if destructive else "确认升级数据",
+             "将备份原数据并迁移到当前版本，旧程序无法使用迁移后的数据\n\n" + message,
+             approve, "我已了解，继续升级" if destructive else "立即升级")
+
+    popup = page("我们发现了一些旧版本的数据", f"预计将会执行 {report['changes']} 项变更\n\n" + message, confirm, "继续升级")
+    popup.closed.connect(app.quit)
+    app.exec()
+    host.close()
+    return approved
+
+
 def run_error_prompt(title, message):
     """主程序启动或退出失败时没有仪表盘可承载提示"""
     app = QApplication.instance() or QApplication([])

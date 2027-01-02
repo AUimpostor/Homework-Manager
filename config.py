@@ -287,6 +287,7 @@ DESKTOP_RESTART_KEYS = (
 
 
 DEFAULT_CONFIG = {
+    "update_channel": "off",
     "assignment_overview": True,
     "assignment_subjects": {},
     "assignment_subjects_empty": False,

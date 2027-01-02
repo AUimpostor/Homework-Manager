@@ -276,6 +276,7 @@ class DashboardSettingsPage(DashboardPage):
         desktop_action = (("desktop", "Homework Manager 桌面"),)
         return {
             "open_actions": self.OPEN_ACTIONS + desktop_action,
+            "update_channels": (("off", "关闭"), ("stable", "正式版"), ("preview", "正式版和预发布版")),
             "tray_actions": self.TRAY_ACTIONS + desktop_action,
             "edit_tray_menu": self._edit_tray_menu,
         }

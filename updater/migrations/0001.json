@@ -1,0 +1,108 @@
+{
+  "from": 0,
+  "to": 1,
+  "targets": [
+    {
+      "file": "subscriptions.json",
+      "operations": [
+        {
+          "type": "condition",
+          "source_file": "config.json",
+          "path": "builtin_components.hwm_push",
+          "expression": "value == False",
+          "operations": [
+            {
+              "type": "map", "path": "schedule_enabled", "values": {"True": false},
+              "impact": {
+                "level": "destructive", "title": "关闭定时推送",
+                "description": "此前已停用推送组件，为避免合并组件后自动发送消息，将关闭定时推送并保留订阅和时间设置"
+              }
+            }
+          ]
+        },
+        {
+          "type": "condition", "path": "source.password", "expression": "value and not startswith(value, 'vault:')",
+          "operations": [],
+          "impact": {
+            "level": "warning", "title": "邮件凭据需要迁移",
+            "description": "保留原有密码密文，迁移前邮件推送不可用",
+            "suggestion": "升级后请在原电脑使用原 Windows 用户进入“数据”的凭据库设置迁移旧凭据"
+          }
+        },
+        {
+          "type": "foreach", "path": "dingtalk_subscribers",
+          "operations": [
+            {
+              "type": "condition", "path": "webhook", "expression": "value and not startswith(value, 'vault:')",
+              "operations": [],
+              "impact": {
+                "level": "warning", "title": "钉钉凭据需要迁移",
+                "description": "保留原有凭据密文，迁移前钉钉推送不可用",
+                "suggestion": "升级后请在原电脑使用原 Windows 用户进入“数据”的凭据库设置迁移旧凭据"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "file": "config.json",
+      "operations": [
+        {
+          "type": "condition", "path": "builtin_components.hwm_desktop", "expression": "value == False",
+          "operations": [
+            {
+              "type": "map", "path": "auto_start_desktop", "values": {"True": false},
+              "impact": {
+                "level": "destructive", "title": "关闭桌面自动启动",
+                "description": "此前已停用桌面组件，将关闭自动启动以保持原有启动行为"
+              }
+            },
+            {
+              "type": "map", "path": "open_action", "values": {"desktop": "dashboard"},
+              "impact": {
+                "level": "destructive", "title": "打开应用时显示仪表盘",
+                "description": "此前已停用桌面组件，将原先未生效的桌面选项改为仪表盘"
+              }
+            },
+            {
+              "type": "map", "path": "tray_click_action", "values": {"desktop": "dashboard"},
+              "impact": {
+                "level": "destructive", "title": "点击托盘图标时显示仪表盘",
+                "description": "此前已停用桌面组件，将原先未生效的桌面选项改为仪表盘"
+              }
+            }
+          ]
+        },
+        {
+          "type": "remove", "path": "builtin_components",
+          "impact": {
+            "level": "destructive", "title": "移除了内置组件的独立开关",
+            "description": "内置组件已合并，原启停设置将被删除，此前停用的内置功能将可用，第三方组件的启停和权限不变"
+          }
+        },
+        {
+          "type": "remove", "path": "title_width_permill",
+          "impact": {
+            "level": "destructive", "title": "移除了作业浮窗的标题宽度设置",
+            "description": "将删除原宽度值，标题宽度改为随文字自动调整"
+          }
+        },
+        {
+          "type": "remove", "path": "title_length_permill",
+          "impact": {
+            "level": "destructive", "title": "移除了作业浮窗的标题高度设置",
+            "description": "将删除原高度值，标题高度改为随文字自动调整"
+          }
+        },
+        {"type": "default", "path": "dashboard_splash_background", "value": "custom"},
+        {"type": "default", "path": "dashboard_custom_splash_background", "value": "#315E7D"},
+        {"type": "default", "path": "touch_scroll_inertia_enabled", "value": true},
+        {"type": "default", "path": "touch_scroll_deceleration_percent", "value": 40},
+        {"type": "default", "path": "touch_scroll_minimum_velocity_cm_s", "value": 5},
+        {"type": "default", "path": "touch_scroll_maximum_velocity_cm_s", "value": 35},
+        {"type": "default", "path": "update_channel", "value": "off"}
+      ]
+    }
+  ]
+}

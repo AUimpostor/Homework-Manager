@@ -858,6 +858,15 @@ def main():
         # 已有实例在运行：按“打开 Homework Manager 时”的设置打开窗口。
         request_main_action("open")
         return
+    if getattr(sys, "frozen", False):
+        from updater.install import startup
+        try:
+            if not startup(APPLICATION_DIR):
+                return
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            from dashboard.startup_prompt import run_error_prompt
+            run_error_prompt("无法启动", str(error))
+            return
     if not show_startup_prompt():
         return
     pystray = importlib.import_module("pystray")
@@ -983,8 +992,19 @@ def main():
     menu_thread.start()
     if "--autostart" not in sys.argv:
         open_default_window()
+
+    def tray_ready(tray):
+        tray.visible = True
+        if getattr(sys, "frozen", False):
+            from updater.install import ready
+            ready(APPLICATION_DIR)
+
+    if config.get("update_channel") in ("stable", "preview"):
+        from dashboard.releases import notify_update
+        threading.Thread(target=notify_update, args=(config["update_channel"],),
+                         name="update-check", daemon=True).start()
     try:
-        icon.run()
+        icon.run(setup=tray_ready)
     finally:
         menu_stop.set()
         menu_thread.join()
