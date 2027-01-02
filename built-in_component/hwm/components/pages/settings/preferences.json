@@ -7,15 +7,16 @@
   "entries": [
     {
       "type": "title",
-      "label": "启动与操作",
+      "label": "启动",
       "children": [
         {
           "type": "item",
           "key": "update_channel",
           "control_type": "combo",
           "label": "启动时检查更新",
-          "note": "从 GitHub 检查新版本，仅发送通知",
-          "choices": {"$binding": "update_channels"}
+          "choices": {
+            "$binding": "update_channels"
+          }
         },
         {
           "type": "item",
@@ -24,6 +25,20 @@
           "label": "开机启动",
           "note": "随 Windows 启动 Homework Manager"
         },
+        {
+          "type": "link",
+          "label": "选择哪些选项显示在托盘菜单上",
+          "mode": "select",
+          "action": {
+            "$binding": "edit_tray_menu"
+          }
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "label": "操作",
+      "children": [
         {
           "type": "item",
           "key": "open_action",
