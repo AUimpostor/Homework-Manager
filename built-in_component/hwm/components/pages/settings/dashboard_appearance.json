@@ -13,8 +13,7 @@
           "type": "item",
           "key": "dashboard_full_acrylic",
           "control_type": "switch",
-          "label": "完整亚力克材质",
-          "note": "由于此在 Python 上的绘制性能较差，在移动窗口、更改窗口尺寸时可能会较卡"
+          "label": "完整亚力克材质"
         }
       ]
     },

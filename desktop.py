@@ -2738,7 +2738,8 @@ class Desktop(PopupHost, QWidget):
                             round(a.height() + (b.height() - a.height()) * t))),
                   easing=TILE_MOVE_EASING)
 
-    def commit(self, board, *, moves=(), removed=None, restored=None, moved_group=None, resized=False):
+    def commit(self, board, *, moves=(), removed=None, restored=None, moved_group=None, resized=False,
+               added=()):
         group_layout(board["groups"], self.grid_count)
         try:
             save_board(TILES_FILE, board)
@@ -2777,6 +2778,13 @@ class Desktop(PopupHost, QWidget):
                     moved_states[destinations[tile.slot]] = tile._effect.state
                 else:
                     states[tile.path or tile.slot] = tile._effect.state
+        added_slots = set()
+        for group, item in added:
+            try:
+                index = board["groups"][group]["tiles"].index(item)
+            except ValueError:
+                continue
+            added_slots.add((group, index))
         self.board = board
         self.arrange()
         # 移动后同一槽位可能属于另一块磁贴，不能沿用该槽位的旧样式
@@ -2784,6 +2792,10 @@ class Desktop(PopupHost, QWidget):
         if resized:
             self._animate_geometries(before_geometries)
         canvas = self.scroll.widget()
+        if added_slots:
+            for tile in canvas.findChildren(Tile):
+                if tile.slot in added_slots:
+                    tile.animate_tile(_TileEffect.REST, start=(.6, 0., 0.))
         if group_origin is not None:
             header = self.group_headers[moved_group]
             offset = canvas.mapFrom(self, group_origin) - header.pos()
@@ -2892,7 +2904,8 @@ class Desktop(PopupHost, QWidget):
                 add_tile.update(x=x, y=y)
                 positions = grid_positions(group_tiles(section), columns, add_tile)
                 add_tile["x"], add_tile["y"] = positions[-1]
-                self.commit(board, moves=[((group, -1), (group, -1))])
+                self.commit(board, moves=[((group, -1), (group, -1))],
+                            added=[(group, item) for item in added])
                 return
             if position is not None and nearby:
                 columns = self.group_boxes[group][2]
@@ -2914,7 +2927,7 @@ class Desktop(PopupHost, QWidget):
                 items.extend(added)
                 if position is not None:
                     self.place_dropped_tile(section, group, added[0], position)
-            self.commit(board)
+            self.commit(board, added=[(group, item) for item in added])
 
     def choose(self, group, *, from_add=False, position=None):
         files, _ = QFileDialog.getOpenFileNames(self, "固定到桌面", "", "所有文件 (*)",
@@ -3966,12 +3979,12 @@ class Desktop(PopupHost, QWidget):
             detail = ("无法完整检查所选文件夹的体积和文件数量" if incomplete else
                       "所选文件夹达到 400 MiB 或包含至少 10 个文件")
             if job.action == "删除":
-                consequence = "将彻底删除以下项目及其全部内容，不经过回收站" if job.permanent else "将删除以下项目及其全部内容"
+                consequence = "将**彻底删除**以下项目及其中的**全部内容**：" if job.permanent else "将**删除**以下项目及其中的**全部内容**："
             else:
                 target = "桌面工作区" if job.placement is not None else job.destination.name or job.destination.drive
-                consequence = f"将以下项目及其全部内容{job.action}到“{target}”"
+                consequence = f"将以下项目及其中的**全部内容****{job.action}**到“{target}：”"
             self._show_transfer_page(job, f"确认{job.action}", [
-                {"type": "text", "text": f"**{detail}**\n\n{consequence}\n{sources}\n\n确定继续吗？"},
+                {"type": "text", "text": f"**{detail}**\n\n{consequence}\n{sources}\n\n你确定要继续吗？"},
             ], lambda: self._start_transfer(job), confirmation=True)
 
         if job.slot is None:
@@ -3979,9 +3992,9 @@ class Desktop(PopupHost, QWidget):
             return
 
         if job.action == "删除":
-            message = f"确定删除“{sources}”并移除磁贴吗？"
+            message = f"你确定要删除“{sources}”并移除磁贴吗？"
         else:
-            message = f"移动“{sources}”"
+            message = f"你确定要移动“{sources}”吗？"
         entries = [{"type": "text", "text": message}]
         if job.action == "删除":
             permanent = SettingsSwitch(show_state_text=False)
