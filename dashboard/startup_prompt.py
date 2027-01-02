@@ -208,7 +208,7 @@ class StartupPrompt:
         self._guide_vault_password = None
         # 在首页与完成页之间添加配置页方法
         self._guide_pages = [self._show_guide_start, self._show_guide_program, self._show_guide_display,
-                             self._show_guide_school, self._show_guide_vault,
+                             self._show_guide_school, self._show_guide_colors, self._show_guide_vault,
                              self._show_guide_finish]
         self._show_guide_start()
         return True
@@ -352,6 +352,41 @@ class StartupPrompt:
             height=round(540 * self.window._scale),
         )
 
+    def _show_guide_colors(self):
+        config = self._guide_config
+
+        def combo(key, choices):
+            control = SettingsComboBox()
+            for value, label in choices:
+                control.addItem(label, value)
+            control.setCurrentIndex(control.findData(config.get(key, DEFAULT_CONFIG[key])))
+            control.currentIndexChanged.connect(lambda _index: config.update({key: control.currentData()}))
+            return control
+
+        overall = combo("dashboard_color", (
+            ("windows", "Windows（默认）"), ("light", "亮色"), ("dark", "深色"),
+        ))
+        accent_choices = [
+            ("preset", "当前整体预设（默认）"), ("windows", "Windows"),
+            ("light", "亮色"), ("dark", "深色"),
+        ]
+        if config.get("dashboard_accent") == "custom":
+            accent_choices.append(("custom", "自定义"))
+        accent = combo("dashboard_accent", accent_choices)
+        entries = [
+            {"type": "text", "text": "这些更改会在程序重启后生效\n之后可在设置中继续调整颜色"},
+            {"type": "item", "label": "整体", "control": overall},
+            {"type": "item", "label": "强调色", "control": accent},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._guide_pages[5], "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置颜色", entries, width=round(720 * self.window._scale),
+            height=round(540 * self.window._scale),
+        )
+
     def _show_guide_vault(self):
         entries = [
             {"type": "text", "text": "你可以提前设置密码以免之后受到打扰"},
@@ -361,7 +396,7 @@ class StartupPrompt:
             ]},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[5], "color": ACCENT},
+                {"label": "下一步", "callback": self._guide_pages[6], "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
