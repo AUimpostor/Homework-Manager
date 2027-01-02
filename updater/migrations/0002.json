@@ -1,0 +1,23 @@
+{
+  "from": 1,
+  "to": 2,
+  "targets": [
+    {
+      "file": "config.json",
+      "operations": [
+        {
+          "type": "default", "path": "auto_shutdown_enabled", "value": true
+        },
+        {
+          "type": "condition", "path": "auto_shutdown_enabled", "expression": "value == True",
+          "operations": [],
+          "impact": {
+            "level": "warning", "title": "启用自动关机",
+            "description": "每天在设定时间（默认为 23:30）显示关机提示，一分钟后自动关机，可在程序设置中关闭或更改时间"
+          }
+        },
+        {"type": "default", "path": "auto_shutdown_time", "value": "23:30"}
+      ]
+    }
+  ]
+}

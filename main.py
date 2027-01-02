@@ -46,7 +46,9 @@ from config import (
     update_stats,
     TRAY_MENU_ACTIONS,
     normalize_tray_menu_preferences,
+    _save_json,
 )
+from auto_shutdown import run_schedule
 from runtime import (
     read_dashboard_page_request,
     ComponentDirectoryWatch,
@@ -218,12 +220,12 @@ def launch_component(component, extra_args=()):
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     environment = None
-    if component == "dashboard" or extra_args[:1] == ("--component-lifecycle",):
+    if component == "dashboard" or extra_args[:1] in (("--component-lifecycle",), ("--auto-shutdown-prompt",)):
         environment = dict(os.environ, HWM_WORKER_SESSION=WORKER_SESSION)
     process = subprocess.Popen(
         command, cwd=str(APPLICATION_DIR), creationflags=creation_flags, env=environment
     )
-    if component in ("dashboard", "desktop"):
+    if component in ("dashboard", "desktop") or extra_args[:1] == ("--auto-shutdown-prompt",):
         allow_foreground_window(process.pid)
     # 回收已退出的组件进程句柄，只保留仍在运行的对象。
     COMPONENT_PROCESSES[:] = [
@@ -292,6 +294,7 @@ def _open_dashboard_window(page):
         if page in ("assignment", "hwm:data/backup"):
             request_dashboard_page("archive" if page == "hwm:data/backup" else page)
         elif page:
+            _save_json(CONFIG_FILE.with_name("dashboard_page_request.json"), {"page": page})
             request_dashboard_page("route")
         return
     page_args = ["--open-page", page] if page else []
@@ -895,6 +898,28 @@ def main():
 
     lifecycle_host = launch_lifecycle_host("startup_items")
     stopping = threading.Lock()
+    auto_shutdown_stop = ScheduleWakeup(DATA_DIR)
+
+    def execute_auto_shutdown():
+        try:
+            executable = Path(os.environ["SystemRoot"]) / "System32" / "shutdown.exe"
+            subprocess.run([str(executable), "/s", "/t", "0"],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
+        except (KeyError, OSError, subprocess.CalledProcessError):
+            show_windows_notification("无法执行自动关机", "程序")
+
+    def auto_shutdown_loop(wakeup):
+        run_schedule(
+            wakeup, CONFIG_FILE, STORAGE_FILE,
+            lambda: launch_component("main", ("--auto-shutdown-prompt",)),
+            execute_auto_shutdown,
+            lambda: open_dashboard_window(page="hwm:settings/preferences"),
+            lambda message: show_windows_notification(message, "程序"),
+        )
+
+    auto_shutdown_thread = threading.Thread(target=auto_shutdown_stop.run, args=(auto_shutdown_loop,),
+                                            daemon=True, name="auto-shutdown")
+    auto_shutdown_thread.start()
 
     def open_dashboard(_icon=None, _item=None):
         open_dashboard_window()
@@ -921,6 +946,9 @@ def main():
             start_restart_helper()
         if erase:
             erase_data.set()
+        if auto_shutdown_thread.is_alive():
+            auto_shutdown_stop.set()
+            auto_shutdown_thread.join()
         housekeeping_stop.set()
         housekeeping_thread.join()
         stop_scheduled_push_service()
@@ -1006,6 +1034,9 @@ def main():
     try:
         icon.run(setup=tray_ready)
     finally:
+        if auto_shutdown_thread.is_alive():
+            auto_shutdown_stop.set()
+            auto_shutdown_thread.join()
         menu_stop.set()
         menu_thread.join()
         on_icon_stop(icon)
@@ -1025,6 +1056,12 @@ def main():
 
 
 def run_entry_point():
+    if len(sys.argv) == 2 and sys.argv[1] == "--auto-shutdown-prompt":
+        if not os.environ.get("HWM_WORKER_SESSION"):
+            return
+        enable_high_dpi()
+        from dashboard.startup_prompt import run_auto_shutdown_prompt
+        raise SystemExit(run_auto_shutdown_prompt())
     if len(sys.argv) == 2:
         from runtime import handle_window_notification
         if handle_window_notification(sys.argv[1]):

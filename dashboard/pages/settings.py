@@ -17,6 +17,7 @@
 
 from pathlib import Path
 from copy import deepcopy
+import re
 import uuid
 
 from PySide6.QtCore import QSize
@@ -1374,6 +1375,9 @@ class DashboardSettingsPage(DashboardPage):
                 self._desktop_sidebar_items
             )
 
+        if not isinstance(updated["auto_shutdown_time"], str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", updated["auto_shutdown_time"]):
+            self._show_validation_error("自动关机时间请输入有效的小时和分钟，例如 23:30")
+            return
         if updated["display_range_left_percent"] >= updated["display_range_right_percent"]:
             self._show_validation_error("显示区域的左侧必须小于右侧")
             return

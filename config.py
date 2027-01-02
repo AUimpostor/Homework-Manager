@@ -287,6 +287,8 @@ DESKTOP_RESTART_KEYS = (
 
 
 DEFAULT_CONFIG = {
+    "auto_shutdown_enabled": True,
+    "auto_shutdown_time": "23:30",
     "update_channel": "off",
     "assignment_overview": True,
     "assignment_subjects": {},

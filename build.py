@@ -300,6 +300,7 @@ def build_project(options: argparse.Namespace) -> None:
         "--hidden-import", "PySide6.QtWebSockets",
         "--hidden-import", "dashboard.qq_binding",
         "--hidden-import", "dashboard.startup_prompt",
+        "--hidden-import", "auto_shutdown",
         "--hidden-import", "dashboard.theme",
         "--hidden-import", "dashboard.widgets.text",
         "--hidden-import", "dashboard.widgets.color_picker",

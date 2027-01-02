@@ -19,10 +19,14 @@
 
 import json
 import os
+import re
 import subprocess
+import time
+import math
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -53,7 +57,7 @@ from dashboard.constants import ACCENT
 from dashboard.popup import PopupHost
 from dashboard.resources import APPLICATION_DIR, CONFIG_FILE, LICENSE_BUNDLE_DIR
 from dashboard.scaling import _target_screen, compute_ui_scale
-from dashboard.widgets.inputs import SensitiveLineEdit, SettingsComboBox, SettingsLineEdit, SettingsSwitch
+from dashboard.widgets.inputs import SensitiveLineEdit, SettingsComboBox, SettingsLineEdit, SettingsSwitch, SettingsTimeEdit
 from dashboard.widgets.display_range import DisplayRangePicker
 from dashboard.window_effects import InputGuard
 from runtime import update_display_startup
@@ -206,10 +210,6 @@ class StartupPrompt:
         config = load_config(CONFIG_FILE)
         self._guide_config = config
         self._guide_vault_password = None
-        # 在首页与完成页之间添加配置页方法
-        self._guide_pages = [self._show_guide_start, self._show_guide_program, self._show_guide_display,
-                             self._show_guide_school, self._show_guide_colors, self._show_guide_vault,
-                             self._show_guide_finish]
         self._show_guide_start()
         return True
 
@@ -217,7 +217,7 @@ class StartupPrompt:
         entries = _load_dashboard_entries("popup/welcome.json", {
             "license": self._open_guide_license,
             "exit": lambda: self._finish("exit"),
-            "next": self._guide_pages[1],
+            "next": self._show_guide_program,
             "accent": ACCENT,
         })
         title = f"欢迎使用 {APP_NAME}"
@@ -269,11 +269,40 @@ class StartupPrompt:
             {"type": "item", "label": "点击托盘图标时", "control": tray_action},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[2], "color": ACCENT},
+                {"label": "下一步", "callback": self._show_guide_unattended, "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
             "设置程序", entries, width=round(720 * self.window._scale),
+            height=round(540 * self.window._scale),
+        )
+
+    def _show_guide_unattended(self):
+        config = self._guide_config
+        enabled = SettingsSwitch()
+        enabled.setChecked(config.get("auto_shutdown_enabled", DEFAULT_CONFIG["auto_shutdown_enabled"]) is True)
+        enabled.toggled.connect(lambda value: config.update(auto_shutdown_enabled=value))
+        shutdown_time = SettingsTimeEdit(self.window)
+        shutdown_time.setText(str(config.get("auto_shutdown_time", DEFAULT_CONFIG["auto_shutdown_time"])))
+        shutdown_time.textChanged.connect(lambda value: config.update(auto_shutdown_time=value))
+
+        def next_page():
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", shutdown_time.text()):
+                self.window.show_message_popup("设置无效", "自动关机时间请输入有效的小时和分钟，例如 23:30")
+                return
+            self._show_guide_display()
+
+        entries = [
+            {"type": "text", "text": "在设定时间显示关机提示，一分钟后自动关机，可在提示中取消"},
+            {"type": "item", "label": "自动关机", "control": enabled},
+            {"type": "item", "label": "自动关机时间", "control": shutdown_time},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": next_page, "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置无人值守", entries, width=round(720 * self.window._scale),
             height=round(540 * self.window._scale),
         )
 
@@ -295,7 +324,7 @@ class StartupPrompt:
             {"type": "item", "label": "转换动画", "control": animation},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[3], "color": ACCENT},
+                {"label": "下一步", "callback": self._show_guide_school, "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
@@ -344,7 +373,7 @@ class StartupPrompt:
             {"type": "item", "label": "班级", "control": class_name},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[4], "color": ACCENT},
+                {"label": "下一步", "callback": self._show_guide_colors, "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
@@ -379,7 +408,7 @@ class StartupPrompt:
             {"type": "item", "label": "强调色", "control": accent},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[5], "color": ACCENT},
+                {"label": "下一步", "callback": self._show_guide_vault, "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
@@ -396,11 +425,31 @@ class StartupPrompt:
             ]},
             {"type": "actions", "footer": True, "buttons": [
                 {"label": "上一步", "callback": self.window._popup_layer.go_back},
-                {"label": "下一步", "callback": self._guide_pages[6], "color": ACCENT},
+                {"label": "下一步", "callback": self._show_guide_update, "color": ACCENT},
             ]},
         ]
         self.window._popup_layer.push_page(
             "设置密码", entries, width=round(720 * self.window._scale),
+            height=round(540 * self.window._scale),
+        )
+
+    def _show_guide_update(self):
+        config = self._guide_config
+        channel = SettingsComboBox()
+        for value, label in (("off", "关闭"), ("stable", "正式版"), ("preview", "正式版和预发布版")):
+            channel.addItem(label, value)
+        channel.setCurrentIndex(channel.findData(config.get("update_channel", DEFAULT_CONFIG["update_channel"])))
+        channel.currentIndexChanged.connect(lambda _index: config.update(update_channel=channel.currentData()))
+        entries = [
+            {"type": "text", "text": "启动时检查所选渠道的新版本并发送通知，更新不会自动下载或安装"},
+            {"type": "item", "label": "启动时检查更新", "control": channel},
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "上一步", "callback": self.window._popup_layer.go_back},
+                {"label": "下一步", "callback": self._show_guide_finish, "color": ACCENT},
+            ]},
+        ]
+        self.window._popup_layer.push_page(
+            "设置自动更新", entries, width=round(720 * self.window._scale),
             height=round(540 * self.window._scale),
         )
 
@@ -529,6 +578,56 @@ def run_error_prompt(title, message):
     popup = host.show_message_popup(title, message, fullscreen=True)
     popup.closed.connect(app.quit)
     return app.exec()
+
+
+def run_auto_shutdown_prompt():
+    """显示关机倒计时，仅向调度进程返回用户选择"""
+    app = QApplication.instance() or QApplication([])
+    host = PromptHost()
+    body = {"type": "text", "text": ""}
+    result = 0
+
+    def finish(choice):
+        nonlocal result
+        if popup._closing_popup:
+            return
+        result = choice
+        timer.stop()
+        popup.close_popup()
+
+    popup = host.show_top_level_popup(
+        "打扰一下，呃，这里现在还有人吗？", fullscreen=True, entries=[
+            body,
+            {"type": "actions", "footer": True, "buttons": [
+                {"label": "不要关机，并转到自动关机设置", "callback": lambda: finish(11)},
+                {"label": "不要关机", "callback": lambda: finish(0)},
+                {"label": "现在关机", "callback": lambda: finish(10), "color": ACCENT},
+            ]},
+        ],
+    )
+    popup.closed.connect(lambda: app.exit(result))
+    deadline = time.monotonic() + 60
+    timer = QTimer(host)
+    timer.setInterval(200)
+
+    def refresh():
+        if popup._closing_popup:
+            timer.stop()
+            return
+        remaining = max(0, math.ceil(deadline - time.monotonic()))
+        body["widget"].setText(
+            f"现在已经 {datetime.now():%H:%M} 了，我们将会在 {remaining} 秒后为你们自动关机"
+        )
+        if remaining == 0:
+            finish(10)
+
+    timer.timeout.connect(refresh)
+    refresh()
+    timer.start()
+    result = app.exec()
+    timer.stop()
+    host.close()
+    return result
 
 
 def run_startup_prompt(result_file):

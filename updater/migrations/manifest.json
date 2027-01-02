@@ -1,5 +1,5 @@
 {
   "baseline": "v1.7-Beta",
-  "schema_version": 1,
-  "rules": ["0001.json"]
+  "schema_version": 2,
+  "rules": ["0001.json", "0002.json"]
 }

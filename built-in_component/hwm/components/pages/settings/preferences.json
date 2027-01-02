@@ -53,6 +53,25 @@
           }
         }
       ]
+    },
+    {
+      "type": "title",
+      "label": "无人值守",
+      "children": [
+        {
+          "type": "item",
+          "key": "auto_shutdown_enabled",
+          "control_type": "switch",
+          "label": "自动关机",
+          "note": "到达设定时间后显示提示，等待一分钟后关机"
+        },
+        {
+          "type": "item",
+          "key": "auto_shutdown_time",
+          "control_type": "time",
+          "label": "自动关机时间"
+        }
+      ]
     }
   ]
 }
